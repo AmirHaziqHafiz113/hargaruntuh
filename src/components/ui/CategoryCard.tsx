@@ -1,0 +1,39 @@
+import Link from "next/link";
+
+import { CategoryIcon } from "@/components/ui/CategoryIcon";
+import { cn } from "@/lib/utils";
+import type { Category } from "@/types";
+
+interface CategoryCardProps {
+  category: Category;
+  href?: string;
+}
+
+export function CategoryCard({ category, href = "#latest-deals" }: CategoryCardProps) {
+  return (
+    <Link
+      href={href}
+      className="flex w-full items-center gap-3 rounded-xl border border-line bg-surface p-3 transition-colors hover:border-brand-300 hover:bg-brand-50/60 sm:flex-col sm:items-start sm:gap-4 sm:p-4"
+    >
+      <span
+        className={cn(
+          "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg",
+          category.tintClass,
+        )}
+      >
+        <CategoryIcon name={category.slug} className="h-6 w-6" />
+      </span>
+      <span className="min-w-0">
+        <span className="block truncate text-sm font-semibold text-ink-900">
+          {category.name}
+        </span>
+        <span className="block truncate text-xs text-ink-500">
+          {category.description}
+        </span>
+        <span className="mt-1 block text-xs font-medium text-ink-400 tabular-nums">
+          {category.dealCount} deal
+        </span>
+      </span>
+    </Link>
+  );
+}

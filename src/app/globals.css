@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+/*
+ * Temporary HargaRuntuh colour system.
+ * brand = the "runtuh" red used for prices, discounts and primary actions.
+ * ink   = text greys, all AA or better on white.
+ */
+@theme {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+
+  --color-brand-50: #fff2f0;
+  --color-brand-100: #ffe1dd;
+  --color-brand-200: #ffc4bd;
+  --color-brand-300: #ff9b90;
+  --color-brand-400: #f96a5b;
+  --color-brand-500: #e5342a;
+  --color-brand-600: #c8231b;
+  --color-brand-700: #a11a14;
+  --color-brand-800: #7a1410;
+  --color-brand-900: #56100d;
+
+  --color-ink-900: #14161a;
+  --color-ink-700: #333a42;
+  --color-ink-500: #5b636d;
+  --color-ink-400: #767e88;
+
+  --color-canvas: #f5f6f8;
+  --color-surface: #ffffff;
+  --color-line: #e3e7ec;
+
+  --color-save-50: #e9f7f1;
+  --color-save-600: #0e7a56;
+  --color-save-700: #0a5c41;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink-900);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  /* Horizontal scrollers (mobile nav, card rows) without a visible scrollbar. */
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
