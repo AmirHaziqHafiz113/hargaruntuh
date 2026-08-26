@@ -28,3 +28,13 @@ export const marketplaces: Record<Marketplace, MarketplaceInfo> = {
     badgeClass: "bg-stone-100 text-stone-700 ring-stone-300",
   },
 };
+
+/**
+ * Marketplaces that actually exist as rows in `marketplaces` and can have
+ * real deals. "other" ("Kedai Online") is a display bucket only — offering it
+ * as a filter, or a /marketplace/other page, would be a dead end that can
+ * never match anything.
+ */
+export const realMarketplaces: MarketplaceInfo[] = Object.values(
+  marketplaces
+).filter((marketplace) => marketplace.id !== "other");

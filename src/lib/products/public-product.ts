@@ -1,0 +1,271 @@
+/**
+ * Public reads for the product page (/products/[slug]).
+ *
+ * Uses the browser/public-safe `supabase` client (the publishable key), never
+ * `supabaseAdmin` — every query here is constrained by the same Row Level
+ * Security a visitor's own browser would be subject to. In particular,
+ * embedded `deals` rows are restricted by the same public policy used
+ * elsewhere (status = 'active' AND within its start/expiry window; see
+ * supabase/migrations/0002_platform_foundation.sql and
+ * src/lib/deals/public-deals.ts) — the explicit `.eq("listings.deals.status",
+ * "active")` below is not there to work around RLS, it is there so this
+ * query reads correctly on its own.
+ *
+ * This deliberately does NOT import src/pricing/repository.ts or
+ * src/pricing/service.ts — both depend on `supabaseAdmin`. Price history for
+ * this page is read here, publicly, and handed to the pure
+ * calculatePriceAnalytics() by the page itself.
+ *
+ * Never throws: every exported function catches its own failures, logs a
+ * safe server-side diagnostic, and returns a `status: "error"` result.
+ */
+
+import { supabase } from "@/lib/supabase";
+
+import type {
+  PublicPriceHistoryResult,
+  PublicProduct,
+  PublicProductActiveDeal,
+  PublicProductListing,
+  PublicProductResult,
+} from "./types";
+
+function toNumber(value: unknown): number {
+  return Number(value);
+}
+
+function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  const parsed = Number(value);
+
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * `deals` is embedded without `!inner`: a listing with no currently active
+ * deal must still appear (with an empty `deals` array), not be excluded.
+ * `marketplace` uses `!inner` because `listings.marketplace_id` is NOT NULL —
+ * mirrors the same defensive-but-guaranteed pattern as
+ * src/lib/deals/public-deals.ts. `merchant` stays a plain embed because
+ * `listings.merchant_id` is nullable.
+ */
+// Deliberately does NOT select product_url/affiliate_url: the product page's
+// CTAs link to /go/{listingId} (src/app/go/[listingId]/route.ts), which
+// re-resolves the destination itself via a trusted, server-only lookup
+// rather than trusting a value handed back through this public view model.
+const PRODUCT_SELECT = `
+  id,
+  slug,
+  name,
+  brand,
+  description,
+  image_url,
+  category:categories ( name, slug ),
+  listings:listings (
+    id,
+    external_variant_id,
+    title,
+    current_price,
+    original_price,
+    currency,
+    image_url,
+    rating,
+    review_count,
+    stock_status,
+    marketplace:marketplaces!inner ( name, slug ),
+    merchant:merchants ( name ),
+    deals ( id, score, current_price, reference_price, savings_amount, discount_percent, detected_at )
+  )
+`;
+
+interface RawDealRow {
+  id: string;
+  score: number | string;
+  current_price: number | string;
+  reference_price: number | string | null;
+  savings_amount: number | string | null;
+  discount_percent: number | string | null;
+  detected_at: string;
+}
+
+interface RawListingRow {
+  id: string;
+  external_variant_id: string;
+  title: string;
+  current_price: number | string;
+  original_price: number | string | null;
+  currency: string;
+  image_url: string | null;
+  rating: number | string | null;
+  review_count: number | null;
+  stock_status: string | null;
+  marketplace: { name: string; slug: string } | null;
+  merchant: { name: string } | null;
+  deals: RawDealRow[] | null;
+}
+
+interface RawProductRow {
+  id: string;
+  slug: string;
+  name: string;
+  brand: string | null;
+  description: string | null;
+  image_url: string | null;
+  category: { name: string; slug: string } | null;
+  listings: RawListingRow[] | null;
+}
+
+function mapDeal(deal: RawDealRow): PublicProductActiveDeal {
+  return {
+    dealId: deal.id,
+    // Defensive fallback only: the deal engine always populates these
+    // together for a qualifying deal (src/deals/repository.ts).
+    referencePrice: toNumber(deal.reference_price ?? deal.current_price),
+    savingsAmount: toNumber(deal.savings_amount ?? 0),
+    discountPercent: toNumber(deal.discount_percent ?? 0),
+    score: toNumber(deal.score),
+    detectedAt: deal.detected_at,
+  };
+}
+
+/**
+ * Maps one raw listing row, or null when its marketplace didn't resolve —
+ * `!inner` above should make that impossible, but this is public traffic:
+ * skip the row rather than crash the page on a shape surprise.
+ *
+ * `deals` arrives as an array only because PostgREST models the relationship
+ * as to-many; at most one element is actually possible here, since the
+ * public RLS policy on `deals` only ever exposes currently-active rows and
+ * `deals_one_active_per_listing` (migration 0002) allows at most one active
+ * deal per listing.
+ */
+function mapListing(listing: RawListingRow): PublicProductListing | null {
+  if (!listing.marketplace) {
+    return null;
+  }
+
+  const activeDeal =
+    listing.deals && listing.deals.length > 0 ? mapDeal(listing.deals[0]) : null;
+
+  return {
+    listingId: listing.id,
+    marketplaceName: listing.marketplace.name,
+    marketplaceSlug: listing.marketplace.slug,
+    merchantName: listing.merchant?.name ?? null,
+    externalVariantId: listing.external_variant_id,
+    title: listing.title,
+    currentPrice: toNumber(listing.current_price),
+    originalPrice: toNullableNumber(listing.original_price),
+    currency: listing.currency,
+    imageUrl: listing.image_url,
+    rating: toNullableNumber(listing.rating),
+    reviewCount: toNullableNumber(listing.review_count),
+    stockStatus: listing.stock_status,
+    activeDeal,
+  };
+}
+
+function mapProduct(row: RawProductRow): PublicProduct {
+  const listings = (row.listings ?? [])
+    .map(mapListing)
+    .filter((listing): listing is PublicProductListing => listing !== null);
+
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    brand: row.brand,
+    description: row.description,
+    imageUrl: row.image_url,
+    categoryName: row.category?.name ?? null,
+    categorySlug: row.category?.slug ?? null,
+    listings,
+  };
+}
+
+/**
+ * The product page's main query: one canonical product by its permanent,
+ * unique slug, plus every currently active listing and (per listing) its
+ * currently active deal, if any.
+ *
+ * A product with zero active listings still resolves `status: "ok"` with an
+ * empty `listings` array — that is a normal state the page renders
+ * gracefully, not a "not found".
+ */
+export async function getPublicProductBySlug(
+  slug: string
+): Promise<PublicProductResult> {
+  try {
+    const { data, error } = await supabase
+      .from("products")
+      .select(PRODUCT_SELECT)
+      .eq("slug", slug)
+      .eq("listings.is_active", true)
+      .eq("listings.deals.status", "active")
+      .maybeSingle();
+
+    if (error) {
+      console.error("[public-product] product query failed:", error.message);
+
+      return { status: "error" };
+    }
+
+    if (!data) {
+      return { status: "not_found" };
+    }
+
+    return { status: "ok", product: mapProduct(data as unknown as RawProductRow) };
+  } catch (error) {
+    console.error("[public-product] product query threw:", error);
+
+    return { status: "error" };
+  }
+}
+
+/**
+ * The FULL price history for one listing, ordered oldest first — exactly the
+ * shape `calculatePriceAnalytics` (src/pricing/analytics.ts) expects.
+ *
+ * Deliberately independent of src/pricing/repository.ts, which reads through
+ * `supabaseAdmin` and is off-limits for this public page.
+ */
+export async function getPublicListingPriceHistory(
+  listingId: string
+): Promise<PublicPriceHistoryResult> {
+  try {
+    const { data, error } = await supabase
+      .from("price_history")
+      .select("id, price, observed_at")
+      .eq("listing_id", listingId)
+      .order("observed_at", { ascending: true })
+      .order("id", { ascending: true });
+
+    if (error) {
+      console.error("[public-product] price history query failed:", error.message);
+
+      return { status: "error" };
+    }
+
+    const rows = (data ?? []) as Array<{
+      id: number;
+      price: number | string;
+      observed_at: string;
+    }>;
+
+    return {
+      status: "ok",
+      observations: rows.map((row) => ({
+        id: row.id,
+        price: toNumber(row.price),
+        observedAt: row.observed_at,
+      })),
+    };
+  } catch (error) {
+    console.error("[public-product] price history query threw:", error);
+
+    return { status: "error" };
+  }
+}

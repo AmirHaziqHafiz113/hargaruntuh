@@ -18,7 +18,7 @@ export const siteConfig = {
 
 /** Header navigation. Anchors for now; real routes land in a later phase. */
 export const mainNav: NavItem[] = [
-  { label: "Deals", href: "#latest-deals" },
+  { label: "Deals", href: "/deals" },
   { label: "Categories", href: "#categories" },
   { label: "Trending", href: "#trending" },
   { label: "How It Works", href: "#how-it-works" },

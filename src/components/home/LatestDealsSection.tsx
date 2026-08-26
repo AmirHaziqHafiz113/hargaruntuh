@@ -2,9 +2,16 @@ import { ButtonLink } from "@/components/ui/Button";
 import { Container } from "@/components/ui/Container";
 import { DealCard } from "@/components/ui/DealCard";
 import { SectionHeading } from "@/components/ui/SectionHeading";
-import { latestDeals } from "@/lib/mock-data";
+import type { PublicDealsResult } from "@/lib/deals/types";
 
-export function LatestDealsSection() {
+import { DealSectionFallback } from "./DealSectionFallback";
+
+interface LatestDealsSectionProps {
+  result: PublicDealsResult;
+}
+
+/** Latest Deals = active deals ordered by detected_at, newest first. */
+export function LatestDealsSection({ result }: LatestDealsSectionProps) {
   return (
     <section
       id="latest-deals"
@@ -15,22 +22,30 @@ export function LatestDealsSection() {
         <SectionHeading
           headingId="latest-deals-heading"
           title="Latest Deals"
-          description="Baru masuk — dikemas kini sepanjang hari."
+          description="Baru dikesan — dikemas kini sepanjang hari."
         />
 
-        <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
-          {latestDeals.map((deal) => (
-            <li key={deal.id} className="flex">
-              <DealCard deal={deal} className="w-full" />
-            </li>
-          ))}
-        </ul>
+        {result.status === "error" ? (
+          <DealSectionFallback tone="error" />
+        ) : result.deals.length === 0 ? (
+          <DealSectionFallback tone="empty" />
+        ) : (
+          <>
+            <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
+              {result.deals.map((deal) => (
+                <li key={deal.dealId} className="flex">
+                  <DealCard deal={deal} className="w-full" />
+                </li>
+              ))}
+            </ul>
 
-        <div className="mt-8 flex justify-center">
-          <ButtonLink href="#trending" variant="secondary">
-            Muat lagi deal
-          </ButtonLink>
-        </div>
+            <div className="mt-8 flex justify-center">
+              <ButtonLink href="#trending" variant="secondary">
+                Muat lagi deal
+              </ButtonLink>
+            </div>
+          </>
+        )}
       </Container>
     </section>
   );

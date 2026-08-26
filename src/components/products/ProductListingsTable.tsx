@@ -1,0 +1,89 @@
+import { Badge } from "@/components/ui/Badge";
+import { formatPrice } from "@/lib/format";
+import { formatVariantLabel } from "@/lib/products/labels";
+import type { PublicProductListing } from "@/lib/products/types";
+
+interface ProductListingsTableProps {
+  listings: PublicProductListing[];
+}
+
+/** currentPrice ASC, `listingId` ascending as a deterministic tiebreaker — never marketplace identity. */
+function sortByPrice(listings: PublicProductListing[]): PublicProductListing[] {
+  return [...listings].sort((a, b) => {
+    const priceDiff = a.currentPrice - b.currentPrice;
+
+    return priceDiff !== 0 ? priceDiff : a.listingId.localeCompare(b.listingId);
+  });
+}
+
+/**
+ * All known active listings for this canonical product, cheapest first.
+ * Canonical matching across marketplaces is not implemented yet, so this is
+ * frequently just one row — that is a normal, expected state, not an error.
+ */
+export function ProductListingsTable({ listings }: ProductListingsTableProps) {
+  const sorted = sortByPrice(listings);
+
+  return (
+    <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+      {sorted.map((listing, index) => {
+        const variantLabel = formatVariantLabel(listing.externalVariantId);
+        const isCheapest = index === 0 && sorted.length > 1;
+
+        return (
+          <li
+            key={listing.listingId}
+            className="flex flex-wrap items-center justify-between gap-3 p-4"
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-ink-900">
+                  {listing.marketplaceName}
+                </span>
+                {variantLabel ? (
+                  <span className="text-xs text-ink-500">{variantLabel}</span>
+                ) : null}
+                {isCheapest ? <Badge tone="save">Termurah</Badge> : null}
+              </div>
+
+              {listing.merchantName ? (
+                <p className="mt-0.5 truncate text-xs text-ink-500">
+                  {listing.merchantName}
+                </p>
+              ) : null}
+
+              <p className="mt-1 text-xs text-ink-400">
+                {listing.rating !== null ? (
+                  <span className="tabular-nums">
+                    ★ {listing.rating.toFixed(1)}
+                    {listing.reviewCount !== null
+                      ? ` (${listing.reviewCount})`
+                      : ""}
+                  </span>
+                ) : null}
+                {listing.rating !== null && listing.stockStatus ? " · " : ""}
+                {listing.stockStatus ?? ""}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <span className="text-lg font-bold text-ink-900 tabular-nums">
+                {formatPrice(listing.currentPrice)}
+              </span>
+
+              {/* Goes through the server-side redirect (src/app/go/[listingId]/route.ts), not straight to a marketplace URL — that route records the click and resolves the current destination itself. */}
+              <a
+                href={`/go/${listing.listingId}?placement=product-page`}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-3 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
+              >
+                Lihat
+              </a>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

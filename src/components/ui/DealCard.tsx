@@ -1,44 +1,46 @@
+import Link from "next/link";
+
 import { Badge } from "@/components/ui/Badge";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
-import { categories } from "@/config/categories";
+import { DealImage } from "@/components/ui/DealImage";
+import { GenericCategoryIcon } from "@/components/ui/GenericCategoryIcon";
+import { categories, isKnownCategorySlug } from "@/config/categories";
 import { marketplaces } from "@/config/marketplaces";
-import {
-  calculateDiscount,
-  formatPrice,
-  formatSavings,
-  formatTimeAgo,
-} from "@/lib/format";
+import type { HomepageDeal } from "@/lib/deals/types";
+import { formatPrice, formatTimeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { Deal, DealStatus } from "@/types";
+import type { Marketplace } from "@/types";
 
-const statusLabels: Record<DealStatus, string> = {
-  active: "Deal aktif",
-  "expiring-soon": "Akan tamat",
-  "sold-out": "Habis stok",
-  expired: "Tamat tempoh",
-};
+function isKnownMarketplaceSlug(slug: string): slug is Marketplace {
+  return slug in marketplaces;
+}
 
 interface DealCardProps {
-  deal: Deal;
+  deal: HomepageDeal;
   /** Larger layout used by the highlighted price-drop row. */
   featured?: boolean;
   className?: string;
 }
 
 export function DealCard({ deal, featured = false, className }: DealCardProps) {
-  const discount = calculateDiscount(deal.originalPrice, deal.currentPrice);
-  const marketplace = marketplaces[deal.marketplace];
-  const category = categories.find((item) => item.slug === deal.category);
-  const isInactive = deal.status === "sold-out" || deal.status === "expired";
+  const discount = Math.round(deal.discountPercent);
+  const hasSavings = deal.referencePrice > deal.currentPrice;
 
-  return (
-    <article
-      className={cn(
-        "group relative flex flex-col overflow-hidden rounded-xl border border-line bg-surface transition-shadow hover:shadow-md focus-within:shadow-md",
-        isInactive && "opacity-75",
-        className,
-      )}
-    >
+  const category = isKnownCategorySlug(deal.categorySlug)
+    ? categories.find((item) => item.slug === deal.categorySlug)
+    : undefined;
+
+  const marketplaceBadgeClass = isKnownMarketplaceSlug(deal.marketplaceSlug)
+    ? marketplaces[deal.marketplaceSlug].badgeClass
+    : "bg-canvas text-ink-700 ring-line";
+
+  const cardClassName = cn(
+    "group relative flex flex-col overflow-hidden rounded-xl border border-line bg-surface transition-shadow hover:shadow-md",
+    className,
+  );
+
+  const cardContent = (
+    <>
       <div
         className={cn(
           "relative flex items-center justify-center",
@@ -46,11 +48,26 @@ export function DealCard({ deal, featured = false, className }: DealCardProps) {
           category?.tintClass ?? "bg-canvas text-ink-400",
         )}
       >
-        {/* Placeholder artwork. Real product images arrive with the data pipeline. */}
-        <CategoryIcon
-          name={deal.category}
-          className={featured ? "h-16 w-16" : "h-12 w-12"}
-        />
+        {isKnownCategorySlug(deal.categorySlug) ? (
+          <CategoryIcon
+            name={deal.categorySlug}
+            className={featured ? "h-16 w-16" : "h-12 w-12"}
+          />
+        ) : (
+          <GenericCategoryIcon
+            className={featured ? "h-16 w-16" : "h-12 w-12"}
+          />
+        )}
+
+        {deal.imageUrl ? (
+          <div className="absolute inset-0">
+            <DealImage
+              src={deal.imageUrl}
+              alt={deal.title}
+              className="h-full w-full object-cover"
+            />
+          </div>
+        ) : null}
 
         {discount > 0 ? (
           <span className="absolute top-2 left-2 rounded-md bg-brand-500 px-2 py-1 text-sm font-extrabold text-white tabular-nums">
@@ -58,12 +75,9 @@ export function DealCard({ deal, featured = false, className }: DealCardProps) {
           </span>
         ) : null}
 
-        {deal.status !== "active" ? (
-          <Badge
-            tone={deal.status === "expiring-soon" ? "warn" : "neutral"}
-            className="absolute top-2 right-2 bg-surface/95"
-          >
-            {statusLabels[deal.status]}
+        {deal.isFeatured ? (
+          <Badge tone="brand" className="absolute top-2 right-2 bg-surface/95">
+            Pilihan
           </Badge>
         ) : null}
       </div>
@@ -73,34 +87,25 @@ export function DealCard({ deal, featured = false, className }: DealCardProps) {
           <span
             className={cn(
               "inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ring-1 ring-inset",
-              marketplace.badgeClass,
+              marketplaceBadgeClass,
             )}
           >
-            {marketplace.label}
+            {deal.marketplaceName}
           </span>
-          {deal.verified ? (
-            <span className="text-xs font-semibold text-save-600">
-              ✓ Disahkan
-            </span>
-          ) : null}
         </div>
 
         <h3
           className={cn(
-            "font-semibold text-ink-900",
+            "line-clamp-2 font-semibold text-ink-900",
             featured ? "text-base sm:text-lg" : "text-sm",
           )}
         >
-          <a
-            href={deal.url}
-            rel="nofollow sponsored noopener"
-            className="line-clamp-2 after:absolute after:inset-0 hover:text-brand-600"
-          >
-            {deal.title}
-          </a>
+          {deal.title}
         </h3>
 
-        <p className="mt-1 truncate text-xs text-ink-500">{deal.merchant}</p>
+        {deal.merchantName ? (
+          <p className="mt-1 truncate text-xs text-ink-500">{deal.merchantName}</p>
+        ) : null}
 
         <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <span
@@ -111,23 +116,37 @@ export function DealCard({ deal, featured = false, className }: DealCardProps) {
           >
             {formatPrice(deal.currentPrice)}
           </span>
-          {discount > 0 ? (
+          {hasSavings ? (
             <span className="text-sm text-ink-400 line-through tabular-nums">
-              {formatPrice(deal.originalPrice)}
+              {formatPrice(deal.referencePrice)}
             </span>
           ) : null}
         </div>
 
-        {discount > 0 ? (
+        {hasSavings ? (
           <p className="mt-1 text-xs font-semibold text-save-600">
-            Jimat {formatSavings(deal.originalPrice, deal.currentPrice)}
+            Jimat {formatPrice(deal.savingsAmount)}
           </p>
         ) : null}
 
         <p className="mt-auto pt-3 text-xs text-ink-400">
-          <time dateTime={deal.postedAt}>{formatTimeAgo(deal.postedAt)}</time>
+          <time dateTime={deal.detectedAt}>{formatTimeAgo(deal.detectedAt)}</time>
         </p>
       </div>
-    </article>
+    </>
+  );
+
+  // The whole card is one link to the product's permanent page — there is
+  // nothing else on it worth a separate, competing click target. Falls back
+  // to a plain, unlinked card on the rare row still missing a slug (pre-
+  // migration data) rather than linking to a broken /products/undefined.
+  if (!deal.productSlug) {
+    return <article className={cardClassName}>{cardContent}</article>;
+  }
+
+  return (
+    <Link href={`/products/${deal.productSlug}`} className={cardClassName}>
+      {cardContent}
+    </Link>
   );
 }

@@ -7,9 +7,11 @@ import type { Category } from "@/types";
 interface CategoryCardProps {
   category: Category;
   href?: string;
+  /** Active deals currently in this category. Callers pass 0 rather than omitting it when the count is unknown/unavailable — never a fabricated number. */
+  dealCount: number;
 }
 
-export function CategoryCard({ category, href = "#latest-deals" }: CategoryCardProps) {
+export function CategoryCard({ category, href = "#latest-deals", dealCount }: CategoryCardProps) {
   return (
     <Link
       href={href}
@@ -31,7 +33,7 @@ export function CategoryCard({ category, href = "#latest-deals" }: CategoryCardP
           {category.description}
         </span>
         <span className="mt-1 block text-xs font-medium text-ink-400 tabular-nums">
-          {category.dealCount} deal
+          {dealCount} deal
         </span>
       </span>
     </Link>

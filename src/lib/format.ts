@@ -10,21 +10,13 @@ export function formatPrice(amount: number): string {
   return `${amount < 0 ? "-" : ""}RM ${grouped}.${cents}`;
 }
 
-/** Whole-number discount percentage. Returns 0 when there is no saving. */
-export function calculateDiscount(
-  originalPrice: number,
-  currentPrice: number,
-): number {
-  if (originalPrice <= 0 || currentPrice >= originalPrice) return 0;
-  return Math.round(((originalPrice - currentPrice) / originalPrice) * 100);
-}
-
-/** Absolute amount saved, e.g. "RM 300.00". */
-export function formatSavings(
-  originalPrice: number,
-  currentPrice: number,
-): string {
-  return formatPrice(Math.max(originalPrice - currentPrice, 0));
+/** Short date, e.g. "23 Ogs". Deterministic: explicit locale/timezone, never the host's default. */
+export function formatShortDate(isoDate: string): string {
+  return new Date(isoDate).toLocaleDateString("ms-MY", {
+    day: "2-digit",
+    month: "short",
+    timeZone: "Asia/Kuala_Lumpur",
+  });
 }
 
 /** Short Malay relative time, e.g. "3 jam lalu". */

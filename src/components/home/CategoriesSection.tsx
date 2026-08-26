@@ -2,8 +2,14 @@ import { CategoryCard } from "@/components/ui/CategoryCard";
 import { Container } from "@/components/ui/Container";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { categories } from "@/config/categories";
+import type { CategoryDealCounts } from "@/lib/deals/types";
 
-export function CategoriesSection() {
+interface CategoriesSectionProps {
+  /** Active-deal counts per category slug, from getActiveDealCountsByCategory. A category absent from this map has 0 active deals. */
+  categoryCounts: CategoryDealCounts;
+}
+
+export function CategoriesSection({ categoryCounts }: CategoriesSectionProps) {
   return (
     <section
       id="categories"
@@ -20,7 +26,11 @@ export function CategoriesSection() {
         <ul className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
           {categories.map((category) => (
             <li key={category.slug} className="flex">
-              <CategoryCard category={category} />
+              <CategoryCard
+                category={category}
+                href={`/category/${category.slug}`}
+                dealCount={categoryCounts[category.slug] ?? 0}
+              />
             </li>
           ))}
         </ul>

@@ -1,0 +1,578 @@
+/**
+ * All database access for the ingestion engine.
+ *
+ * Server-only: everything here goes through `supabaseAdmin`, which holds the
+ * service-role key. Nothing in this module may be imported from a client
+ * component.
+ */
+
+import "server-only";
+
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { createProductSlug } from "@/lib/slug";
+
+import type { ImportRunCounters, ImportRunStatus, ValidatedListing } from "./types";
+
+/** Postgres unique-violation. Signals that a concurrent run won the insert. */
+const UNIQUE_VIOLATION = "23505";
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === UNIQUE_VIOLATION
+  );
+}
+
+function fail(operation: string, error: unknown): never {
+  const message =
+    typeof error === "object" && error !== null && "message" in error
+      ? String((error as { message?: unknown }).message)
+      : String(error);
+
+  throw new Error(`${operation}: ${message}`);
+}
+
+/**
+ * Best-effort slug for merchant display purposes only. `merchants.slug` has
+ * no unique constraint, so this is not a key — do not reuse this for
+ * `products.slug`, which is a permanent, unique public URL (see
+ * src/lib/slug.ts's `createProductSlug` for that).
+ */
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+}
+
+// -----------------------------------------------------------------------------
+// Data sources and import runs
+// -----------------------------------------------------------------------------
+
+export interface DataSourceRow {
+  id: string;
+  slug: string;
+  isActive: boolean;
+}
+
+export async function findDataSource(
+  slug: string
+): Promise<DataSourceRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from("data_sources")
+    .select("id, slug, is_active")
+    .eq("slug", slug)
+    .maybeSingle();
+
+  if (error) {
+    fail("data source lookup failed", error);
+  }
+
+  if (!data) {
+    return null;
+  }
+
+  const row = data as { id: string; slug: string; is_active: boolean };
+
+  return { id: row.id, slug: row.slug, isActive: row.is_active };
+}
+
+/** Opens a run in the `running` state. */
+export async function createImportRun(dataSourceId: string): Promise<string> {
+  const { data, error } = await supabaseAdmin
+    .from("import_runs")
+    .insert({
+      data_source_id: dataSourceId,
+      status: "running" satisfies ImportRunStatus,
+      started_at: new Date().toISOString(),
+    })
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    fail("import run creation failed", error ?? "no row returned");
+  }
+
+  return (data as { id: string }).id;
+}
+
+export async function finishImportRun(
+  runId: string,
+  status: ImportRunStatus,
+  counters: ImportRunCounters
+): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from("import_runs")
+    .update({
+      status,
+      // `import_runs_completed_after_started` requires this to be >= started_at.
+      completed_at: new Date().toISOString(),
+      items_received: counters.itemsReceived,
+      items_processed: counters.itemsProcessed,
+      items_created: counters.itemsCreated,
+      items_updated: counters.itemsUpdated,
+      items_rejected: counters.itemsRejected,
+      error_count: counters.errorCount,
+    })
+    .eq("id", runId);
+
+  if (error) {
+    fail("import run completion failed", error);
+  }
+}
+
+export interface ImportErrorEntry {
+  externalReference: string | null;
+  errorCode: string;
+  message: string;
+  /** Small, whitelisted diagnostic snapshot. Never a raw external payload. */
+  payload: Record<string, unknown> | null;
+}
+
+/**
+ * Writes one item-level failure. Deliberately swallows its own errors: losing an
+ * error row must not abort a run that is otherwise making progress.
+ */
+export async function recordImportError(
+  runId: string,
+  entry: ImportErrorEntry
+): Promise<boolean> {
+  const { error } = await supabaseAdmin.from("import_errors").insert({
+    import_run_id: runId,
+    external_reference: entry.externalReference,
+    error_code: entry.errorCode,
+    message: entry.message,
+    payload: entry.payload,
+  });
+
+  return !error;
+}
+
+/** Stamped only when a run completes without a catastrophic failure. */
+export async function markDataSourceSuccess(
+  dataSourceId: string
+): Promise<void> {
+  const now = new Date().toISOString();
+
+  await supabaseAdmin
+    .from("data_sources")
+    .update({ last_success_at: now, updated_at: now })
+    .eq("id", dataSourceId);
+}
+
+// -----------------------------------------------------------------------------
+// Reference data
+// -----------------------------------------------------------------------------
+
+/**
+ * Loaded once per run. Both tables are tiny, and this turns per-item slug
+ * resolution into a map lookup instead of a query.
+ *
+ * Marketplaces are not filtered by `is_active`: an inactive marketplace is
+ * still a known one, and treating it as unknown would reject items for a reason
+ * the adapter cannot see.
+ */
+export async function loadMarketplaceIds(): Promise<Map<string, string>> {
+  const { data, error } = await supabaseAdmin
+    .from("marketplaces")
+    .select("id, slug");
+
+  if (error) {
+    fail("marketplace load failed", error);
+  }
+
+  const rows = (data ?? []) as Array<{ id: string; slug: string }>;
+
+  return new Map(rows.map((row) => [row.slug, row.id]));
+}
+
+export async function loadCategoryIds(): Promise<Map<string, string>> {
+  const { data, error } = await supabaseAdmin
+    .from("categories")
+    .select("id, slug");
+
+  if (error) {
+    fail("category load failed", error);
+  }
+
+  const rows = (data ?? []) as Array<{ id: string; slug: string }>;
+
+  return new Map(rows.map((row) => [row.slug, row.id]));
+}
+
+// -----------------------------------------------------------------------------
+// Merchants
+// -----------------------------------------------------------------------------
+
+export interface MerchantInput {
+  marketplaceId: string;
+  externalMerchantId: string;
+  name: string;
+  storeUrl?: string;
+  isOfficial?: boolean;
+}
+
+interface MerchantRow {
+  id: string;
+  name: string;
+  store_url: string | null;
+  is_official: boolean;
+}
+
+async function selectMerchant(
+  marketplaceId: string,
+  externalMerchantId: string
+): Promise<MerchantRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from("merchants")
+    .select("id, name, store_url, is_official")
+    .eq("marketplace_id", marketplaceId)
+    .eq("external_merchant_id", externalMerchantId)
+    .maybeSingle();
+
+  if (error) {
+    fail("merchant lookup failed", error);
+  }
+
+  return (data as MerchantRow | null) ?? null;
+}
+
+/** Mutable metadata only — identity columns are never patched. */
+function merchantPatch(
+  existing: MerchantRow,
+  input: MerchantInput
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+
+  if (existing.name !== input.name) {
+    patch.name = input.name;
+  }
+
+  if (input.storeUrl !== undefined && existing.store_url !== input.storeUrl) {
+    patch.store_url = input.storeUrl;
+  }
+
+  if (
+    input.isOfficial !== undefined &&
+    existing.is_official !== input.isOfficial
+  ) {
+    patch.is_official = input.isOfficial;
+  }
+
+  return patch;
+}
+
+/**
+ * Resolves a merchant by its stable identity
+ * (`marketplace_id` + `external_merchant_id`), creating it only when absent.
+ *
+ * The database has a unique constraint on that pair, so a concurrent run that
+ * wins the insert produces a unique violation here, which is recovered by
+ * re-reading the winner rather than duplicating the merchant.
+ */
+export async function resolveMerchantId(input: MerchantInput): Promise<string> {
+  const existing = await selectMerchant(
+    input.marketplaceId,
+    input.externalMerchantId
+  );
+
+  if (existing) {
+    const patch = merchantPatch(existing, input);
+
+    if (Object.keys(patch).length > 0) {
+      const { error } = await supabaseAdmin
+        .from("merchants")
+        .update(patch)
+        .eq("id", existing.id);
+
+      if (error) {
+        fail("merchant update failed", error);
+      }
+    }
+
+    return existing.id;
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from("merchants")
+    .insert({
+      marketplace_id: input.marketplaceId,
+      external_merchant_id: input.externalMerchantId,
+      name: input.name,
+      slug: slugify(input.name) || null,
+      store_url: input.storeUrl ?? null,
+      is_official: input.isOfficial ?? false,
+    })
+    .select("id")
+    .single();
+
+  if (!error && data) {
+    return (data as { id: string }).id;
+  }
+
+  if (isUniqueViolation(error)) {
+    const winner = await selectMerchant(
+      input.marketplaceId,
+      input.externalMerchantId
+    );
+
+    if (winner) {
+      return winner.id;
+    }
+  }
+
+  fail("merchant insert failed", error ?? "no row returned");
+}
+
+// -----------------------------------------------------------------------------
+// Products and listings
+// -----------------------------------------------------------------------------
+
+interface ListingRow {
+  id: string;
+  product_id: string;
+  current_price: number | string;
+}
+
+async function selectListing(
+  marketplaceId: string,
+  externalProductId: string,
+  externalVariantId: string
+): Promise<ListingRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from("listings")
+    .select("id, product_id, current_price")
+    .eq("marketplace_id", marketplaceId)
+    .eq("external_product_id", externalProductId)
+    .eq("external_variant_id", externalVariantId)
+    .maybeSingle();
+
+  if (error) {
+    fail("listing lookup failed", error);
+  }
+
+  return (data as ListingRow | null) ?? null;
+}
+
+/**
+ * Finds the product already used by any variant of the same external product on
+ * the same marketplace, so a new variant joins the existing product rather than
+ * creating a second one.
+ *
+ * This is same-marketplace reuse only. Cross-marketplace product matching is a
+ * later phase and is deliberately not attempted here.
+ */
+async function findSiblingProductId(
+  marketplaceId: string,
+  externalProductId: string
+): Promise<string | null> {
+  const { data, error } = await supabaseAdmin
+    .from("listings")
+    .select("product_id")
+    .eq("marketplace_id", marketplaceId)
+    .eq("external_product_id", externalProductId)
+    .limit(1);
+
+  if (error) {
+    fail("sibling listing lookup failed", error);
+  }
+
+  const rows = (data ?? []) as Array<{ product_id: string }>;
+
+  return rows.length > 0 ? rows[0].product_id : null;
+}
+
+/** A colliding random slug suffix is astronomically unlikely, not impossible — this is the small bounded retry that absorbs it. */
+const MAX_PRODUCT_SLUG_ATTEMPTS = 3;
+
+/**
+ * Inserts a brand-new canonical product with a freshly generated, permanent
+ * slug (see src/lib/slug.ts). Only ever called once per product — refreshing
+ * an existing listing/product never runs this and never rewrites its slug,
+ * even when the listing's title changes.
+ */
+async function createProduct(
+  listing: ValidatedListing,
+  categoryId: string | null
+): Promise<string> {
+  for (let attempt = 1; attempt <= MAX_PRODUCT_SLUG_ATTEMPTS; attempt += 1) {
+    const { data, error } = await supabaseAdmin
+      .from("products")
+      .insert({
+        category_id: categoryId,
+        name: listing.title,
+        slug: createProductSlug(listing.title),
+        brand: listing.brand ?? null,
+        description: listing.description ?? null,
+        image_url: listing.imageUrl ?? null,
+      })
+      .select("id")
+      .single();
+
+    if (!error && data) {
+      return (data as { id: string }).id;
+    }
+
+    // Retry with a freshly generated slug only when the failure is actually
+    // a slug collision; any other error (including an unrelated unique
+    // violation) fails the item immediately rather than retrying blindly.
+    if (isUniqueViolation(error) && attempt < MAX_PRODUCT_SLUG_ATTEMPTS) {
+      continue;
+    }
+
+    fail("product insert failed", error ?? "no row returned");
+  }
+
+  fail("product insert failed", "exhausted slug retry attempts");
+}
+
+/** Listing columns the engine is allowed to overwrite on every import. */
+function mutableListingFields(
+  listing: ValidatedListing,
+  merchantId: string,
+  seenAt: string
+): Record<string, unknown> {
+  return {
+    merchant_id: merchantId,
+    title: listing.title,
+    current_price: listing.currentPrice,
+    original_price: listing.originalPrice ?? null,
+    currency: listing.currency,
+    product_url: listing.productUrl,
+    affiliate_url: listing.affiliateUrl ?? null,
+    image_url: listing.imageUrl ?? null,
+    stock_status: listing.stockStatus ?? null,
+    rating: listing.rating ?? null,
+    review_count: listing.reviewCount ?? null,
+    // Seeing a listing again re-activates it.
+    is_active: true,
+    last_seen_at: seenAt,
+    updated_at: seenAt,
+  };
+}
+
+export interface PersistListingContext {
+  marketplaceId: string;
+  merchantId: string;
+  categoryId: string | null;
+}
+
+export interface PersistListingResult {
+  listingId: string;
+  created: boolean;
+  /** True for a new listing, or when an existing listing's price moved. */
+  priceChanged: boolean;
+}
+
+/**
+ * Upserts one listing against its stable identity
+ * (`marketplace_id` + `external_product_id` + `external_variant_id`).
+ *
+ * `product_id`, `first_seen_at` and `created_at` are never rewritten for an
+ * existing listing.
+ */
+export async function persistListing(
+  listing: ValidatedListing,
+  context: PersistListingContext
+): Promise<PersistListingResult> {
+  const seenAt = new Date().toISOString();
+
+  const existing = await selectListing(
+    context.marketplaceId,
+    listing.externalProductId,
+    listing.externalVariantId
+  );
+
+  if (existing) {
+    return updateExistingListing(existing, listing, context, seenAt);
+  }
+
+  const productId =
+    (await findSiblingProductId(
+      context.marketplaceId,
+      listing.externalProductId
+    )) ?? (await createProduct(listing, context.categoryId));
+
+  const { data, error } = await supabaseAdmin
+    .from("listings")
+    .insert({
+      product_id: productId,
+      marketplace_id: context.marketplaceId,
+      external_product_id: listing.externalProductId,
+      external_variant_id: listing.externalVariantId,
+      first_seen_at: seenAt,
+      ...mutableListingFields(listing, context.merchantId, seenAt),
+    })
+    .select("id")
+    .single();
+
+  if (!error && data) {
+    return {
+      listingId: (data as { id: string }).id,
+      created: true,
+      priceChanged: true,
+    };
+  }
+
+  // A concurrent run inserted the same listing first. Fall back to updating the
+  // winner so the retry stays idempotent.
+  if (isUniqueViolation(error)) {
+    const winner = await selectListing(
+      context.marketplaceId,
+      listing.externalProductId,
+      listing.externalVariantId
+    );
+
+    if (winner) {
+      return updateExistingListing(winner, listing, context, seenAt);
+    }
+  }
+
+  fail("listing insert failed", error ?? "no row returned");
+}
+
+async function updateExistingListing(
+  existing: ListingRow,
+  listing: ValidatedListing,
+  context: PersistListingContext,
+  seenAt: string
+): Promise<PersistListingResult> {
+  const { error } = await supabaseAdmin
+    .from("listings")
+    .update(mutableListingFields(listing, context.merchantId, seenAt))
+    .eq("id", existing.id);
+
+  if (error) {
+    fail("listing update failed", error);
+  }
+
+  return {
+    listingId: existing.id,
+    created: false,
+    priceChanged: Number(existing.current_price) !== listing.currentPrice,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Price history
+// -----------------------------------------------------------------------------
+
+/** Appends one observation. Only called when the price actually moved. */
+export async function insertPriceHistory(
+  listingId: string,
+  price: number,
+  originalPrice?: number
+): Promise<void> {
+  const { error } = await supabaseAdmin.from("price_history").insert({
+    listing_id: listingId,
+    price,
+    original_price: originalPrice ?? null,
+  });
+
+  if (error) {
+    fail("price history insert failed", error);
+  }
+}
