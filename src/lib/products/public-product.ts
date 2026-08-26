@@ -56,13 +56,19 @@ function toNullableNumber(value: unknown): number | null {
 // CTAs link to /go/{listingId} (src/app/go/[listingId]/route.ts), which
 // re-resolves the destination itself via a trusted, server-only lookup
 // rather than trusting a value handed back through this public view model.
-const PRODUCT_SELECT = `
+//
+// Exported so src/lib/products/public-product-search.ts (the /search query
+// layer) can fetch full product+listings+deal detail for a candidate set of
+// product ids using this EXACT same shape, rather than maintaining a second,
+// slightly-different select string and mapper.
+export const PRODUCT_SELECT = `
   id,
   slug,
   name,
   brand,
   description,
   image_url,
+  created_at,
   category:categories ( name, slug ),
   listings:listings (
     id,
@@ -107,13 +113,14 @@ interface RawListingRow {
   deals: RawDealRow[] | null;
 }
 
-interface RawProductRow {
+export interface RawProductRow {
   id: string;
   slug: string;
   name: string;
   brand: string | null;
   description: string | null;
   image_url: string | null;
+  created_at: string;
   category: { name: string; slug: string } | null;
   listings: RawListingRow[] | null;
 }
@@ -168,7 +175,7 @@ function mapListing(listing: RawListingRow): PublicProductListing | null {
   };
 }
 
-function mapProduct(row: RawProductRow): PublicProduct {
+export function mapProduct(row: RawProductRow): PublicProduct {
   const listings = (row.listings ?? [])
     .map(mapListing)
     .filter((listing): listing is PublicProductListing => listing !== null);
@@ -180,6 +187,7 @@ function mapProduct(row: RawProductRow): PublicProduct {
     brand: row.brand,
     description: row.description,
     imageUrl: row.image_url,
+    createdAt: row.created_at,
     categoryName: row.category?.name ?? null,
     categorySlug: row.category?.slug ?? null,
     listings,

@@ -16,9 +16,10 @@ export const siteConfig = {
     "Cari deal, price drop dan promosi terbaik dari kedai online Malaysia — semua dalam satu tempat.",
 } as const;
 
-/** Header navigation. Anchors for now; real routes land in a later phase. */
+/** Header navigation. Most entries are still anchors; "Deals" and "Produk" are real routes. */
 export const mainNav: NavItem[] = [
   { label: "Deals", href: "/deals" },
+  { label: "Produk", href: "/products" },
   { label: "Categories", href: "#categories" },
   { label: "Trending", href: "#trending" },
   { label: "How It Works", href: "#how-it-works" },

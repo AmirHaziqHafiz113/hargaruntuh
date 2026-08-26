@@ -7,8 +7,10 @@ interface SearchBarProps {
 }
 
 /**
- * Presentational search field. Submitting is a no-op until the search route
- * exists — kept as a real form so the markup stays semantic.
+ * The site-wide search field (rendered twice by SiteHeader: desktop and
+ * mobile). A plain GET form to /search — no client JavaScript, submitting
+ * "gaming monitor" navigates to /search?q=gaming+monitor. `name="q"` is the
+ * field src/lib/products/search-filters.ts reads.
  */
 export function SearchBar({
   id,
@@ -16,7 +18,7 @@ export function SearchBar({
   placeholder = "Cari produk, jenama atau kedai…",
 }: SearchBarProps) {
   return (
-    <form role="search" className={cn("relative", className)}>
+    <form role="search" method="get" action="/search" className={cn("relative", className)}>
       <label htmlFor={id} className="sr-only">
         Cari deal
       </label>
