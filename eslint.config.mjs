@@ -5,6 +5,19 @@ import nextTs from "eslint-config-next/typescript";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
+  {
+    rules: {
+      // eslint-config-next sets this rule to "warn" with no options, so a
+      // leading underscore isn't recognized as "intentionally unused" by
+      // default. Server Actions bound via useActionState must keep the
+      // `(prevState, formData)` tail of their signature even when a given
+      // action doesn't read them (see src/lib/admin/deals/actions.ts) — this
+      // is the standard, widely-used convention for exactly that case. The
+      // rule stays a "warn" and still flags any unprefixed unused variable
+      // normally; only the underscore-prefix escape hatch is added.
+      "@typescript-eslint/no-unused-vars": ["warn", { argsIgnorePattern: "^_" }],
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:

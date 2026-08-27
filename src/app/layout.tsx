@@ -1,8 +1,6 @@
 import type { Metadata } from "next";
 import { Geist } from "next/font/google";
 
-import { SiteFooter } from "@/components/layout/SiteFooter";
-import { SiteHeader } from "@/components/layout/SiteHeader";
 import { siteConfig } from "@/config/site";
 
 import "./globals.css";
@@ -28,14 +26,17 @@ export const metadata: Metadata = {
   ],
 };
 
+/**
+ * True application-wide concerns only: <html>/<body>, global CSS, fonts,
+ * and metadata that genuinely applies everywhere (including /admin). The
+ * public site's own chrome (SiteHeader/SiteFooter) lives in
+ * src/app/(public)/layout.tsx instead — /admin/* intentionally does not
+ * render it.
+ */
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="ms-MY" className={`${geistSans.variable} h-full`}>
-      <body className="flex min-h-full flex-col font-sans">
-        <SiteHeader />
-        <main className="flex-1">{children}</main>
-        <SiteFooter />
-      </body>
+      <body className="min-h-full font-sans">{children}</body>
     </html>
   );
 }

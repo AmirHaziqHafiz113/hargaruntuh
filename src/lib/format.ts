@@ -19,6 +19,18 @@ export function formatShortDate(isoDate: string): string {
   });
 }
 
+/** Absolute date + time, e.g. "23 Ogs 2026, 3:45 PM". Deterministic: explicit locale/timezone, never the host's default. */
+export function formatDateTime(isoDate: string): string {
+  return new Date(isoDate).toLocaleString("ms-MY", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Asia/Kuala_Lumpur",
+  });
+}
+
 /** Short Malay relative time, e.g. "3 jam lalu". */
 export function formatTimeAgo(isoDate: string, now: Date = new Date()): string {
   const diffMinutes = Math.round(

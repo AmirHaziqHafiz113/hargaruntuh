@@ -1,0 +1,104 @@
+/**
+ * View models for /admin/deals. Pure types only — no database, no network.
+ * Reuses DealStatus/ManagementSource from the deal engine's own type module
+ * (src/deals/types.ts, explicitly documented there as "safe to import
+ * anywhere") rather than redeclaring the same unions.
+ */
+
+import type { DealStatus, ManagementSource } from "@/deals/types";
+
+export const ADMIN_DEAL_STATUS_FILTERS = [
+  "all",
+  "active",
+  "candidate",
+  "expired",
+  "rejected",
+  "hidden",
+] as const;
+
+export type AdminDealStatusFilter = (typeof ADMIN_DEAL_STATUS_FILTERS)[number];
+
+export const ADMIN_DEAL_MANAGEMENT_FILTERS = ["all", "automated", "manual"] as const;
+
+export type AdminDealManagementFilter = (typeof ADMIN_DEAL_MANAGEMENT_FILTERS)[number];
+
+export const ADMIN_DEAL_SORT_MODES = [
+  "newest",
+  "score",
+  "biggest-drop",
+  "lowest-price",
+  "highest-price",
+] as const;
+
+export type AdminDealSort = (typeof ADMIN_DEAL_SORT_MODES)[number];
+
+export const DEFAULT_ADMIN_DEAL_SORT: AdminDealSort = "newest";
+
+/**
+ * A fully validated, safe-to-query set of admin deal filters — the output of
+ * src/lib/admin/deals/filters.ts, never raw `searchParams` strings.
+ */
+export interface AdminDealFilters {
+  /** Trimmed, whitespace-collapsed, length-capped. Empty means "no search". */
+  query: string;
+  status: AdminDealStatusFilter;
+  management: AdminDealManagementFilter;
+  /** A real marketplace slug, or undefined for "all marketplaces". Not validated against a known list — an unrecognized slug simply matches zero rows. */
+  marketplaceSlug?: string;
+  /** 0–100 inclusive, or undefined. */
+  minScore?: number;
+  sort: AdminDealSort;
+  /** >= 1. May still exceed the true last page — the query layer clamps it. */
+  page: number;
+}
+
+/**
+ * One row in the admin deals table — full operational detail the public
+ * deal views never expose (every status, management_source, raw
+ * timestamps). Never derived from public RLS-scoped reads.
+ */
+export interface AdminDealRow {
+  dealId: string;
+  listingId: string;
+  listingTitle: string;
+  productSlug: string | null;
+  marketplaceName: string;
+  marketplaceSlug: string;
+  merchantName: string | null;
+  /** The listing's live current price — may differ from `dealCurrentPrice` if the price moved since this deal was last evaluated. */
+  listingCurrentPrice: number;
+  /** The deal row's own recorded `current_price` at last evaluation/moderation. */
+  dealCurrentPrice: number;
+  referencePrice: number | null;
+  savingsAmount: number | null;
+  discountPercent: number | null;
+  score: number;
+  status: DealStatus;
+  managementSource: ManagementSource;
+  detectedAt: string;
+  startsAt: string;
+  expiresAt: string | null;
+}
+
+export type AdminDealsPageResult =
+  | {
+      status: "ok";
+      deals: AdminDealRow[];
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
+    }
+  | { status: "error" };
+
+export type AdminDealAction =
+  | "activate"
+  | "hide"
+  | "reject"
+  | "expire"
+  | "return-to-automation";
+
+/** Result of a moderation server action, surfaced to the client via `useActionState`. */
+export type DealActionState = { status: "idle" } | { status: "ok" } | { status: "error"; message: string };
+
+export const IDLE_DEAL_ACTION_STATE: DealActionState = { status: "idle" };
