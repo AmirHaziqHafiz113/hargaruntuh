@@ -1,0 +1,46 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cheapskit",
+  "compatibility_date": "2026-08-27",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "main": "./worker/index.ts",
+
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+
+  "assets": {
+    "directory": "dist/client",
+    "not_found_handling": "none",
+    "binding": "ASSETS"
+  },
+
+  "cache": {
+    "enabled": true
+  },
+
+  "images": {
+    "binding": "IMAGES"
+  },
+
+  "kv_namespaces": [
+    {
+      "binding": "VINEXT_KV_CACHE",
+      "id": "6673a91b8c994be3a012bcc49218441c",
+      "remote": true
+    }
+  ],
+
+  "vars": {
+    "NEXT_PUBLIC_SUPABASE_URL": "https://cvtjbrbfqdaqdhmvppdb.supabase.co",
+    "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_ohrdSWnrBog2AYsYX3jyDg_0GigDHO4"
+  },
+
+  "secrets": {
+    "required": [
+      "SUPABASE_SECRET_KEY"
+    ]
+  }
+}
