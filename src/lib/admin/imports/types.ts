@@ -1,0 +1,193 @@
+/**
+ * View models for /admin/imports and /admin/sources. Pure types only — no
+ * database, no network. Reuses `ImportRunStatus` from the ingestion
+ * engine's own type module (src/ingestion/types.ts, documented there as
+ * safe to import anywhere) and `MetricValue` from the overview dashboard's
+ * type module, rather than redeclaring either.
+ */
+
+import type { ImportRunStatus } from "@/ingestion/types";
+import type { MetricValue } from "@/lib/admin/types";
+
+// -----------------------------------------------------------------------------
+// Import runs
+// -----------------------------------------------------------------------------
+
+export const ADMIN_IMPORT_STATUS_FILTERS = [
+  "all",
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+] as const;
+export type AdminImportStatusFilter = (typeof ADMIN_IMPORT_STATUS_FILTERS)[number];
+
+export const ADMIN_IMPORT_PERIOD_FILTERS = ["all", "24h", "7d", "30d"] as const;
+export type AdminImportPeriodFilter = (typeof ADMIN_IMPORT_PERIOD_FILTERS)[number];
+
+export const ADMIN_IMPORT_SORT_MODES = [
+  "newest",
+  "oldest",
+  "most-rejected",
+  "most-errors",
+  "longest",
+] as const;
+export type AdminImportSort = (typeof ADMIN_IMPORT_SORT_MODES)[number];
+export const DEFAULT_ADMIN_IMPORT_SORT: AdminImportSort = "newest";
+
+export interface AdminImportFilters {
+  sourceSlug?: string;
+  status: AdminImportStatusFilter;
+  marketplaceSlug?: string;
+  period: AdminImportPeriodFilter;
+  sort: AdminImportSort;
+  page: number;
+}
+
+/** A run's duration — see src/lib/admin/imports/duration.ts. */
+export interface RunDuration {
+  ms: number;
+  /** True when the run hasn't completed yet — `ms` is "elapsed so far", never a final duration. Must always be labeled as such in the UI. */
+  isOngoing: boolean;
+}
+
+export interface AdminImportRunRow {
+  runId: string;
+  sourceName: string;
+  sourceSlug: string;
+  sourceType: string;
+  marketplaceName: string | null;
+  marketplaceSlug: string | null;
+  status: ImportRunStatus;
+  startedAt: string;
+  completedAt: string | null;
+  duration: RunDuration;
+  itemsReceived: number;
+  itemsProcessed: number;
+  itemsCreated: number;
+  itemsUpdated: number;
+  itemsRejected: number;
+  errorCount: number;
+}
+
+export type AdminImportRunsPageResult =
+  | {
+      status: "ok";
+      runs: AdminImportRunRow[];
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
+    }
+  | { status: "error" };
+
+export interface AdminImportMetrics {
+  runsLast24h: MetricValue;
+  successfulRunsLast24h: MetricValue;
+  failedRunsLast24h: MetricValue;
+  importErrorsLast24h: MetricValue;
+  /** Sum of `items_processed` across runs started in the last 24h — a bounded, documented MVP approximation; see queries.ts. */
+  recordsProcessedLast24h: MetricValue;
+}
+
+/** Same shape as AdminImportRunRow — the detail page's summary is exactly one row's worth of data, just rendered differently. */
+export type AdminImportRunDetail = AdminImportRunRow;
+
+export type AdminImportRunDetailResult =
+  | { status: "ok"; run: AdminImportRunDetail }
+  | { status: "not_found" }
+  | { status: "error" };
+
+// -----------------------------------------------------------------------------
+// Import errors
+// -----------------------------------------------------------------------------
+
+export interface AdminImportErrorRow {
+  id: number;
+  externalReference: string | null;
+  errorCode: string | null;
+  message: string;
+  /** The ingestion system's own safe, whitelisted diagnostic snapshot — never raw upstream payloads or credentials. Rendered as plain text, never dangerouslySetInnerHTML. */
+  payload: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export type AdminImportErrorsPageResult =
+  | {
+      status: "ok";
+      errors: AdminImportErrorRow[];
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
+    }
+  | { status: "error" };
+
+// -----------------------------------------------------------------------------
+// Sources
+// -----------------------------------------------------------------------------
+
+/**
+ * Simple derived operational label — never an infrastructure/connectivity
+ * claim. See src/lib/admin/imports/health.ts for the exact derivation rules.
+ */
+export type AdminSourceHealth =
+  | "healthy"
+  | "warning"
+  | "attention"
+  | "inactive"
+  | "never-run"
+  | "running";
+
+export interface AdminSourceRow {
+  sourceId: string;
+  name: string;
+  slug: string;
+  sourceType: string;
+  isActive: boolean;
+  marketplaceName: string | null;
+  marketplaceSlug: string | null;
+  latestRunStatus: ImportRunStatus | null;
+  latestRunAt: string | null;
+  /** From `data_sources.last_success_at` directly — not derived from `import_runs`. */
+  latestSuccessAt: string | null;
+  totalRuns: number;
+  failedRunCount: number;
+  /** Rejected/error counts on the LATEST run only, for a quick "is the most recent run clean" glance — not a lifetime total. */
+  latestRunRejectedCount: number | null;
+  latestRunErrorCount: number | null;
+  health: AdminSourceHealth;
+}
+
+export type AdminSourcesResult = { status: "ok"; sources: AdminSourceRow[] } | { status: "error" };
+
+export interface AdminSourceMetrics {
+  totalSources: MetricValue;
+  activeSources: MetricValue;
+  sourcesNeedingAttention: MetricValue;
+  sourcesNeverRun: MetricValue;
+}
+
+// -----------------------------------------------------------------------------
+// Run Now / Retry actions (src/lib/admin/imports/actions.ts)
+// -----------------------------------------------------------------------------
+
+/**
+ * Result of the "Run Now" / "Retry" server actions, surfaced to the client
+ * via `useActionState`. `dealEvaluationWarning` is set only when ingestion
+ * succeeded but deal evaluation itself failed — import success and
+ * evaluator success are different facts, and this never collapses one into
+ * the other (see src/operations/imports/evaluation-policy.ts).
+ */
+export type ImportOperationActionState =
+  | { status: "idle" }
+  | {
+      status: "ok";
+      message: string;
+      importRunId: string | null;
+      dealEvaluationWarning: string | null;
+    }
+  | { status: "error"; message: string; inFlightRunId?: string };
+
+export const IDLE_IMPORT_OPERATION_STATE: ImportOperationActionState = { status: "idle" };

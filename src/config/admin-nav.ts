@@ -7,19 +7,19 @@ export interface AdminNavItem {
 
 /**
  * The full admin area map, prepared ahead of building each section one at a
- * time. "Overview" (/admin) and "Deals" (/admin/deals) are enabled; the rest
- * are intentionally not clickable rather than linking to a 404 or a
- * placeholder page — this keeps the nav honest about what exists without
- * needing a stub route file per future section.
+ * time. "Overview", "Deals", "Products", "Listings", "Imports" and "Sources"
+ * are enabled; the rest are intentionally not clickable rather than linking
+ * to a 404 or a placeholder page — this keeps the nav honest about what
+ * exists without needing a stub route file per future section.
  */
 export const adminNav: AdminNavItem[] = [
   { label: "Overview", href: "/admin", enabled: true },
   { label: "Deals", href: "/admin/deals", enabled: true },
-  { label: "Products", href: "/admin/products", enabled: false },
-  { label: "Listings", href: "/admin/listings", enabled: false },
+  { label: "Products", href: "/admin/products", enabled: true },
+  { label: "Listings", href: "/admin/listings", enabled: true },
   { label: "Merchants", href: "/admin/merchants", enabled: false },
-  { label: "Imports", href: "/admin/imports", enabled: false },
-  { label: "Sources", href: "/admin/sources", enabled: false },
+  { label: "Imports", href: "/admin/imports", enabled: true },
+  { label: "Sources", href: "/admin/sources", enabled: true },
   { label: "Social", href: "/admin/social", enabled: false },
   { label: "Clicks", href: "/admin/clicks", enabled: false },
 ];
