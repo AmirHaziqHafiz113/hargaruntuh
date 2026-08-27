@@ -64,6 +64,14 @@ export default async function AdminOverviewPage() {
       />
 
       <MetricCardGroup
+        title="Penjadualan"
+        metrics={[
+          { label: "Sumber Berjadual Aktif", metric: overview.imports.scheduledSourcesEnabled },
+          { label: "Sumber Tertunggak", metric: overview.imports.sourcesOverdue },
+        ]}
+      />
+
+      <MetricCardGroup
         title="Trafik Affiliate"
         metrics={[
           { label: "Klik Hari Ini (MYT)", metric: overview.clicks.today },

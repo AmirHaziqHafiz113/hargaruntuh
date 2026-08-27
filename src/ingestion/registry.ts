@@ -32,6 +32,20 @@ export interface RegisteredSource {
    * in the UI.
    */
   developmentOnly: boolean;
+  /**
+   * Whether this source may EVER be picked up by the scheduled-import
+   * system (supabase/migrations/0010_source_scheduling.sql,
+   * src/operations/scheduler/), independent of whether it may be run
+   * manually via "Run Now". Being runnable does not imply being safe to
+   * schedule — 'local-fixture' is deliberately `false` below: fine to
+   * trigger by hand in development for testing, but writing synthetic data
+   * on a recurring, unattended cadence is never desired. A future real
+   * marketplace adapter opts into scheduling explicitly, in code review,
+   * the same deliberate way `developmentOnly` already gates manual
+   * runnability. Enforced by `getSourceSchedulingCapability` below, not
+   * merely by hiding an "Enable Schedule" button in the UI.
+   */
+  schedulingAllowed: boolean;
 }
 
 const REGISTRY: ReadonlyMap<string, RegisteredSource> = new Map<string, RegisteredSource>([
@@ -45,6 +59,9 @@ const REGISTRY: ReadonlyMap<string, RegisteredSource> = new Map<string, Register
       // production-shaped admin action can be steered into.
       createAdapter: () => createLocalFixtureAdapter(),
       developmentOnly: true,
+      // Deliberate: see the schedulingAllowed doc above. This is a manual
+      // testing tool, never a recurring unattended job.
+      schedulingAllowed: false,
     },
   ],
 ]);
@@ -75,4 +92,43 @@ export function getSourceRunnability(slug: string): SourceRunnability {
   }
 
   return { runnable: true };
+}
+
+export type SourceSchedulingCapabilityReason = "not_registered" | "development_only" | "scheduling_not_allowed";
+
+export type SourceSchedulingCapability =
+  | { schedulable: true }
+  | { schedulable: false; reason: SourceSchedulingCapabilityReason };
+
+/**
+ * Whether `slug` may be picked up by the scheduled-import system in the
+ * CURRENT process — a strictly narrower question than
+ * `getSourceRunnability`'s "may this run right now via Run Now/Retry".
+ * Reuses `getSourceRunnability` for the registration + environment checks
+ * so the two can never drift apart, then additionally requires the
+ * registry's own explicit `schedulingAllowed` opt-in. A source that is
+ * runnable but not `schedulingAllowed` (e.g. 'local-fixture') is correctly
+ * reported as not schedulable here even though `getSourceRunnability` would
+ * say it's runnable.
+ */
+export function getSourceSchedulingCapability(slug: string): SourceSchedulingCapability {
+  const runnability = getSourceRunnability(slug);
+
+  if (!runnability.runnable) {
+    return { schedulable: false, reason: runnability.reason };
+  }
+
+  const entry = getRegisteredSource(slug);
+
+  if (!entry) {
+    // Unreachable given getSourceRunnability already confirmed
+    // registration — kept for type-safety and defensive clarity only.
+    return { schedulable: false, reason: "not_registered" };
+  }
+
+  if (!entry.schedulingAllowed) {
+    return { schedulable: false, reason: "scheduling_not_allowed" };
+  }
+
+  return { schedulable: true };
 }

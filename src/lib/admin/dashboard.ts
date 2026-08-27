@@ -157,44 +157,71 @@ export async function getDealMetrics(): Promise<DealMetrics> {
 
 export async function getImportMetrics(): Promise<ImportMetrics> {
   const since24h = new Date(Date.now() - HOURS_24_MS).toISOString();
+  const nowIso = new Date().toISOString();
 
-  const [activeSources, runsLast24h, failedRunsLast24h, errorsLast24h] = await Promise.all([
-    toCountMetric(
-      () =>
-        supabaseAdmin
-          .from("data_sources")
-          .select("*", { count: "exact", head: true })
-          .eq("is_active", true),
-      "active data sources"
-    ),
-    toCountMetric(
-      () =>
-        supabaseAdmin
-          .from("import_runs")
-          .select("*", { count: "exact", head: true })
-          .gte("started_at", since24h),
-      "import runs (24h)"
-    ),
-    toCountMetric(
-      () =>
-        supabaseAdmin
-          .from("import_runs")
-          .select("*", { count: "exact", head: true })
-          .gte("started_at", since24h)
-          .eq("status", "failed"),
-      "failed import runs (24h)"
-    ),
-    toCountMetric(
-      () =>
-        supabaseAdmin
-          .from("import_errors")
-          .select("*", { count: "exact", head: true })
-          .gte("created_at", since24h),
-      "import errors (24h)"
-    ),
-  ]);
+  const [activeSources, runsLast24h, failedRunsLast24h, errorsLast24h, scheduledSourcesEnabled, sourcesOverdue] =
+    await Promise.all([
+      toCountMetric(
+        () =>
+          supabaseAdmin
+            .from("data_sources")
+            .select("*", { count: "exact", head: true })
+            .eq("is_active", true),
+        "active data sources"
+      ),
+      toCountMetric(
+        () =>
+          supabaseAdmin
+            .from("import_runs")
+            .select("*", { count: "exact", head: true })
+            .gte("started_at", since24h),
+        "import runs (24h)"
+      ),
+      toCountMetric(
+        () =>
+          supabaseAdmin
+            .from("import_runs")
+            .select("*", { count: "exact", head: true })
+            .gte("started_at", since24h)
+            .eq("status", "failed"),
+        "failed import runs (24h)"
+      ),
+      toCountMetric(
+        () =>
+          supabaseAdmin
+            .from("import_errors")
+            .select("*", { count: "exact", head: true })
+            .gte("created_at", since24h),
+        "import errors (24h)"
+      ),
+      toCountMetric(
+        () =>
+          supabaseAdmin
+            .from("data_sources")
+            .select("*", { count: "exact", head: true })
+            .eq("schedule_enabled", true),
+        "schedule-enabled data sources"
+      ),
+      toCountMetric(
+        () =>
+          supabaseAdmin
+            .from("data_sources")
+            .select("*", { count: "exact", head: true })
+            .eq("schedule_enabled", true)
+            .eq("is_active", true)
+            .lte("next_run_at", nowIso),
+        "overdue scheduled data sources"
+      ),
+    ]);
 
-  return { activeSources, runsLast24h, failedRunsLast24h, errorsLast24h };
+  return {
+    activeSources,
+    runsLast24h,
+    failedRunsLast24h,
+    errorsLast24h,
+    scheduledSourcesEnabled,
+    sourcesOverdue,
+  };
 }
 
 /**

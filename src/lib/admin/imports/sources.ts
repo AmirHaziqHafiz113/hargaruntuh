@@ -47,6 +47,10 @@ interface RawDataSourceRow {
   is_active: boolean;
   last_success_at: string | null;
   marketplace: { name: string; slug: string } | null;
+  schedule_enabled: boolean;
+  schedule_interval_minutes: number | null;
+  next_run_at: string | null;
+  last_scheduled_at: string | null;
 }
 
 interface RawRunSummaryRow {
@@ -69,7 +73,11 @@ async function loadAllDataSources(): Promise<RawDataSourceRow[] | null> {
           source_type,
           is_active,
           last_success_at,
-          marketplace:marketplaces ( name, slug )
+          marketplace:marketplaces ( name, slug ),
+          schedule_enabled,
+          schedule_interval_minutes,
+          next_run_at,
+          last_scheduled_at
         `
       )
       .order("name", { ascending: true });
@@ -168,6 +176,12 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       latestRunRejectedCount: latest?.items_rejected ?? null,
       latestRunErrorCount: latest?.error_count ?? null,
       health,
+      scheduling: {
+        scheduleEnabled: source.schedule_enabled,
+        scheduleIntervalMinutes: source.schedule_interval_minutes,
+        nextRunAt: source.next_run_at,
+        lastScheduledAt: source.last_scheduled_at,
+      },
     };
   });
 

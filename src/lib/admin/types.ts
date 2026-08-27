@@ -35,6 +35,10 @@ export interface ImportMetrics {
   runsLast24h: MetricValue;
   failedRunsLast24h: MetricValue;
   errorsLast24h: MetricValue;
+  /** `data_sources.schedule_enabled = true` — see supabase/migrations/0010_source_scheduling.sql. Not "currently due", just opted in. */
+  scheduledSourcesEnabled: MetricValue;
+  /** Schedule-enabled sources whose `next_run_at` has already passed — i.e. what a scheduler invocation would find due right now. */
+  sourcesOverdue: MetricValue;
 }
 
 export interface ClickMetrics {

@@ -168,6 +168,25 @@ export interface AdminSourceRow {
   latestRunRejectedCount: number | null;
   latestRunErrorCount: number | null;
   health: AdminSourceHealth;
+  /**
+   * Read-only scheduling visibility (supabase/migrations/0010_source_scheduling.sql).
+   * No edit/enable controls exist yet — see the module doc on
+   * src/components/admin/imports/AdminSourcesTable.tsx.
+   */
+  scheduling: AdminSourceScheduling;
+}
+
+/**
+ * `nextRunAt`/`lastScheduledAt` are null whenever `scheduleEnabled` is false,
+ * or scheduling was never configured for this source. `lastScheduledAt` is
+ * the scheduler's own CLAIM time — see the column comment in migration 0010
+ * — not when the resulting import started or finished.
+ */
+export interface AdminSourceScheduling {
+  scheduleEnabled: boolean;
+  scheduleIntervalMinutes: number | null;
+  nextRunAt: string | null;
+  lastScheduledAt: string | null;
 }
 
 export type AdminSourcesResult = { status: "ok"; sources: AdminSourceRow[] } | { status: "error" };
@@ -214,3 +233,20 @@ export type ImportControlActionState =
   | { status: "error"; message: string };
 
 export const IDLE_IMPORT_CONTROL_STATE: ImportControlActionState = { status: "idle" };
+
+// -----------------------------------------------------------------------------
+// Schedule enable / change-interval / disable actions (src/lib/admin/imports/schedule-actions.ts)
+// -----------------------------------------------------------------------------
+
+/**
+ * Result of the enable/change-interval/disable schedule actions. Simpler
+ * than ImportOperationActionState since none of these three produce a new
+ * import run or touch deal evaluation — only `data_sources` scheduling
+ * columns (supabase/migrations/0010_source_scheduling.sql) ever change.
+ */
+export type ScheduleActionState =
+  | { status: "idle" }
+  | { status: "ok"; message: string }
+  | { status: "error"; message: string };
+
+export const IDLE_SCHEDULE_ACTION_STATE: ScheduleActionState = { status: "idle" };
