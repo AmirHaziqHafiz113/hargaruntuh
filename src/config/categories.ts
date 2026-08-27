@@ -55,7 +55,7 @@ const KNOWN_CATEGORY_SLUGS = new Set<CategorySlug>(
   categories.map((category) => category.slug)
 );
 
-/** True for a slug that matches one of HargaRuntuh's known categories — e.g. a value read back from the database. */
+/** True for a slug that matches one of Cheapskit's known categories — e.g. a value read back from the database. */
 export function isKnownCategorySlug(
   slug: string | null | undefined
 ): slug is CategorySlug {

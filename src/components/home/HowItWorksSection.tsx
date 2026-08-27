@@ -1,22 +1,19 @@
 import { Container } from "@/components/ui/Container";
 import { SectionHeading } from "@/components/ui/SectionHeading";
+import { siteConfig } from "@/config/site";
+import type { Dictionary } from "@/i18n/get-dictionary";
 
-const steps = [
-  {
-    title: "Kami pantau harga",
-    body: "Harga dari kedai online Malaysia disemak berterusan supaya price drop sebenar tak terlepas.",
-  },
-  {
-    title: "Kami sahkan diskaun",
-    body: "Harga asal dibanding dengan sejarah harga. Diskaun palsu tak layak masuk senarai.",
-  },
-  {
-    title: "Anda beli pada harga runtuh",
-    body: "Klik terus ke kedai asal, lengkap dengan harga semasa dan jumlah jimat anda.",
-  },
-];
+interface HowItWorksSectionProps {
+  dictionary: Dictionary;
+}
 
-export function HowItWorksSection() {
+export function HowItWorksSection({ dictionary }: HowItWorksSectionProps) {
+  const steps = [
+    { title: dictionary.home.step1Title, body: dictionary.home.step1Body },
+    { title: dictionary.home.step2Title, body: dictionary.home.step2Body },
+    { title: dictionary.home.step3Title, body: dictionary.home.step3Body },
+  ];
+
   return (
     <section
       id="how-it-works"
@@ -26,8 +23,8 @@ export function HowItWorksSection() {
       <Container>
         <SectionHeading
           headingId="how-it-works-heading"
-          title="How HargaRuntuh Works"
-          description="Tiga langkah mudah, tiada kerja tambahan untuk anda."
+          title={dictionary.home.howItWorksTitle(siteConfig.name)}
+          description={dictionary.home.howItWorksDescription}
         />
 
         <ol className="grid gap-3 sm:gap-4 md:grid-cols-3">

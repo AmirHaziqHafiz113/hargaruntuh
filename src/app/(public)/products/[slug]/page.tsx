@@ -14,6 +14,9 @@ import { DealImage } from "@/components/ui/DealImage";
 import { GenericCategoryIcon } from "@/components/ui/GenericCategoryIcon";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { isKnownCategorySlug } from "@/config/categories";
+import { siteConfig } from "@/config/site";
+import { getDictionary } from "@/i18n/get-dictionary";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import { getPriceIntelligenceLabel } from "@/lib/products/labels";
 import { buildPriceHistoryRows } from "@/lib/products/price-history-view";
 import {
@@ -38,20 +41,24 @@ export const revalidate = 60;
  */
 const loadProduct = cache(getPublicProductBySlug);
 
-function buildDescription(product: PublicProduct): string {
+function buildDescription(product: PublicProduct, dictionary: Dictionary): string {
   const marketplaceNames = Array.from(
     new Set(product.listings.map((listing) => listing.marketplaceName))
   );
 
-  const parts = [`${product.name}${product.brand ? ` oleh ${product.brand}` : ""}.`];
+  const d = dictionary.productDetail;
+
+  const parts = [
+    product.brand ? d.descriptionByBrand(product.name, product.brand) : d.descriptionNoBrand(product.name),
+  ];
 
   parts.push(
     marketplaceNames.length > 0
-      ? `Tersedia di ${marketplaceNames.join(", ")}.`
-      : "Buat masa ini tiada penjual aktif direkodkan."
+      ? d.descriptionAvailableAt(marketplaceNames.join(", "))
+      : d.descriptionNoActiveSeller
   );
 
-  parts.push("HargaRuntuh menjejak sejarah harga produk ini dari semasa ke semasa.");
+  parts.push(d.descriptionTracksHistory(siteConfig.name));
 
   return parts.join(" ");
 }
@@ -60,7 +67,7 @@ export async function generateMetadata(
   props: PageProps<"/products/[slug]">
 ): Promise<Metadata> {
   const { slug } = await props.params;
-  const result = await loadProduct(slug);
+  const [result, { dictionary }] = await Promise.all([loadProduct(slug), getDictionary()]);
 
   // Unknown slug: no fabricated title/description for a product page that
   // doesn't exist — the page itself calls notFound() below.
@@ -69,14 +76,14 @@ export async function generateMetadata(
   }
 
   return {
-    title: `${result.product.name} Price & Deals Malaysia`,
-    description: buildDescription(result.product),
+    title: `${result.product.name} ${dictionary.productDetail.metaTitleSuffix}`,
+    description: buildDescription(result.product, dictionary),
   };
 }
 
 export default async function ProductPage(props: PageProps<"/products/[slug]">) {
   const { slug } = await props.params;
-  const result = await loadProduct(slug);
+  const [result, { dictionary }] = await Promise.all([loadProduct(slug), getDictionary()]);
 
   if (result.status === "not_found") {
     notFound();
@@ -86,7 +93,7 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
     return (
       <section className="pt-8 pb-16 sm:pt-12">
         <Container>
-          <DealsStateMessage tone="error" />
+          <DealsStateMessage tone="error" message={dictionary.common.loadingError} />
         </Container>
       </section>
     );
@@ -96,10 +103,7 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
   const primaryListing = selectPrimaryListing(product.listings);
 
   let priceSection: ReactNode = (
-    <DealsStateMessage
-      tone="empty"
-      message="Tiada penjual aktif buat masa ini untuk produk ini."
-    />
+    <DealsStateMessage tone="empty" message={dictionary.productDetail.noActiveSeller} />
   );
 
   if (primaryListing) {
@@ -117,7 +121,7 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
       observations
     );
     const historyRows = buildPriceHistoryRows(observations);
-    const priceLabel = getPriceIntelligenceLabel(analytics);
+    const priceLabel = getPriceIntelligenceLabel(analytics, dictionary);
 
     priceSection = (
       <>
@@ -125,11 +129,12 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
           listing={primaryListing}
           analytics={analytics}
           priceLabel={priceLabel}
+          dictionary={dictionary}
         />
 
         <div className="mt-8">
-          <h2 className="mb-3 text-lg font-bold text-ink-900">Sejarah Harga</h2>
-          <ProductPriceHistoryTable rows={historyRows} />
+          <h2 className="mb-3 text-lg font-bold text-ink-900">{dictionary.productDetail.priceHistoryHeading}</h2>
+          <ProductPriceHistoryTable rows={historyRows} dictionary={dictionary} />
         </div>
       </>
     );
@@ -194,10 +199,10 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
         {product.listings.length > 0 ? (
           <div className="mt-10">
             <SectionHeading
-              title="Pilihan Harga"
-              description="Semua harga aktif yang HargaRuntuh kesan untuk produk ini."
+              title={dictionary.productDetail.priceOptionsHeading}
+              description={dictionary.productDetail.priceOptionsDescription(siteConfig.name)}
             />
-            <ProductListingsTable listings={product.listings} />
+            <ProductListingsTable listings={product.listings} dictionary={dictionary} />
           </div>
         ) : null}
       </Container>

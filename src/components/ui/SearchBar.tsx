@@ -3,7 +3,9 @@ import { cn } from "@/lib/utils";
 interface SearchBarProps {
   id: string;
   className?: string;
-  placeholder?: string;
+  placeholder: string;
+  /** sr-only label for the input — already localized by the caller (dictionary.common.searchLabel). */
+  searchLabel: string;
 }
 
 /**
@@ -12,15 +14,11 @@ interface SearchBarProps {
  * "gaming monitor" navigates to /search?q=gaming+monitor. `name="q"` is the
  * field src/lib/products/search-filters.ts reads.
  */
-export function SearchBar({
-  id,
-  className,
-  placeholder = "Cari produk, jenama atau kedai…",
-}: SearchBarProps) {
+export function SearchBar({ id, className, placeholder, searchLabel }: SearchBarProps) {
   return (
     <form role="search" method="get" action="/search" className={cn("relative", className)}>
       <label htmlFor={id} className="sr-only">
-        Cari deal
+        {searchLabel}
       </label>
       <svg
         viewBox="0 0 24 24"

@@ -2,7 +2,7 @@
  * Approved source registry.
  *
  * `data_sources` (the database table) merely DESCRIBES a source. This
- * registry is the one place that decides whether HargaRuntuh actually knows
+ * registry is the one place that decides whether Cheapskit actually knows
  * how to EXECUTE it — an arbitrary `data_sources` row is never runnable
  * just because it exists, and a source identifier arriving from a browser
  * request never resolves to code by dynamic import, `eval`, or a factory

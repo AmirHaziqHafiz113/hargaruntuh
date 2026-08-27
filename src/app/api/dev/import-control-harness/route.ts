@@ -31,7 +31,7 @@ import { actionRequiresRunId, isHarnessAction, type HarnessAction } from "./allo
  */
 
 const HARNESS_SOURCE_SLUG = "import-control-harness";
-const HARNESS_SOURCE_NAME = "HargaRuntuh Import Control Harness (DEV TEST DATA)";
+const HARNESS_SOURCE_NAME = "Cheapskit Import Control Harness (DEV TEST DATA)";
 /** Comfortably past src/operations/imports/stale.ts's 30-minute threshold. */
 const STALE_AGE_MINUTES = 31;
 

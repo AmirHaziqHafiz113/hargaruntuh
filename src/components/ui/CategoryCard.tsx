@@ -7,11 +7,11 @@ import type { Category } from "@/types";
 interface CategoryCardProps {
   category: Category;
   href?: string;
-  /** Active deals currently in this category. Callers pass 0 rather than omitting it when the count is unknown/unavailable — never a fabricated number. */
-  dealCount: number;
+  /** Already-localized, e.g. dictionary.home.dealCount(count) — callers pass a count of 0 rather than omitting it when unknown/unavailable, never a fabricated number. */
+  dealCountLabel: string;
 }
 
-export function CategoryCard({ category, href = "#latest-deals", dealCount }: CategoryCardProps) {
+export function CategoryCard({ category, href = "#latest-deals", dealCountLabel }: CategoryCardProps) {
   return (
     <Link
       href={href}
@@ -33,7 +33,7 @@ export function CategoryCard({ category, href = "#latest-deals", dealCount }: Ca
           {category.description}
         </span>
         <span className="mt-1 block text-xs font-medium text-ink-400 tabular-nums">
-          {dealCount} deal
+          {dealCountLabel}
         </span>
       </span>
     </Link>

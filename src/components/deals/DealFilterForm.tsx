@@ -1,20 +1,26 @@
-import { DEAL_SORT_MODES } from "@/lib/deals/types";
-import type { PublicDealFilters } from "@/lib/deals/types";
+import Link from "next/link";
+
 import { categories } from "@/config/categories";
 import { realMarketplaces } from "@/config/marketplaces";
+import type { Dictionary } from "@/i18n/get-dictionary";
+import { DEAL_SORT_MODES } from "@/lib/deals/types";
+import type { PublicDealFilters } from "@/lib/deals/types";
 
 /** Shared with LandingSortForm so /category/[slug] and /marketplace/[slug] use identical sort labels. */
-export const SORT_LABELS: Record<PublicDealFilters["sort"], string> = {
-  trending: "Trending",
-  "biggest-drop": "Potongan Terbesar",
-  "lowest-price": "Harga Terendah",
-  "highest-price": "Harga Tertinggi",
-  newest: "Terbaru",
-};
+export function buildSortLabels(dictionary: Dictionary): Record<PublicDealFilters["sort"], string> {
+  return {
+    trending: dictionary.deals.sortTrending,
+    "biggest-drop": dictionary.deals.sortBiggestDrop,
+    "lowest-price": dictionary.deals.sortLowestPrice,
+    "highest-price": dictionary.deals.sortHighestPrice,
+    newest: dictionary.deals.sortNewest,
+  };
+}
 
 interface DealFilterFormProps {
   /** The currently active filters, so the form reflects what's actually applied on reload. */
   filters: PublicDealFilters;
+  dictionary: Dictionary;
 }
 
 /**
@@ -22,7 +28,9 @@ interface DealFilterFormProps {
  * by the browser from the field names below. No client JavaScript, no
  * controlled inputs — the URL is the only state.
  */
-export function DealFilterForm({ filters }: DealFilterFormProps) {
+export function DealFilterForm({ filters, dictionary }: DealFilterFormProps) {
+  const sortLabels = buildSortLabels(dictionary);
+
   return (
     <form
       method="get"
@@ -31,7 +39,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="filter-marketplace" className="mb-1 block text-xs font-medium text-ink-500">
-          Marketplace
+          {dictionary.deals.marketplace}
         </label>
         <select
           id="filter-marketplace"
@@ -39,7 +47,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">{dictionary.deals.allMarketplaces}</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -50,7 +58,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
 
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="filter-category" className="mb-1 block text-xs font-medium text-ink-500">
-          Kategori
+          {dictionary.deals.category}
         </label>
         <select
           id="filter-category"
@@ -58,7 +66,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
           defaultValue={filters.categorySlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Kategori</option>
+          <option value="">{dictionary.deals.allCategories}</option>
           {categories.map((category) => (
             <option key={category.slug} value={category.slug}>
               {category.name}
@@ -69,7 +77,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
 
       <div>
         <label htmlFor="filter-min-discount" className="mb-1 block text-xs font-medium text-ink-500">
-          Diskaun Min. (%)
+          {dictionary.deals.minDiscountPercent}
         </label>
         <input
           id="filter-min-discount"
@@ -86,7 +94,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
 
       <div>
         <label htmlFor="filter-min-price" className="mb-1 block text-xs font-medium text-ink-500">
-          Harga Min. (RM)
+          {dictionary.deals.minPrice}
         </label>
         <input
           id="filter-min-price"
@@ -103,7 +111,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
 
       <div>
         <label htmlFor="filter-max-price" className="mb-1 block text-xs font-medium text-ink-500">
-          Harga Maks. (RM)
+          {dictionary.deals.maxPrice}
         </label>
         <input
           id="filter-max-price"
@@ -112,7 +120,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
           inputMode="decimal"
           min={0}
           step="0.01"
-          placeholder="Tiada had"
+          placeholder={dictionary.common.noLimit}
           defaultValue={filters.maxPrice ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         />
@@ -120,7 +128,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
 
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="filter-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          {dictionary.common.sortBy}
         </label>
         <select
           id="filter-sort"
@@ -130,7 +138,7 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
         >
           {DEAL_SORT_MODES.map((mode) => (
             <option key={mode} value={mode}>
-              {SORT_LABELS[mode]}
+              {sortLabels[mode]}
             </option>
           ))}
         </select>
@@ -141,14 +149,11 @@ export function DealFilterForm({ filters }: DealFilterFormProps) {
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          {dictionary.common.applyFilters}
         </button>
-        <a
-          href="/deals"
-          className="text-sm font-semibold text-ink-500 hover:text-ink-900"
-        >
-          Kosongkan Filter
-        </a>
+        <Link href="/deals" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
+          {dictionary.common.clearFilters}
+        </Link>
       </div>
     </form>
   );

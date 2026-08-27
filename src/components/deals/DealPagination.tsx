@@ -9,6 +9,15 @@ interface DealPaginationProps {
   searchParams: RawSearchParams;
   /** Defaults to /deals; /category/[slug] and /marketplace/[slug] pass their own route path. */
   basePath?: string;
+  /**
+   * Already-localized labels. All three default to this component's
+   * original Malay copy — /admin/* reuses this component unlocalized and
+   * relies on those defaults; every public page passes its own dictionary
+   * values explicitly instead.
+   */
+  previousLabel?: string;
+  nextLabel?: string;
+  pageOfLabel?: string;
 }
 
 const linkClass =
@@ -22,6 +31,9 @@ export function DealPagination({
   totalPages,
   searchParams,
   basePath = "/deals",
+  previousLabel = "Sebelum",
+  nextLabel = "Seterusnya",
+  pageOfLabel = `Halaman ${page} daripada ${totalPages}`,
 }: DealPaginationProps) {
   if (totalPages <= 1) {
     return null;
@@ -31,37 +43,32 @@ export function DealPagination({
   const hasNext = page < totalPages;
 
   return (
-    <nav
-      aria-label="Halaman deal"
-      className="mt-8 flex items-center justify-center gap-4"
-    >
+    <nav aria-label={pageOfLabel} className="mt-8 flex items-center justify-center gap-4">
       {hasPrevious ? (
         <Link
           href={buildDealsPageHref(searchParams, page - 1, basePath)}
           className={linkClass}
         >
-          Sebelum
+          {previousLabel}
         </Link>
       ) : (
         <span className={disabledClass} aria-disabled="true">
-          Sebelum
+          {previousLabel}
         </span>
       )}
 
-      <span className="text-sm text-ink-500 tabular-nums">
-        Halaman {page} daripada {totalPages}
-      </span>
+      <span className="text-sm text-ink-500 tabular-nums">{pageOfLabel}</span>
 
       {hasNext ? (
         <Link
           href={buildDealsPageHref(searchParams, page + 1, basePath)}
           className={linkClass}
         >
-          Seterusnya
+          {nextLabel}
         </Link>
       ) : (
         <span className={disabledClass} aria-disabled="true">
-          Seterusnya
+          {nextLabel}
         </span>
       )}
     </nav>

@@ -1,4 +1,5 @@
-import { SORT_LABELS } from "@/components/deals/DealFilterForm";
+import { buildSortLabels } from "@/components/deals/DealFilterForm";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import { DEAL_SORT_MODES, type DealSortMode } from "@/lib/deals/types";
 
 export interface LandingCrossFilter {
@@ -19,6 +20,7 @@ interface LandingSortFormProps {
    * entirely when cross-filtering isn't wired up for a given page.
    */
   crossFilter?: LandingCrossFilter;
+  dictionary: Dictionary;
 }
 
 /**
@@ -31,7 +33,9 @@ interface LandingSortFormProps {
  * string from its own fields, which naturally resets `page` to 1 on every
  * sort/filter change (there is no hidden `page` input).
  */
-export function LandingSortForm({ action, sort, crossFilter }: LandingSortFormProps) {
+export function LandingSortForm({ action, sort, crossFilter, dictionary }: LandingSortFormProps) {
+  const sortLabels = buildSortLabels(dictionary);
+
   return (
     <form
       method="get"
@@ -52,7 +56,7 @@ export function LandingSortForm({ action, sort, crossFilter }: LandingSortFormPr
             defaultValue={crossFilter.value}
             className="h-10 min-w-40 rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
           >
-            <option value="">Semua</option>
+            <option value="">{dictionary.common.all}</option>
             {crossFilter.options.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
@@ -64,7 +68,7 @@ export function LandingSortForm({ action, sort, crossFilter }: LandingSortFormPr
 
       <div>
         <label htmlFor="landing-filter-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          {dictionary.common.sortBy}
         </label>
         <select
           id="landing-filter-sort"
@@ -74,7 +78,7 @@ export function LandingSortForm({ action, sort, crossFilter }: LandingSortFormPr
         >
           {DEAL_SORT_MODES.map((mode) => (
             <option key={mode} value={mode}>
-              {SORT_LABELS[mode]}
+              {sortLabels[mode]}
             </option>
           ))}
         </select>
@@ -84,7 +88,7 @@ export function LandingSortForm({ action, sort, crossFilter }: LandingSortFormPr
         type="submit"
         className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
       >
-        Guna Filter
+        {dictionary.common.applyFilters}
       </button>
     </form>
   );

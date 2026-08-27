@@ -1,7 +1,7 @@
-# HargaRuntuh
+# Cheapskit
 
-**Malaysia's deal discovery platform.** Cari deal, price drop dan promosi terbaik
-dari kedai online Malaysia — semua dalam satu tempat.
+**Never pay full price again.** Find deals, price drops and promotions from
+online stores — all in one place.
 
 This repository currently contains the **application foundation only**: branding,
 layout, design system and a static homepage built on mock data. There is no

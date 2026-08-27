@@ -1,10 +1,12 @@
 import { Badge } from "@/components/ui/Badge";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import { formatPrice } from "@/lib/format";
 import { formatVariantLabel } from "@/lib/products/labels";
 import type { PublicProductListing } from "@/lib/products/types";
 
 interface ProductListingsTableProps {
   listings: PublicProductListing[];
+  dictionary: Dictionary;
 }
 
 /** currentPrice ASC, `listingId` ascending as a deterministic tiebreaker — never marketplace identity. */
@@ -21,7 +23,7 @@ function sortByPrice(listings: PublicProductListing[]): PublicProductListing[] {
  * Canonical matching across marketplaces is not implemented yet, so this is
  * frequently just one row — that is a normal, expected state, not an error.
  */
-export function ProductListingsTable({ listings }: ProductListingsTableProps) {
+export function ProductListingsTable({ listings, dictionary }: ProductListingsTableProps) {
   const sorted = sortByPrice(listings);
 
   return (
@@ -43,7 +45,7 @@ export function ProductListingsTable({ listings }: ProductListingsTableProps) {
                 {variantLabel ? (
                   <span className="text-xs text-ink-500">{variantLabel}</span>
                 ) : null}
-                {isCheapest ? <Badge tone="save">Termurah</Badge> : null}
+                {isCheapest ? <Badge tone="save">{dictionary.productDetail.cheapestBadge}</Badge> : null}
               </div>
 
               {listing.merchantName ? (
@@ -78,7 +80,7 @@ export function ProductListingsTable({ listings }: ProductListingsTableProps) {
                 rel="noopener noreferrer nofollow"
                 className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-3 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
               >
-                Lihat
+                {dictionary.productDetail.viewCta}
               </a>
             </div>
           </li>

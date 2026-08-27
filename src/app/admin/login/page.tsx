@@ -40,7 +40,7 @@ export default async function AdminLoginPage(
   return (
     <section className="flex min-h-[60vh] items-center justify-center px-4 py-16">
       <div className="w-full max-w-sm rounded-xl border border-line bg-surface p-6">
-        <h1 className="text-xl font-bold text-ink-900">HargaRuntuh Admin</h1>
+        <h1 className="text-xl font-bold text-ink-900">Cheapskit Admin</h1>
         <p className="mt-1 text-sm text-ink-500">Log masuk untuk teruskan.</p>
 
         {isDenied ? (

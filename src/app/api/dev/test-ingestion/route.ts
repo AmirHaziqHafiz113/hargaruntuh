@@ -12,14 +12,14 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 
 const MARKETPLACE_SLUG = "shopee";
 
-const TEST_MERCHANT_EXTERNAL_ID = "hargaruntuh-dev-test-merchant";
-const TEST_MERCHANT_NAME = "HargaRuntuh Development Test Merchant";
-const TEST_MERCHANT_SLUG = "hargaruntuh-dev-test-merchant";
+const TEST_MERCHANT_EXTERNAL_ID = "cheapskit-dev-test-merchant";
+const TEST_MERCHANT_NAME = "Cheapskit Development Test Merchant";
+const TEST_MERCHANT_SLUG = "cheapskit-dev-test-merchant";
 
-const TEST_PRODUCT_NAME = "HargaRuntuh Development Test Product";
-const TEST_PRODUCT_SLUG = "hargaruntuh-dev-test-product";
+const TEST_PRODUCT_NAME = "Cheapskit Development Test Product";
+const TEST_PRODUCT_SLUG = "cheapskit-dev-test-product";
 
-const TEST_EXTERNAL_PRODUCT_ID = "hargaruntuh-dev-test-product";
+const TEST_EXTERNAL_PRODUCT_ID = "cheapskit-dev-test-product";
 const TEST_EXTERNAL_VARIANT_ID = "default";
 
 const TEST_CURRENT_PRICE = 79.9;
@@ -153,7 +153,7 @@ export async function POST() {
       .insert({
         name: TEST_PRODUCT_NAME,
         slug: TEST_PRODUCT_SLUG,
-        brand: "HargaRuntuh Dev",
+        brand: "Cheapskit Dev",
         description:
           "Temporary record created by the development ingestion test.",
         image_url: "https://example.com/dev-test-product.jpg",

@@ -25,7 +25,7 @@ export default async function AdminOverviewPage() {
       <div>
         <h1 className="text-xl font-bold text-ink-900">Gambaran Keseluruhan</h1>
         <p className="mt-1 text-sm text-ink-500">
-          Data terus dari pangkalan data HargaRuntuh — muat semula halaman untuk kemas kini terkini.
+          Data terus dari pangkalan data Cheapskit — muat semula halaman untuk kemas kini terkini.
         </p>
       </div>
 

@@ -6,13 +6,14 @@ import { ProductCatalogForm } from "@/components/products/ProductCatalogForm";
 import { ProductSearchCard } from "@/components/products/ProductSearchCard";
 import { Container } from "@/components/ui/Container";
 import { SectionHeading } from "@/components/ui/SectionHeading";
+import { siteConfig } from "@/config/site";
+import { getDictionary } from "@/i18n/get-dictionary";
 import { parseProductCatalogFilters } from "@/lib/products/catalog-filters";
 import { getPublicProductsPage } from "@/lib/products/public-product-catalog";
 
 export const metadata: Metadata = {
-  title: "Products & Price Tracking Malaysia",
-  description:
-    "Semua produk yang dijejak HargaRuntuh merentasi kedai online yang disokong buat masa ini — harga semasa, bilangan marketplace dan deal aktif dalam satu tempat.",
+  title: "Products & Price Tracking",
+  description: `Every product ${siteConfig.name} tracks across supported online stores — current price, marketplace count and active deals in one place.`,
 };
 
 /**
@@ -23,7 +24,10 @@ export const metadata: Metadata = {
 export default async function ProductsPage(props: PageProps<"/products">) {
   const rawSearchParams = await props.searchParams;
   const filters = parseProductCatalogFilters(rawSearchParams);
-  const result = await getPublicProductsPage(filters);
+  const [result, { dictionary }] = await Promise.all([
+    getPublicProductsPage(filters),
+    getDictionary(),
+  ]);
 
   const hasActiveFilters =
     filters.categorySlug !== undefined ||
@@ -34,37 +38,36 @@ export default async function ProductsPage(props: PageProps<"/products">) {
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
         <SectionHeading
-          title="Semua Produk"
-          description="Setiap produk yang dijejak HargaRuntuh — dengan atau tanpa deal aktif buat masa ini."
+          title={dictionary.products.pageTitle}
+          description={dictionary.products.pageDescription(siteConfig.name)}
         />
 
-        <ProductCatalogForm filters={filters} />
+        <ProductCatalogForm filters={filters} dictionary={dictionary} />
 
         <div className="mt-6">
           {result.status === "error" ? (
-            <DealsStateMessage tone="error" />
+            <DealsStateMessage tone="error" message={dictionary.common.loadingError} />
           ) : result.items.length === 0 ? (
             <DealsStateMessage
               tone={hasActiveFilters ? "empty-filtered" : "empty"}
-              message={
-                hasActiveFilters
-                  ? "Tiada produk yang sepadan dengan filter ini."
-                  : "Belum ada produk aktif dijejak buat masa ini."
-              }
+              message={hasActiveFilters ? dictionary.products.emptyFiltered : dictionary.products.emptyDefault}
+              clearFiltersLabel={dictionary.common.clearFilters}
               clearFiltersHref="/products"
             />
           ) : (
             <>
               <p className="mb-4 text-sm text-ink-500 tabular-nums">
-                Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-                {Math.min(result.page * result.pageSize, result.total)} daripada{" "}
-                {result.total} produk
+                {dictionary.products.resultCount(
+                  (result.page - 1) * result.pageSize + 1,
+                  Math.min(result.page * result.pageSize, result.total),
+                  result.total
+                )}
               </p>
 
               <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
                 {result.items.map((item) => (
                   <li key={item.productId} className="flex">
-                    <ProductSearchCard item={item} className="w-full" />
+                    <ProductSearchCard item={item} className="w-full" dictionary={dictionary} />
                   </li>
                 ))}
               </ul>
@@ -74,6 +77,9 @@ export default async function ProductsPage(props: PageProps<"/products">) {
                 totalPages={result.totalPages}
                 searchParams={rawSearchParams}
                 basePath="/products"
+                previousLabel={dictionary.common.previous}
+                nextLabel={dictionary.common.next}
+                pageOfLabel={dictionary.common.pageOf(result.page, result.totalPages)}
               />
             </>
           )}

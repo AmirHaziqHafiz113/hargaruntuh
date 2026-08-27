@@ -1,8 +1,11 @@
+import { siteConfig } from "@/config/site";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import { formatPrice, formatShortDate } from "@/lib/format";
 import type { PriceHistoryRow } from "@/lib/products/price-history-view";
 
 interface ProductPriceHistoryTableProps {
   rows: PriceHistoryRow[];
+  dictionary: Dictionary;
 }
 
 function ChangeCell({ changeAmount }: { changeAmount: number | null }) {
@@ -29,13 +32,9 @@ function ChangeCell({ changeAmount }: { changeAmount: number | null }) {
  * src/lib/products/price-history-view.ts. This renders exactly what it is
  * given; it does not recompute anything.
  */
-export function ProductPriceHistoryTable({ rows }: ProductPriceHistoryTableProps) {
+export function ProductPriceHistoryTable({ rows, dictionary }: ProductPriceHistoryTableProps) {
   if (rows.length === 0) {
-    return (
-      <p className="text-sm text-ink-500">
-        HargaRuntuh belum mempunyai cukup sejarah harga direkodkan untuk produk ini.
-      </p>
-    );
+    return <p className="text-sm text-ink-500">{dictionary.productDetail.noHistory(siteConfig.name)}</p>;
   }
 
   return (
@@ -44,13 +43,13 @@ export function ProductPriceHistoryTable({ rows }: ProductPriceHistoryTableProps
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
             <th scope="col" className="py-2 pr-4 font-medium">
-              Tarikh
+              {dictionary.productDetail.tableDate}
             </th>
             <th scope="col" className="py-2 pr-4 font-medium">
-              Harga
+              {dictionary.productDetail.tablePrice}
             </th>
             <th scope="col" className="py-2 font-medium">
-              Perubahan
+              {dictionary.productDetail.tableChange}
             </th>
           </tr>
         </thead>

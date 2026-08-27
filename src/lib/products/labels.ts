@@ -3,6 +3,7 @@
  * exists elsewhere — never a new claim. No database, no clock.
  */
 
+import type { Dictionary } from "@/i18n/get-dictionary";
 import { DEFAULT_VARIANT_ID } from "@/ingestion/types";
 import type { PriceAnalytics } from "@/pricing/types";
 
@@ -14,24 +15,25 @@ export interface PriceIntelligenceLabel {
 }
 
 /**
- * Malay copy for the product page's price-intelligence badge, derived
+ * Localized copy for the product page's price-intelligence badge, derived
  * entirely from `calculatePriceAnalytics`'s own flags. This only chooses
  * WORDING for a fact analytics already established — it never claims
  * anything analytics itself doesn't (e.g. never "lowest ever in Malaysia",
- * only what HargaRuntuh has actually recorded).
+ * only what Cheapskit has actually recorded).
  */
 export function getPriceIntelligenceLabel(
-  analytics: Pick<PriceAnalytics, "isAllTimeLow" | "hasPreviouslyReachedCurrentPrice">
+  analytics: Pick<PriceAnalytics, "isAllTimeLow" | "hasPreviouslyReachedCurrentPrice">,
+  dictionary: Dictionary
 ): PriceIntelligenceLabel {
   if (analytics.isAllTimeLow && !analytics.hasPreviouslyReachedCurrentPrice) {
-    return { tone: "new-low", text: "Harga Terendah Direkodkan" };
+    return { tone: "new-low", text: dictionary.productDetail.priceLabelNewLow };
   }
 
   if (analytics.isAllTimeLow && analytics.hasPreviouslyReachedCurrentPrice) {
-    return { tone: "returning-low", text: "Kembali ke Harga Terendah" };
+    return { tone: "returning-low", text: dictionary.productDetail.priceLabelReturningLow };
   }
 
-  return { tone: "above-low", text: "Di Atas Harga Terendah Direkodkan" };
+  return { tone: "above-low", text: dictionary.productDetail.priceLabelAboveLow };
 }
 
 /**

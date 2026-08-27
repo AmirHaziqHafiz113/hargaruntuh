@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 /*
- * Temporary HargaRuntuh colour system.
- * brand = the "runtuh" red used for prices, discounts and primary actions.
+ * Temporary Cheapskit colour system.
+ * brand = the red used for prices, discounts and primary actions.
  * ink   = text greys, all AA or better on white.
  */
 @theme {

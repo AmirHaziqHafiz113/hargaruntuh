@@ -5,6 +5,7 @@ import { LatestDealsSection } from "@/components/home/LatestDealsSection";
 import { NewsletterSection } from "@/components/home/NewsletterSection";
 import { PriceDropsSection } from "@/components/home/PriceDropsSection";
 import { TrendingDealsSection } from "@/components/home/TrendingDealsSection";
+import { getDictionary } from "@/i18n/get-dictionary";
 import {
   getActiveDealCountsByCategory,
   getBiggestPriceDrops,
@@ -18,6 +19,11 @@ import type { CategoryDealCounts, PublicDealsResult } from "@/lib/deals/types";
  * not freeze at build time. Revalidated on a simple timer rather than fully
  * dynamic — an appropriate, low-complexity MVP middle ground for
  * database-backed content that doesn't need per-request freshness.
+ *
+ * NOTE: getDictionary() (via getLocaleContext()) reads headers()/cookies(),
+ * which opts this page into per-request DYNAMIC rendering regardless of
+ * this `revalidate` export — an unavoidable, correct consequence of
+ * geo/cookie-based localization. See the task report for detail.
  */
 export const revalidate = 60;
 
@@ -25,6 +31,8 @@ const FALLBACK_RESULT: PublicDealsResult = { status: "error" };
 const FALLBACK_CATEGORY_COUNTS: CategoryDealCounts = {};
 
 export default async function HomePage() {
+  const { dictionary } = await getDictionary();
+
   // Fetched together, once, at the page level — rather than inside each
   // section — so all four queries run concurrently instead of one waterfall
   // per section.
@@ -60,13 +68,13 @@ export default async function HomePage() {
 
   return (
     <>
-      <HeroSection />
-      <TrendingDealsSection result={trending} />
-      <PriceDropsSection result={priceDrops} />
-      <CategoriesSection categoryCounts={categoryCounts} />
-      <LatestDealsSection result={latest} />
-      <HowItWorksSection />
-      <NewsletterSection />
+      <HeroSection dictionary={dictionary} />
+      <TrendingDealsSection result={trending} dictionary={dictionary} />
+      <PriceDropsSection result={priceDrops} dictionary={dictionary} />
+      <CategoriesSection categoryCounts={categoryCounts} dictionary={dictionary} />
+      <LatestDealsSection result={latest} dictionary={dictionary} />
+      <HowItWorksSection dictionary={dictionary} />
+      <NewsletterSection dictionary={dictionary} />
     </>
   );
 }

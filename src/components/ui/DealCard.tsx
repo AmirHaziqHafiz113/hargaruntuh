@@ -6,6 +6,7 @@ import { DealImage } from "@/components/ui/DealImage";
 import { GenericCategoryIcon } from "@/components/ui/GenericCategoryIcon";
 import { categories, isKnownCategorySlug } from "@/config/categories";
 import { marketplaces } from "@/config/marketplaces";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import type { HomepageDeal } from "@/lib/deals/types";
 import { formatPrice, formatTimeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -20,9 +21,10 @@ interface DealCardProps {
   /** Larger layout used by the highlighted price-drop row. */
   featured?: boolean;
   className?: string;
+  dictionary: Dictionary;
 }
 
-export function DealCard({ deal, featured = false, className }: DealCardProps) {
+export function DealCard({ deal, featured = false, className, dictionary }: DealCardProps) {
   const discount = Math.round(deal.discountPercent);
   const hasSavings = deal.referencePrice > deal.currentPrice;
 
@@ -77,7 +79,7 @@ export function DealCard({ deal, featured = false, className }: DealCardProps) {
 
         {deal.isFeatured ? (
           <Badge tone="brand" className="absolute top-2 right-2 bg-surface/95">
-            Pilihan
+            {dictionary.home.featuredBadge}
           </Badge>
         ) : null}
       </div>
@@ -125,7 +127,7 @@ export function DealCard({ deal, featured = false, className }: DealCardProps) {
 
         {hasSavings ? (
           <p className="mt-1 text-xs font-semibold text-save-600">
-            Jimat {formatPrice(deal.savingsAmount)}
+            {dictionary.common.save} {formatPrice(deal.savingsAmount)}
           </p>
         ) : null}
 

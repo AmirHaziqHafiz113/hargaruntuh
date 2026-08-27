@@ -6,13 +6,14 @@ import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { Container } from "@/components/ui/Container";
 import { DealCard } from "@/components/ui/DealCard";
 import { SectionHeading } from "@/components/ui/SectionHeading";
+import { siteConfig } from "@/config/site";
+import { getDictionary } from "@/i18n/get-dictionary";
 import { parseDealFilters } from "@/lib/deals/filters";
 import { getPublicDealsPage } from "@/lib/deals/public-deals";
 
 export const metadata: Metadata = {
-  title: "Semua Deal",
-  description:
-    "Semua deal aktif HargaRuntuh — tapis ikut marketplace, kategori, diskaun dan harga.",
+  title: "All Deals",
+  description: `Every active deal on ${siteConfig.name} — filter by marketplace, category, discount and price.`,
 };
 
 /**
@@ -22,11 +23,16 @@ export const metadata: Metadata = {
  * node_modules/next/dist/docs/01-app/03-api-reference/03-file-conventions/page.md),
  * so every filter/sort/page combination is always queried fresh. That's the
  * correct behavior for a page whose entire output is a function of the URL.
+ * getDictionary() (headers()/cookies()) would opt it into dynamic rendering
+ * either way.
  */
 export default async function DealsPage(props: PageProps<"/deals">) {
   const rawSearchParams = await props.searchParams;
   const filters = parseDealFilters(rawSearchParams);
-  const result = await getPublicDealsPage(filters);
+  const [result, { dictionary }] = await Promise.all([
+    getPublicDealsPage(filters),
+    getDictionary(),
+  ]);
 
   const hasActiveFilters =
     filters.marketplaceSlug !== undefined ||
@@ -38,27 +44,33 @@ export default async function DealsPage(props: PageProps<"/deals">) {
   return (
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
-        <SectionHeading title="Semua Deal" />
+        <SectionHeading title={dictionary.deals.pageTitle} />
 
-        <DealFilterForm filters={filters} />
+        <DealFilterForm filters={filters} dictionary={dictionary} />
 
         <div className="mt-6">
           {result.status === "error" ? (
-            <DealsStateMessage tone="error" />
+            <DealsStateMessage tone="error" message={dictionary.deals.errorLoading} />
           ) : result.deals.length === 0 ? (
-            <DealsStateMessage tone={hasActiveFilters ? "empty-filtered" : "empty"} />
+            <DealsStateMessage
+              tone={hasActiveFilters ? "empty-filtered" : "empty"}
+              message={hasActiveFilters ? dictionary.deals.emptyFiltered : dictionary.deals.emptyDefault}
+              clearFiltersLabel={dictionary.common.clearFilters}
+            />
           ) : (
             <>
               <p className="mb-4 text-sm text-ink-500 tabular-nums">
-                Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-                {Math.min(result.page * result.pageSize, result.total)} daripada{" "}
-                {result.total} deal
+                {dictionary.deals.resultCount(
+                  (result.page - 1) * result.pageSize + 1,
+                  Math.min(result.page * result.pageSize, result.total),
+                  result.total
+                )}
               </p>
 
               <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
                 {result.deals.map((deal) => (
                   <li key={deal.dealId} className="flex">
-                    <DealCard deal={deal} className="w-full" />
+                    <DealCard deal={deal} className="w-full" dictionary={dictionary} />
                   </li>
                 ))}
               </ul>
@@ -67,6 +79,9 @@ export default async function DealsPage(props: PageProps<"/deals">) {
                 page={result.page}
                 totalPages={result.totalPages}
                 searchParams={rawSearchParams}
+                previousLabel={dictionary.common.previous}
+                nextLabel={dictionary.common.next}
+                pageOfLabel={dictionary.common.pageOf(result.page, result.totalPages)}
               />
             </>
           )}

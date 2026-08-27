@@ -1,20 +1,21 @@
 import Link from "next/link";
 
-import { siteConfig } from "@/config/site";
 import { cn } from "@/lib/utils";
 
 interface LogoProps {
   className?: string;
   /** Renders light-on-dark, for use in the footer. */
   inverted?: boolean;
+  /** Already-localized accessible label, e.g. dictionary.common.homeLinkLabel(siteConfig.name) — Logo itself stays locale-agnostic. */
+  homeLabel: string;
 }
 
-export function Logo({ className, inverted = false }: LogoProps) {
+export function Logo({ className, inverted = false, homeLabel }: LogoProps) {
   return (
     <Link
       href="/"
       className={cn("inline-flex items-center gap-2", className)}
-      aria-label={`${siteConfig.name} — laman utama`}
+      aria-label={homeLabel}
     >
       <svg
         viewBox="0 0 32 32"
@@ -47,7 +48,7 @@ export function Logo({ className, inverted = false }: LogoProps) {
           inverted ? "text-white" : "text-ink-900",
         )}
       >
-        Harga<span className="text-brand-500">Runtuh</span>
+        Cheap<span className="text-brand-500">skit</span>
       </span>
     </Link>
   );

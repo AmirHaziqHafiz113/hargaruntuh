@@ -5,7 +5,7 @@
  *
  * Wording rule (task requirement): every label here is operational, never
  * an infrastructure/connectivity claim. A source with no run in 24h is
- * "warning/stale", never "disconnected" or "offline" — HargaRuntuh polls
+ * "warning/stale", never "disconnected" or "offline" — Cheapskit polls
  * marketplaces on its own schedule; a quiet source is not necessarily a
  * broken one.
  *

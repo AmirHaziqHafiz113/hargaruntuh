@@ -1,0 +1,225 @@
+/**
+ * The typed shape every locale dictionary must implement. English
+ * (en.ts) is the canonical/base language — see src/i18n/messages/en.ts.
+ * ms.ts and zh-CN.ts are each checked against this exact same shape via
+ * `: Dictionary`, so a missing key is a compile error, never a silent
+ * fallback to raw English text in the wrong language.
+ *
+ * Functions (not template strings) are used wherever word order legitimately
+ * differs by language (e.g. "Showing 1–20 of 340 deals" vs "显示 340 个优惠中的
+ * 1–20 个") — each locale's own function decides its own word order.
+ */
+
+export interface Dictionary {
+  common: {
+    searchLabel: string;
+    searchPlaceholder: string;
+    applyFilters: string;
+    clearFilters: string;
+    sortBy: string;
+    previous: string;
+    next: string;
+    pageOf: (page: number, totalPages: number) => string;
+    save: string;
+    view: string;
+    cheapest: string;
+    yes: string;
+    no: string;
+    options: (count: number) => string;
+    marketplaceCount: (count: number) => string;
+    loadingError: string;
+    noLimit: string;
+    homeLinkLabel: (siteName: string) => string;
+    all: string;
+  };
+
+  nav: {
+    deals: string;
+    products: string;
+    categories: string;
+    trending: string;
+    howItWorks: string;
+    mainNavLabel: string;
+    mainNavMobileLabel: string;
+  };
+
+  languageSwitcher: {
+    label: string;
+    englishLabel: string;
+    malayLabel: string;
+    chineseLabel: string;
+  };
+
+  footer: {
+    description: string;
+    copyright: (year: number, name: string) => string;
+    priceDisclaimer: string;
+    dealsGroupTitle: string;
+    trendingDeals: string;
+    biggestPriceDrops: string;
+    latestDeals: string;
+    categoriesLink: string;
+    aboutGroupTitle: string;
+    howItWorks: string;
+    dealAlerts: string;
+    aboutUs: string;
+    contactUs: string;
+    legalGroupTitle: string;
+    termsOfUse: string;
+    privacyPolicy: string;
+    affiliateDisclosure: string;
+  };
+
+  home: {
+    heroBadge: string;
+    heroTitle: string;
+    heroTitleHighlight: string;
+    heroSubtitle: string;
+    heroCtaPrimary: string;
+    heroCtaSecondary: string;
+    statDealsTracked: string;
+    statCategories: string;
+    statPriceUpdates: string;
+    comingSoon: (marketplaceNames: string) => string;
+    howItWorksTitle: (siteName: string) => string;
+    howItWorksDescription: string;
+    step1Title: string;
+    step1Body: string;
+    step2Title: string;
+    step2Body: string;
+    step3Title: string;
+    step3Body: string;
+    categoriesTitle: string;
+    categoriesDescription: string;
+    trendingTitle: string;
+    trendingDescription: string;
+    trendingAction: string;
+    priceDropsTitle: string;
+    priceDropsDescription: string;
+    priceDropsAction: string;
+    latestDealsTitle: string;
+    latestDealsDescription: string;
+    loadMoreDeals: string;
+    newsletterTitle: string;
+    newsletterDescription: string;
+    newsletterEmailLabel: string;
+    newsletterEmailPlaceholder: string;
+    newsletterSubmit: string;
+    newsletterNote: string;
+    featuredBadge: string;
+    dealCount: (count: number) => string;
+    emptyDeals: (siteName: string) => string;
+    errorDeals: string;
+  };
+
+  deals: {
+    pageTitle: string;
+    marketplace: string;
+    allMarketplaces: string;
+    category: string;
+    allCategories: string;
+    minDiscountPercent: string;
+    minPrice: string;
+    maxPrice: string;
+    sortTrending: string;
+    sortBiggestDrop: string;
+    sortLowestPrice: string;
+    sortHighestPrice: string;
+    sortNewest: string;
+    resultCount: (from: number, to: number, total: number) => string;
+    emptyDefault: string;
+    emptyFiltered: string;
+    errorLoading: string;
+  };
+
+  products: {
+    pageTitle: string;
+    pageDescription: (siteName: string) => string;
+    category: string;
+    allCategories: string;
+    marketplace: string;
+    allMarketplaces: string;
+    dealStatus: string;
+    dealStatusAll: string;
+    dealStatusActive: string;
+    dealStatusNone: string;
+    sortNewest: string;
+    sortName: string;
+    sortLowestPrice: string;
+    sortHighestPrice: string;
+    sortBestDeal: string;
+    resultCount: (from: number, to: number, total: number) => string;
+    emptyDefault: string;
+    emptyFiltered: string;
+  };
+
+  search: {
+    pageTitle: string;
+    promptDefault: string;
+    promptWithQuery: (query: string) => string;
+    inputLabel: string;
+    inputPlaceholder: string;
+    submit: string;
+    sortRelevance: string;
+    sortLowestPrice: string;
+    sortHighestPrice: string;
+    sortNewest: string;
+    resultCount: (from: number, to: number, total: number) => string;
+    promptEmptyState: string;
+    noResults: (query: string) => string;
+    errorLoading: string;
+    metaTitleDefault: string;
+    metaDescriptionDefault: (siteName: string) => string;
+    metaTitleWithQuery: (query: string) => string;
+    metaDescriptionWithQuery: (query: string, siteName: string) => string;
+  };
+
+  productDetail: {
+    metaTitleSuffix: string;
+    priceHistoryHeading: string;
+    priceOptionsHeading: string;
+    priceOptionsDescription: (siteName: string) => string;
+    noActiveSeller: string;
+    beforeThisPrice: string;
+    savedAmount: string;
+    dealScoreLabel: string;
+    lowestRecordedPrice: string;
+    priceRecordedBeforeNote: string;
+    priceLabelNewLow: string;
+    priceLabelReturningLow: string;
+    priceLabelAboveLow: string;
+    statPreviousPrice: string;
+    statLowestPrice: string;
+    statHighestPrice: string;
+    statFirstRecordedPrice: string;
+    statPriceChangeCount: string;
+    statReachedThisPriceBefore: string;
+    tableDate: string;
+    tablePrice: string;
+    tableChange: string;
+    noHistory: (siteName: string) => string;
+    cheapestBadge: string;
+    ratingCount: (count: number) => string;
+    viewCta: string;
+    descriptionByBrand: (productName: string, brand: string) => string;
+    descriptionNoBrand: (productName: string) => string;
+    descriptionAvailableAt: (marketplaceNames: string) => string;
+    descriptionNoActiveSeller: string;
+    descriptionTracksHistory: (siteName: string) => string;
+  };
+
+  categoryPage: {
+    titleSuffix: string;
+    metaTitleSuffix: string;
+    metaDescription: (categoryName: string, siteName: string) => string;
+    emptyDeals: string;
+  };
+
+  marketplacePage: {
+    titleSuffix: string;
+    description: (marketplaceLabel: string, siteName: string) => string;
+    metaTitleSuffix: string;
+    metaDescription: (marketplaceLabel: string, siteName: string) => string;
+    emptyDeals: (marketplaceLabel: string) => string;
+  };
+}

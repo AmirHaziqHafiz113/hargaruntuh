@@ -7,6 +7,8 @@ import { Container } from "@/components/ui/Container";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { categories } from "@/config/categories";
 import { realMarketplaces } from "@/config/marketplaces";
+import { siteConfig } from "@/config/site";
+import { getDictionary } from "@/i18n/get-dictionary";
 import { parseDealFilters } from "@/lib/deals/filters";
 import { getPublicDealsPage } from "@/lib/deals/public-deals";
 
@@ -14,7 +16,8 @@ import { getPublicDealsPage } from "@/lib/deals/public-deals";
  * No explicit `revalidate`/`dynamic` export: like /deals, reading
  * `searchParams` already opts this route into per-request dynamic
  * rendering, which is correct here since sort/page/marketplace all come from
- * the URL.
+ * the URL. getDictionary() (headers()/cookies()) would opt it into dynamic
+ * rendering either way.
  */
 
 function findCategory(slug: string) {
@@ -34,8 +37,8 @@ export async function generateMetadata(
   }
 
   return {
-    title: `${category.name} Deals Malaysia`,
-    description: `Cari deal dan price drop terkini untuk ${category.name} di Malaysia, dikesan daripada harga sebenar oleh HargaRuntuh.`,
+    title: `${category.name} Deals`,
+    description: `Find the latest deals and price drops for ${category.name}, detected from real prices by ${siteConfig.name}.`,
   };
 }
 
@@ -52,7 +55,10 @@ export default async function CategoryPage(props: PageProps<"/category/[slug]">)
   // someone hand-edited the URL) is overridden rather than honored, since the
   // path segment is the actual source of truth here.
   const filters = { ...parseDealFilters(rawSearchParams), categorySlug: category.slug };
-  const result = await getPublicDealsPage(filters);
+  const [result, { dictionary }] = await Promise.all([
+    getPublicDealsPage(filters),
+    getDictionary(),
+  ]);
 
   const basePath = `/category/${category.slug}`;
 
@@ -60,16 +66,17 @@ export default async function CategoryPage(props: PageProps<"/category/[slug]">)
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
         <SectionHeading
-          title={`${category.name} Deals`}
+          title={`${category.name} ${dictionary.categoryPage.titleSuffix}`}
           description={category.description}
         />
 
         <LandingSortForm
           action={basePath}
           sort={filters.sort}
+          dictionary={dictionary}
           crossFilter={{
             name: "marketplace",
-            label: "Marketplace",
+            label: dictionary.deals.marketplace,
             value: filters.marketplaceSlug ?? "",
             options: realMarketplaces.map((marketplace) => ({
               value: marketplace.id,
@@ -81,9 +88,10 @@ export default async function CategoryPage(props: PageProps<"/category/[slug]">)
         <div className="mt-6">
           <DealLandingContent
             result={result}
-            emptyMessage="Belum ada deal aktif dalam kategori ini."
+            emptyMessage={dictionary.categoryPage.emptyDeals}
             basePath={basePath}
             searchParams={rawSearchParams}
+            dictionary={dictionary}
           />
         </div>
       </Container>

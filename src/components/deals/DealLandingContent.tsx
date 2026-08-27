@@ -1,16 +1,18 @@
 import { DealPagination } from "@/components/deals/DealPagination";
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { DealCard } from "@/components/ui/DealCard";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import type { RawSearchParams } from "@/lib/deals/filters";
 import type { PublicDealsPageResult } from "@/lib/deals/types";
 
 interface DealLandingContentProps {
   result: PublicDealsPageResult;
-  /** Context-specific copy for the zero-results case, e.g. "Belum ada deal aktif dalam kategori ini." */
+  /** Context-specific copy for the zero-results case, e.g. "No active deals in this category yet." */
   emptyMessage: string;
   /** e.g. "/category/gaming" — used to build Previous/Next hrefs. */
   basePath: string;
   searchParams: RawSearchParams;
+  dictionary: Dictionary;
 }
 
 /**
@@ -24,9 +26,10 @@ export function DealLandingContent({
   emptyMessage,
   basePath,
   searchParams,
+  dictionary,
 }: DealLandingContentProps) {
   if (result.status === "error") {
-    return <DealsStateMessage tone="error" />;
+    return <DealsStateMessage tone="error" message={dictionary.deals.errorLoading} />;
   }
 
   if (result.deals.length === 0) {
@@ -36,15 +39,17 @@ export function DealLandingContent({
   return (
     <>
       <p className="mb-4 text-sm text-ink-500 tabular-nums">
-        Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-        {Math.min(result.page * result.pageSize, result.total)} daripada{" "}
-        {result.total} deal
+        {dictionary.deals.resultCount(
+          (result.page - 1) * result.pageSize + 1,
+          Math.min(result.page * result.pageSize, result.total),
+          result.total
+        )}
       </p>
 
       <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
         {result.deals.map((deal) => (
           <li key={deal.dealId} className="flex">
-            <DealCard deal={deal} className="w-full" />
+            <DealCard deal={deal} className="w-full" dictionary={dictionary} />
           </li>
         ))}
       </ul>
@@ -54,6 +59,9 @@ export function DealLandingContent({
         totalPages={result.totalPages}
         searchParams={searchParams}
         basePath={basePath}
+        previousLabel={dictionary.common.previous}
+        nextLabel={dictionary.common.next}
+        pageOfLabel={dictionary.common.pageOf(result.page, result.totalPages)}
       />
     </>
   );

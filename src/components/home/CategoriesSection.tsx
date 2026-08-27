@@ -2,14 +2,16 @@ import { CategoryCard } from "@/components/ui/CategoryCard";
 import { Container } from "@/components/ui/Container";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { categories } from "@/config/categories";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import type { CategoryDealCounts } from "@/lib/deals/types";
 
 interface CategoriesSectionProps {
   /** Active-deal counts per category slug, from getActiveDealCountsByCategory. A category absent from this map has 0 active deals. */
   categoryCounts: CategoryDealCounts;
+  dictionary: Dictionary;
 }
 
-export function CategoriesSection({ categoryCounts }: CategoriesSectionProps) {
+export function CategoriesSection({ categoryCounts, dictionary }: CategoriesSectionProps) {
   return (
     <section
       id="categories"
@@ -19,8 +21,8 @@ export function CategoriesSection({ categoryCounts }: CategoriesSectionProps) {
       <Container>
         <SectionHeading
           headingId="categories-heading"
-          title="Popular Categories"
-          description="Terus lompat ke kategori yang anda cari."
+          title={dictionary.home.categoriesTitle}
+          description={dictionary.home.categoriesDescription}
         />
 
         <ul className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
@@ -29,7 +31,7 @@ export function CategoriesSection({ categoryCounts }: CategoriesSectionProps) {
               <CategoryCard
                 category={category}
                 href={`/category/${category.slug}`}
-                dealCount={categoryCounts[category.slug] ?? 0}
+                dealCountLabel={dictionary.home.dealCount(categoryCounts[category.slug] ?? 0)}
               />
             </li>
           ))}

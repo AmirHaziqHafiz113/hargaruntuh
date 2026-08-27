@@ -2,7 +2,7 @@ interface GenericCategoryIconProps {
   className?: string;
 }
 
-/** Same visual language as CategoryIcon, for a category HargaRuntuh doesn't recognize yet. */
+/** Same visual language as CategoryIcon, for a category Cheapskit doesn't recognize yet. */
 export function GenericCategoryIcon({ className }: GenericCategoryIconProps) {
   return (
     <svg

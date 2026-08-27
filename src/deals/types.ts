@@ -30,7 +30,7 @@ export type ManagedDealStatus = Extract<
  * Who owns a deal row. Mirrors `deals_management_source_check` in
  * supabase/migrations/0004_deal_management.sql.
  *
- * `automated`: HargaRuntuh's evaluator manages this deal and may update or
+ * `automated`: Cheapskit's evaluator manages this deal and may update or
  * expire it based on price history.
  * `manual`: an admin has taken ownership. Automatic evaluation must never
  * update, expire, or otherwise alter this row, regardless of its status.

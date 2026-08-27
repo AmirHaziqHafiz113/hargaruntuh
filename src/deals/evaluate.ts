@@ -4,7 +4,7 @@
  * Walks every active listing, reads its own price history, and decides whether
  * the most recent price move is a genuine drop worth surfacing.
  *
- * Detection is based on HargaRuntuh's OWN observations. `listings.original_price`
+ * Detection is based on Cheapskit's OWN observations. `listings.original_price`
  * is never consulted here: a marketplace's "was" price is a claim, not evidence,
  * and may later serve as supporting context but not as the reference price.
  *

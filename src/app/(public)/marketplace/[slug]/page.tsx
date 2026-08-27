@@ -7,6 +7,8 @@ import { Container } from "@/components/ui/Container";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { categories } from "@/config/categories";
 import { realMarketplaces } from "@/config/marketplaces";
+import { siteConfig } from "@/config/site";
+import { getDictionary } from "@/i18n/get-dictionary";
 import { parseDealFilters } from "@/lib/deals/filters";
 import { getPublicDealsPage } from "@/lib/deals/public-deals";
 
@@ -34,8 +36,8 @@ export async function generateMetadata(
   }
 
   return {
-    title: `${marketplace.label} Malaysia Deals & Price Drops`,
-    description: `Deal dan price drop terkini dari ${marketplace.label}, dikesan daripada perubahan harga sebenar oleh HargaRuntuh.`,
+    title: `${marketplace.label} Deals & Price Drops`,
+    description: `The latest deals and price drops from ${marketplace.label}, detected from real price changes by ${siteConfig.name}.`,
   };
 }
 
@@ -57,7 +59,10 @@ export default async function MarketplacePage(
     ...parseDealFilters(rawSearchParams),
     marketplaceSlug: marketplace.id,
   };
-  const result = await getPublicDealsPage(filters);
+  const [result, { dictionary }] = await Promise.all([
+    getPublicDealsPage(filters),
+    getDictionary(),
+  ]);
 
   const basePath = `/marketplace/${marketplace.id}`;
 
@@ -65,16 +70,17 @@ export default async function MarketplacePage(
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
         <SectionHeading
-          title={`${marketplace.label} Deals`}
-          description={`Deal aktif terkini dari ${marketplace.label}, dikemas kini oleh HargaRuntuh.`}
+          title={`${marketplace.label} ${dictionary.marketplacePage.titleSuffix}`}
+          description={dictionary.marketplacePage.description(marketplace.label, siteConfig.name)}
         />
 
         <LandingSortForm
           action={basePath}
           sort={filters.sort}
+          dictionary={dictionary}
           crossFilter={{
             name: "category",
-            label: "Kategori",
+            label: dictionary.deals.category,
             value: filters.categorySlug ?? "",
             options: categories.map((category) => ({
               value: category.slug,
@@ -86,9 +92,10 @@ export default async function MarketplacePage(
         <div className="mt-6">
           <DealLandingContent
             result={result}
-            emptyMessage={`Belum ada deal aktif dari ${marketplace.label} sekarang.`}
+            emptyMessage={dictionary.marketplacePage.emptyDeals(marketplace.label)}
             basePath={basePath}
             searchParams={rawSearchParams}
+            dictionary={dictionary}
           />
         </div>
       </Container>

@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { categories } from "@/config/categories";
 import { realMarketplaces } from "@/config/marketplaces";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import {
   PRODUCT_CATALOG_SORT_MODES,
   PRODUCT_DEAL_FILTER_MODES,
@@ -10,23 +11,28 @@ import {
   type ProductDealFilter,
 } from "@/lib/products/types";
 
-const SORT_LABELS: Record<ProductCatalogSort, string> = {
-  newest: "Terbaru",
-  name: "Nama A-Z",
-  "lowest-price": "Harga Terendah",
-  "highest-price": "Harga Tertinggi",
-  "best-deal": "Deal Terbaik",
-};
+function buildSortLabels(dictionary: Dictionary): Record<ProductCatalogSort, string> {
+  return {
+    newest: dictionary.products.sortNewest,
+    name: dictionary.products.sortName,
+    "lowest-price": dictionary.products.sortLowestPrice,
+    "highest-price": dictionary.products.sortHighestPrice,
+    "best-deal": dictionary.products.sortBestDeal,
+  };
+}
 
-const DEAL_FILTER_LABELS: Record<ProductDealFilter, string> = {
-  all: "Semua Produk",
-  active: "Ada Deal Aktif",
-  none: "Tiada Deal Aktif",
-};
+function buildDealFilterLabels(dictionary: Dictionary): Record<ProductDealFilter, string> {
+  return {
+    all: dictionary.products.dealStatusAll,
+    active: dictionary.products.dealStatusActive,
+    none: dictionary.products.dealStatusNone,
+  };
+}
 
 interface ProductCatalogFormProps {
   /** The currently active filters, so the form reflects what's actually applied on reload. */
   filters: ProductCatalogFilters;
+  dictionary: Dictionary;
 }
 
 /**
@@ -36,7 +42,10 @@ interface ProductCatalogFormProps {
  * `page` field, so submitting always resets to page 1 (same as
  * DealFilterForm / LandingSortForm).
  */
-export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
+export function ProductCatalogForm({ filters, dictionary }: ProductCatalogFormProps) {
+  const sortLabels = buildSortLabels(dictionary);
+  const dealFilterLabels = buildDealFilterLabels(dictionary);
+
   return (
     <form
       method="get"
@@ -45,7 +54,7 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
     >
       <div>
         <label htmlFor="catalog-category" className="mb-1 block text-xs font-medium text-ink-500">
-          Kategori
+          {dictionary.products.category}
         </label>
         <select
           id="catalog-category"
@@ -53,7 +62,7 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
           defaultValue={filters.categorySlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Kategori</option>
+          <option value="">{dictionary.products.allCategories}</option>
           {categories.map((category) => (
             <option key={category.slug} value={category.slug}>
               {category.name}
@@ -64,7 +73,7 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
 
       <div>
         <label htmlFor="catalog-marketplace" className="mb-1 block text-xs font-medium text-ink-500">
-          Marketplace
+          {dictionary.products.marketplace}
         </label>
         <select
           id="catalog-marketplace"
@@ -72,7 +81,7 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">{dictionary.products.allMarketplaces}</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -83,7 +92,7 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
 
       <div>
         <label htmlFor="catalog-deal" className="mb-1 block text-xs font-medium text-ink-500">
-          Status Deal
+          {dictionary.products.dealStatus}
         </label>
         <select
           id="catalog-deal"
@@ -93,7 +102,7 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
         >
           {PRODUCT_DEAL_FILTER_MODES.map((mode) => (
             <option key={mode} value={mode}>
-              {DEAL_FILTER_LABELS[mode]}
+              {dealFilterLabels[mode]}
             </option>
           ))}
         </select>
@@ -101,7 +110,7 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
 
       <div>
         <label htmlFor="catalog-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          {dictionary.common.sortBy}
         </label>
         <select
           id="catalog-sort"
@@ -111,7 +120,7 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
         >
           {PRODUCT_CATALOG_SORT_MODES.map((mode) => (
             <option key={mode} value={mode}>
-              {SORT_LABELS[mode]}
+              {sortLabels[mode]}
             </option>
           ))}
         </select>
@@ -122,13 +131,13 @@ export function ProductCatalogForm({ filters }: ProductCatalogFormProps) {
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          {dictionary.common.applyFilters}
         </button>
         <Link
           href="/products"
           className="text-sm font-semibold text-ink-500 hover:text-ink-900"
         >
-          Kosongkan Filter
+          {dictionary.common.clearFilters}
         </Link>
       </div>
     </form>

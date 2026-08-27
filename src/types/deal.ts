@@ -1,4 +1,4 @@
-/** Marketplaces HargaRuntuh tracks. Integrations come later — this is the shape only. */
+/** Marketplaces Cheapskit tracks. Integrations come later — this is the shape only. */
 export type Marketplace =
   | "shopee"
   | "lazada"

@@ -1,16 +1,19 @@
 import { Container } from "@/components/ui/Container";
 import { DealCard } from "@/components/ui/DealCard";
 import { SectionHeading } from "@/components/ui/SectionHeading";
+import { siteConfig } from "@/config/site";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import type { PublicDealsResult } from "@/lib/deals/types";
 
 import { DealSectionFallback } from "./DealSectionFallback";
 
 interface PriceDropsSectionProps {
   result: PublicDealsResult;
+  dictionary: Dictionary;
 }
 
 /** Biggest Price Drops = active deals ordered by discount_percent, deepest first. */
-export function PriceDropsSection({ result }: PriceDropsSectionProps) {
+export function PriceDropsSection({ result, dictionary }: PriceDropsSectionProps) {
   return (
     <section
       id="price-drops"
@@ -20,21 +23,21 @@ export function PriceDropsSection({ result }: PriceDropsSectionProps) {
       <Container>
         <SectionHeading
           headingId="price-drops-heading"
-          title="Biggest Price Drops"
-          description="Potongan paling dalam berbanding harga sebelum ini."
-          actionLabel="Semua price drop"
+          title={dictionary.home.priceDropsTitle}
+          description={dictionary.home.priceDropsDescription}
+          actionLabel={dictionary.home.priceDropsAction}
           actionHref="#latest-deals"
         />
 
         {result.status === "error" ? (
-          <DealSectionFallback tone="error" />
+          <DealSectionFallback tone="error" message={dictionary.home.errorDeals} />
         ) : result.deals.length === 0 ? (
-          <DealSectionFallback tone="empty" />
+          <DealSectionFallback tone="empty" message={dictionary.home.emptyDeals(siteConfig.name)} />
         ) : (
           <ul className="grid gap-3 sm:gap-4 md:grid-cols-3">
             {result.deals.map((deal) => (
               <li key={deal.dealId} className="flex">
-                <DealCard deal={deal} featured className="w-full" />
+                <DealCard deal={deal} featured className="w-full" dictionary={dictionary} />
               </li>
             ))}
           </ul>

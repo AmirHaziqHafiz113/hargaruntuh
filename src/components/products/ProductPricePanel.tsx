@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/Badge";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import { formatPrice } from "@/lib/format";
 import type { PriceIntelligenceLabel } from "@/lib/products/labels";
 import type { PublicProductListing } from "@/lib/products/types";
@@ -8,6 +9,7 @@ interface ProductPricePanelProps {
   listing: PublicProductListing;
   analytics: PriceAnalytics;
   priceLabel: PriceIntelligenceLabel;
+  dictionary: Dictionary;
 }
 
 const badgeToneClass: Record<PriceIntelligenceLabel["tone"], "save" | "neutral"> = {
@@ -40,8 +42,10 @@ export function ProductPricePanel({
   listing,
   analytics,
   priceLabel,
+  dictionary,
 }: ProductPricePanelProps) {
   const { activeDeal } = listing;
+  const d = dictionary.productDetail;
 
   return (
     <div className="rounded-xl border border-line bg-surface p-5">
@@ -60,14 +64,14 @@ export function ProductPricePanel({
       {activeDeal ? (
         <div className="mt-2 space-y-1 text-sm">
           <p className="text-ink-500">
-            Sebelum ini{" "}
+            {d.beforeThisPrice}{" "}
             <span className="line-through">{formatPrice(activeDeal.referencePrice)}</span>
           </p>
           <p className="font-semibold text-save-600">
-            Jimat {formatPrice(activeDeal.savingsAmount)}
+            {d.savedAmount} {formatPrice(activeDeal.savingsAmount)}
           </p>
           <p className="text-ink-500 tabular-nums">
-            Deal Score: {activeDeal.score.toFixed(2)}
+            {d.dealScoreLabel} {activeDeal.score.toFixed(2)}
           </p>
         </div>
       ) : null}
@@ -77,36 +81,27 @@ export function ProductPricePanel({
 
         {priceLabel.tone === "above-low" ? (
           <span className="text-sm text-ink-500">
-            Harga terendah direkodkan: {formatPrice(analytics.allTimeLow)}
+            {d.lowestRecordedPrice} {formatPrice(analytics.allTimeLow)}
           </span>
         ) : null}
       </div>
 
       {priceLabel.tone === "above-low" && analytics.hasPreviouslyReachedCurrentPrice ? (
-        <p className="mt-1 text-xs text-ink-400">
-          Harga ini pernah direkodkan sebelum ini.
-        </p>
+        <p className="mt-1 text-xs text-ink-400">{d.priceRecordedBeforeNote}</p>
       ) : null}
 
       <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-4 sm:grid-cols-3">
         <Stat
-          label="Harga Sebelum Ini"
-          value={
-            analytics.previousPrice === null
-              ? "—"
-              : formatPrice(analytics.previousPrice)
-          }
+          label={d.statPreviousPrice}
+          value={analytics.previousPrice === null ? "—" : formatPrice(analytics.previousPrice)}
         />
-        <Stat label="Harga Terendah" value={formatPrice(analytics.allTimeLow)} />
-        <Stat label="Harga Tertinggi" value={formatPrice(analytics.allTimeHigh)} />
+        <Stat label={d.statLowestPrice} value={formatPrice(analytics.allTimeLow)} />
+        <Stat label={d.statHighestPrice} value={formatPrice(analytics.allTimeHigh)} />
+        <Stat label={d.statFirstRecordedPrice} value={formatPrice(analytics.firstRecordedPrice)} />
+        <Stat label={d.statPriceChangeCount} value={String(analytics.priceChanges)} />
         <Stat
-          label="Harga Pertama Direkodkan"
-          value={formatPrice(analytics.firstRecordedPrice)}
-        />
-        <Stat label="Bilangan Perubahan Harga" value={String(analytics.priceChanges)} />
-        <Stat
-          label="Pernah Capai Harga Ini"
-          value={analytics.hasPreviouslyReachedCurrentPrice ? "Ya" : "Tidak"}
+          label={d.statReachedThisPriceBefore}
+          value={analytics.hasPreviouslyReachedCurrentPrice ? dictionary.common.yes : dictionary.common.no}
         />
       </dl>
     </div>

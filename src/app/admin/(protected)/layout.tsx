@@ -55,7 +55,7 @@ export default async function ProtectedAdminLayout({
       <header className="border-b border-line bg-surface">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6 lg:px-8">
           <Link href="/admin" className="text-base font-bold text-ink-900">
-            HargaRuntuh <span className="text-brand-600">Admin</span>
+            Cheapskit <span className="text-brand-600">Admin</span>
           </Link>
 
           <nav

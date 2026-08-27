@@ -1,6 +1,6 @@
 /**
  * Admin authorization — the ONLY code path allowed to decide whether a
- * signed-in Supabase user has HargaRuntuh admin access.
+ * signed-in Supabase user has Cheapskit admin access.
  *
  * Authentication (proven by getCurrentUser/Supabase Auth) is deliberately
  * NOT authorization here: a role is never read from a cookie payload, form

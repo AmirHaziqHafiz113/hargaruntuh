@@ -5,6 +5,7 @@ import { CategoryIcon } from "@/components/ui/CategoryIcon";
 import { DealImage } from "@/components/ui/DealImage";
 import { GenericCategoryIcon } from "@/components/ui/GenericCategoryIcon";
 import { categories, isKnownCategorySlug } from "@/config/categories";
+import type { Dictionary } from "@/i18n/get-dictionary";
 import { formatPrice } from "@/lib/format";
 import type { ProductSearchResultItem } from "@/lib/products/types";
 import { cn } from "@/lib/utils";
@@ -12,6 +13,7 @@ import { cn } from "@/lib/utils";
 interface ProductSearchCardProps {
   item: ProductSearchResultItem;
   className?: string;
+  dictionary: Dictionary;
 }
 
 /**
@@ -21,7 +23,7 @@ interface ProductSearchCardProps {
  * an active deal right now, so this only ever claims a discount when
  * `item.activeDeal` is genuinely present.
  */
-export function ProductSearchCard({ item, className }: ProductSearchCardProps) {
+export function ProductSearchCard({ item, className, dictionary }: ProductSearchCardProps) {
   const category = isKnownCategorySlug(item.categorySlug)
     ? categories.find((candidate) => candidate.slug === item.categorySlug)
     : undefined;
@@ -88,19 +90,15 @@ export function ProductSearchCard({ item, className }: ProductSearchCardProps) {
 
         {item.activeDeal ? (
           <p className="mt-1 text-xs font-semibold text-save-600">
-            Jimat {formatPrice(item.activeDeal.savingsAmount)}
+            {dictionary.common.save} {formatPrice(item.activeDeal.savingsAmount)}
           </p>
         ) : null}
 
         <div className="mt-auto flex items-center gap-2 pt-3">
           {item.marketplaceCount > 1 ? (
-            <Badge tone="neutral">{item.marketplaceCount} marketplace</Badge>
+            <Badge tone="neutral">{dictionary.common.marketplaceCount(item.marketplaceCount)}</Badge>
           ) : (
-            <span className="text-xs text-ink-400">
-              {item.listingCount > 1
-                ? `${item.listingCount} pilihan`
-                : "1 pilihan"}
-            </span>
+            <span className="text-xs text-ink-400">{dictionary.common.options(item.listingCount)}</span>
           )}
         </div>
       </div>

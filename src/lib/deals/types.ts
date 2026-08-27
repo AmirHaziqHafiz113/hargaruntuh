@@ -16,7 +16,7 @@ export interface HomepageDeal {
   productSlug: string | null;
   /** Canonical live price — `listings.current_price`, never the deal's evaluation-time snapshot. */
   currentPrice: number;
-  /** The genuine historical price HargaRuntuh compared against (`deals.reference_price`), not a marketplace "was" price. */
+  /** The genuine historical price Cheapskit compared against (`deals.reference_price`), not a marketplace "was" price. */
   referencePrice: number;
   savingsAmount: number;
   discountPercent: number;
