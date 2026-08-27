@@ -21,6 +21,10 @@ describe("shouldEvaluateDealsAfterImport", () => {
     expect(shouldEvaluateDealsAfterImport("queued")).toBe(false);
     expect(shouldEvaluateDealsAfterImport("running")).toBe(false);
   });
+
+  it("a cooperatively cancelled import never triggers deal evaluation — a partial import must not be read as global deal state", () => {
+    expect(shouldEvaluateDealsAfterImport("cancelled")).toBe(false);
+  });
 });
 
 function fakeResult(overrides: Partial<DealEvaluationResult>): DealEvaluationResult {

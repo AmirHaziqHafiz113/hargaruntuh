@@ -69,6 +69,16 @@ export interface AdminImportRunRow {
   itemsUpdated: number;
   itemsRejected: number;
   errorCount: number;
+  /** Last liveness signal from an active worker (supabase/migrations/0008_import_run_control.sql). Null for a terminal run, or a `running` run that predates this column. */
+  heartbeatAt: string | null;
+  /** When an admin asked this run to stop cooperatively — NOT when it actually stopped. Null if never requested. */
+  cancellationRequestedAt: string | null;
+  /**
+   * Computed once, server-side, via src/operations/imports/stale.ts — always
+   * false for a terminal (succeeded/failed/cancelled) run, regardless of
+   * age. See that module for the exact 30-minute threshold rule.
+   */
+  isStale: boolean;
 }
 
 export type AdminImportRunsPageResult =
@@ -191,3 +201,16 @@ export type ImportOperationActionState =
   | { status: "error"; message: string; inFlightRunId?: string };
 
 export const IDLE_IMPORT_OPERATION_STATE: ImportOperationActionState = { status: "idle" };
+
+/**
+ * Result of the "Request Cancel" / "Recover Stuck Run" server actions —
+ * simpler than ImportOperationActionState since neither produces a new
+ * import run or touches deal evaluation, just a status/timestamp change on
+ * the existing row.
+ */
+export type ImportControlActionState =
+  | { status: "idle" }
+  | { status: "ok"; message: string }
+  | { status: "error"; message: string };
+
+export const IDLE_IMPORT_CONTROL_STATE: ImportControlActionState = { status: "idle" };

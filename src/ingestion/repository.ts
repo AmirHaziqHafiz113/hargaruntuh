@@ -80,14 +80,23 @@ export async function findDataSource(
   return { id: row.id, slug: row.slug, isActive: row.is_active };
 }
 
-/** Opens a run in the `running` state. */
+/**
+ * Opens a run in the `running` state. `heartbeat_at` is stamped immediately
+ * (a run is alive from the instant it exists) and `cancellation_requested_at`
+ * is explicitly cleared, even though NULL is already the column default —
+ * see supabase/migrations/0008_import_run_control.sql.
+ */
 export async function createImportRun(dataSourceId: string): Promise<string> {
+  const nowIso = new Date().toISOString();
+
   const { data, error } = await supabaseAdmin
     .from("import_runs")
     .insert({
       data_source_id: dataSourceId,
       status: "running" satisfies ImportRunStatus,
-      started_at: new Date().toISOString(),
+      started_at: nowIso,
+      heartbeat_at: nowIso,
+      cancellation_requested_at: null,
     })
     .select("id")
     .single();
@@ -99,12 +108,24 @@ export async function createImportRun(dataSourceId: string): Promise<string> {
   return (data as { id: string }).id;
 }
 
+/**
+ * Terminal-state write, CONDITIONAL on the row still being `running` —
+ * this is what closes the race the task describes: an admin's Recover
+ * Stuck Run moving a row to `cancelled` must never be silently overwritten
+ * by a crashed-but-still-executing worker finishing later and calling this
+ * with `succeeded`.
+ *
+ * Returns `false` (not an error) when zero rows matched — meaning another
+ * trusted operation already moved this run to a different status first.
+ * The caller (src/ingestion/ingest.ts) must not treat that as its own
+ * success and must not retry blindly; it should simply stop.
+ */
 export async function finishImportRun(
   runId: string,
   status: ImportRunStatus,
   counters: ImportRunCounters
-): Promise<void> {
-  const { error } = await supabaseAdmin
+): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
     .from("import_runs")
     .update({
       status,
@@ -117,10 +138,75 @@ export async function finishImportRun(
       items_rejected: counters.itemsRejected,
       error_count: counters.errorCount,
     })
-    .eq("id", runId);
+    .eq("id", runId)
+    .eq("status", "running" satisfies ImportRunStatus)
+    .select("id");
 
   if (error) {
     fail("import run completion failed", error);
+  }
+
+  return (data ?? []).length > 0;
+}
+
+export type RunControlCheck =
+  /** The row is still `running`; `cancellationRequested` reflects real, freshly-read DB state. */
+  | { outcome: "ok"; cancellationRequested: boolean }
+  /** The row is no longer `running` at all — a trusted recovery operation already moved it to a terminal status between heartbeats. */
+  | { outcome: "superseded" }
+  /** The check itself failed (network/DB error) — NOT the same as "superseded". Caller decides how to treat repeated failures. */
+  | { outcome: "check_failed" };
+
+/**
+ * One combined round-trip for the ingestion loop's periodic control check
+ * (src/ingestion/ingest.ts, throttled by src/ingestion/heartbeat.ts):
+ * writes a fresh heartbeat AND reads back the current cancellation request,
+ * conditioned on the row still being `running`.
+ *
+ * `outcome: "superseded"` means the row is no longer `running` at all — a
+ * trusted recovery operation already moved it to a terminal status between
+ * heartbeats. The worker must stop immediately and must NOT attempt its own
+ * terminal write (finishImportRun's own `.eq("status","running")` guard
+ * would safely no-op that write anyway, but the caller can skip it
+ * entirely and log the more specific reason).
+ *
+ * `outcome: "check_failed"` is deliberately NOT treated as a run-ending
+ * error here — a transient read/write error must not destroy an otherwise
+ * healthy import over one missed heartbeat. It is returned as its own
+ * distinct outcome (rather than silently defaulting to "ok") specifically
+ * so the caller can count consecutive failures and log a louder warning if
+ * they keep happening — see MAX_CONSECUTIVE_CONTROL_FAILURES in ingest.ts.
+ * A persistent control-plane outage would make cancellation impossible and
+ * must never be silently invisible in server logs, even though it does not
+ * abort the run.
+ */
+export async function recordHeartbeatAndCheckCancellation(runId: string): Promise<RunControlCheck> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("import_runs")
+      .update({ heartbeat_at: new Date().toISOString() })
+      .eq("id", runId)
+      .eq("status", "running" satisfies ImportRunStatus)
+      .select("cancellation_requested_at")
+      .maybeSingle();
+
+    if (error) {
+      console.error("[ingestion] heartbeat/cancellation check failed:", error.message);
+
+      return { outcome: "check_failed" };
+    }
+
+    if (!data) {
+      return { outcome: "superseded" };
+    }
+
+    const row = data as { cancellation_requested_at: string | null };
+
+    return { outcome: "ok", cancellationRequested: row.cancellation_requested_at !== null };
+  } catch (error) {
+    console.error("[ingestion] heartbeat/cancellation check threw:", error);
+
+    return { outcome: "check_failed" };
   }
 }
 

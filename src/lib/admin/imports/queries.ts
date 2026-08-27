@@ -32,6 +32,7 @@ import "server-only";
 
 import type { ImportRunStatus } from "@/ingestion/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { isStaleImportRun } from "@/operations/imports/stale";
 
 import { calculateRunDuration, getSortableDurationMs } from "./duration";
 import type {
@@ -85,6 +86,8 @@ function buildImportRunSelect(filterByMarketplace: boolean): string {
     status,
     started_at,
     completed_at,
+    heartbeat_at,
+    cancellation_requested_at,
     items_received,
     items_processed,
     items_created,
@@ -105,6 +108,8 @@ interface RawImportRunRow {
   status: ImportRunStatus;
   started_at: string;
   completed_at: string | null;
+  heartbeat_at: string | null;
+  cancellation_requested_at: string | null;
   items_received: number;
   items_processed: number;
   items_created: number;
@@ -137,6 +142,9 @@ function mapImportRunRow(row: RawImportRunRow, now: Date): AdminImportRunRow {
     itemsUpdated: row.items_updated,
     itemsRejected: row.items_rejected,
     errorCount: row.error_count,
+    heartbeatAt: row.heartbeat_at,
+    cancellationRequestedAt: row.cancellation_requested_at,
+    isStale: isStaleImportRun({ status: row.status, startedAt: row.started_at, heartbeatAt: row.heartbeat_at }, now),
   };
 }
 

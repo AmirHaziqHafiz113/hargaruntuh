@@ -8,12 +8,22 @@
  * The engine knows nothing about any specific marketplace payload. That
  * knowledge belongs entirely to the adapter.
  *
+ * Also owns cooperative cancellation: between processing items (never
+ * mid-item, and never able to interrupt an external call like
+ * adapter.load() already in progress), it periodically (see
+ * src/ingestion/heartbeat.ts) writes a heartbeat and checks whether an
+ * admin has requested cancellation (`cancellation_requested_at`, added by
+ * supabase/migrations/0008_import_run_control.sql). Seeing one stops the
+ * loop and finishes the run as `cancelled`, preserving every counter
+ * accumulated so far — see the "Main pass" section below.
+ *
  * Server-only: reaches the database through repository.ts, which uses the
  * service-role client.
  */
 
 import "server-only";
 
+import { createHeartbeatController } from "./heartbeat";
 import {
   createImportRun,
   findDataSource,
@@ -23,6 +33,7 @@ import {
   loadMarketplaceIds,
   markDataSourceSuccess,
   persistListing,
+  recordHeartbeatAndCheckCancellation,
   recordImportError,
   resolveMerchantId,
 } from "./repository";
@@ -42,6 +53,15 @@ import { validateListing } from "./validation";
 /** Diagnostic snapshots are capped so `import_errors` stays small and readable. */
 const MAX_TEXT_LENGTH = 200;
 const MAX_RAW_KEYS = 20;
+
+/**
+ * How many consecutive heartbeat/cancellation checks may fail before this
+ * is logged as its own, louder warning (see recordHeartbeatAndCheckCancellation's
+ * doc in repository.ts). A single transient failure is normal and silent;
+ * a persistent control-plane outage would make cancellation impossible and
+ * must be visible in server logs even though the run itself keeps going.
+ */
+const MAX_CONSECUTIVE_CONTROL_FAILURES = 3;
 
 function toMessage(error: unknown): string {
   if (error instanceof Error) {
@@ -339,6 +359,11 @@ async function processItem(
  * Note that `status` describes whether the ENGINE completed, not whether the
  * data was clean. A run where every item was rejected still reports
  * `succeeded`, with the detail in `rejected` and `errors`.
+ *
+ * `status: 'cancelled'` means a cooperative cancellation request was seen
+ * (or, in the source-inactive case above, that the source turned out to be
+ * disabled) — either way, whatever items were already processed before
+ * stopping are NOT rolled back; see the module doc's partial-import note.
  */
 export async function runIngestion(
   adapter: IngestionAdapter
@@ -417,7 +442,13 @@ export async function runIngestion(
     }
 
     try {
-      await finishImportRun(runId, "cancelled", counters);
+      const finished = await finishImportRun(runId, "cancelled", counters);
+
+      if (!finished) {
+        console.warn(
+          `[ingestion] run ${runId} completion (inactive source) affected no rows — its status was already changed by another process.`
+        );
+      }
     } catch (error) {
       errors.push({
         index: null,
@@ -436,6 +467,11 @@ export async function runIngestion(
   let status: ImportRunStatus = "succeeded";
   // Tracks which phase a catastrophic failure came from, for the error code.
   let phase: IngestionErrorCode = "run_failed";
+  // Set only when another trusted process (Recover Stuck Run) has already
+  // moved this row to a terminal status — this worker must then skip its
+  // own terminal write entirely, not merely let finishImportRun's guard
+  // no-op it.
+  let supersededExternally = false;
 
   try {
     const [marketplaceIds, categoryIds] = await Promise.all([
@@ -464,9 +500,50 @@ export async function runIngestion(
       errors,
     };
 
+    // Throttled control check — see src/ingestion/heartbeat.ts. This is a
+    // per-TIME-INTERVAL check (~30s), never a per-item one: cheap even for
+    // a source processing thousands of items.
+    const heartbeat = createHeartbeatController();
+    let consecutiveControlFailures = 0;
+
     // Sequential on purpose: concurrent items would race each other on the
     // shared merchant/product lookups for no meaningful gain at MVP volumes.
+    // This is also the cooperative-cancellation boundary: cancellation is
+    // only ever checked BETWEEN items, never mid-item — it cannot interrupt
+    // an external call (e.g. adapter.load()) already in progress.
     for (let index = 0; index < rawItems.length; index += 1) {
+      if (heartbeat.isDue()) {
+        const control = await recordHeartbeatAndCheckCancellation(runId);
+
+        heartbeat.markSent();
+
+        if (control.outcome === "check_failed") {
+          consecutiveControlFailures += 1;
+
+          if (consecutiveControlFailures >= MAX_CONSECUTIVE_CONTROL_FAILURES) {
+            console.error(
+              `[ingestion] run ${runId}: ${consecutiveControlFailures} consecutive heartbeat/cancellation checks have failed — cooperative cancellation is currently unreliable for this run.`
+            );
+          }
+          // A transient control-plane failure must not itself abort an
+          // otherwise-healthy import over one missed check — carry on.
+        } else {
+          consecutiveControlFailures = 0;
+
+          if (control.outcome === "superseded") {
+            supersededExternally = true;
+
+            break;
+          }
+
+          if (control.cancellationRequested) {
+            status = "cancelled";
+
+            break;
+          }
+        }
+      }
+
       await processItem(context, rawItems[index], index);
     }
   } catch (error) {
@@ -492,17 +569,31 @@ export async function runIngestion(
       counters.errorCount += 1;
     }
   } finally {
-    try {
-      await finishImportRun(runId, status, counters);
-    } catch (error) {
-      status = "failed";
+    if (supersededExternally) {
+      console.warn(
+        `[ingestion] run ${runId} was already moved out of 'running' by another process (e.g. Recover Stuck Run) — skipping this worker's own terminal write.`
+      );
+      status = "cancelled";
+    } else {
+      try {
+        const finished = await finishImportRun(runId, status, counters);
 
-      errors.push({
-        index: null,
-        externalReference: sourceSlug,
-        code: "run_failed",
-        message: `run completion failed: ${toMessage(error)}`,
-      });
+        if (!finished) {
+          console.warn(
+            `[ingestion] run ${runId} completion (${status}) affected no rows — another process already finalized this run first; reporting it as cancelled rather than claiming this worker's own outcome.`
+          );
+          status = "cancelled";
+        }
+      } catch (error) {
+        status = "failed";
+
+        errors.push({
+          index: null,
+          externalReference: sourceSlug,
+          code: "run_failed",
+          message: `run completion failed: ${toMessage(error)}`,
+        });
+      }
     }
   }
 

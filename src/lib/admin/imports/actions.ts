@@ -19,9 +19,12 @@
 import { revalidatePath } from "next/cache";
 
 import { describeRunStatus } from "@/lib/admin/imports/status-display";
-import type { ImportOperationActionState } from "@/lib/admin/imports/types";
+import type { ImportControlActionState, ImportOperationActionState } from "@/lib/admin/imports/types";
 import { isValidUuid } from "@/lib/admin/imports/validation";
 import { requireAdmin } from "@/lib/auth/admin";
+import { requestRunCancellation } from "@/operations/imports/cancellation";
+import { loadRunControlSnapshot, recoverStuckRun } from "@/operations/imports/recovery";
+import { isAuthorizedToRecoverStuckRun } from "@/operations/imports/recovery-policy";
 import { isRetryableStatus } from "@/operations/imports/retry-policy";
 import { loadImportRunForRetry } from "@/operations/imports/retry";
 import { runRegisteredSource } from "@/operations/imports/run-source";
@@ -169,4 +172,124 @@ export async function retryImportRunAction(
   revalidateAfterOperation(result);
 
   return toActionState(result);
+}
+
+// -----------------------------------------------------------------------------
+// Cooperative cancellation / stuck-run recovery
+// -----------------------------------------------------------------------------
+
+const CONTROL_RUN_NOT_FOUND: ImportControlActionState = { status: "error", message: "Run ini tidak dijumpai." };
+const CONTROL_ALREADY_TERMINAL: ImportControlActionState = { status: "error", message: "Run ini sudah tamat." };
+const CONTROL_ALREADY_REQUESTED: ImportControlActionState = { status: "ok", message: "Pembatalan telah diminta." };
+const CONTROL_CANCELLATION_REQUESTED: ImportControlActionState = {
+  status: "ok",
+  message: "Permintaan pembatalan telah direkodkan.",
+};
+const CONTROL_LOOKUP_FAILED: ImportControlActionState = { status: "error", message: "Perubahan gagal disimpan." };
+const CONTROL_NO_LONGER_STALE: ImportControlActionState = {
+  status: "error",
+  message: "Run ini tidak lagi dianggap terbengkalai.",
+};
+const CONTROL_SUPER_ADMIN_REQUIRED: ImportControlActionState = {
+  status: "error",
+  message: "Hanya super admin boleh memulihkan run terbengkalai.",
+};
+const CONTROL_RECOVERED: ImportControlActionState = {
+  status: "ok",
+  message: "Run telah dipulihkan dan ditanda sebagai dibatalkan.",
+};
+
+/** Every completed control operation touches these same admin surfaces — see the module-level revalidation doc on revalidateAfterOperation for why public paths are NOT included here (recovery/cancellation never changes product/deal data itself). */
+function revalidateControlSurfaces(runId: string): void {
+  revalidatePath("/admin");
+  revalidatePath("/admin/imports");
+  revalidatePath(`/admin/imports/${runId}`);
+  revalidatePath("/admin/sources");
+}
+
+/**
+ * Requests cancellation ONLY — never an immediate state change. Allowed for
+ * both `admin` and `super_admin` (this is the normal, low-risk control).
+ * The actual stop happens cooperatively inside the worker
+ * (src/ingestion/ingest.ts) the next time it checks in.
+ */
+export async function requestImportCancellationAction(
+  runId: string,
+  _prevState: ImportControlActionState,
+  _formData: FormData
+): Promise<ImportControlActionState> {
+  await requireAdmin();
+
+  if (!isValidUuid(runId)) {
+    return CONTROL_RUN_NOT_FOUND;
+  }
+
+  const outcome = await requestRunCancellation(runId);
+
+  if (outcome === "requested") {
+    revalidateControlSurfaces(runId);
+
+    return CONTROL_CANCELLATION_REQUESTED;
+  }
+
+  switch (outcome) {
+    case "already_requested":
+      return CONTROL_ALREADY_REQUESTED;
+    case "not_in_flight":
+      return CONTROL_ALREADY_TERMINAL;
+    case "not_found":
+      return CONTROL_RUN_NOT_FOUND;
+    case "error":
+    default:
+      return CONTROL_LOOKUP_FAILED;
+  }
+}
+
+/**
+ * Overrides worker ownership entirely — moves a genuinely stale run
+ * straight to `cancelled` without any cooperation from a (presumed dead)
+ * worker. Restricted to `super_admin`, checked from the role
+ * requireAdmin() itself returns (never a browser-supplied value), because
+ * this is the one control that can be wrong if the worker is not actually
+ * dead. Staleness is re-verified fresh, server-side, immediately before the
+ * conditional write — see recoverStuckRun's own doc for the exact guard.
+ */
+export async function recoverStuckImportAction(
+  runId: string,
+  _prevState: ImportControlActionState,
+  _formData: FormData
+): Promise<ImportControlActionState> {
+  const admin = await requireAdmin();
+
+  if (!isAuthorizedToRecoverStuckRun(admin.role)) {
+    return CONTROL_SUPER_ADMIN_REQUIRED;
+  }
+
+  if (!isValidUuid(runId)) {
+    return CONTROL_RUN_NOT_FOUND;
+  }
+
+  const snapshot = await loadRunControlSnapshot(runId);
+
+  if (snapshot.status === "not_found") {
+    return CONTROL_RUN_NOT_FOUND;
+  }
+
+  if (snapshot.status === "error") {
+    return CONTROL_LOOKUP_FAILED;
+  }
+
+  const outcome = await recoverStuckRun(runId, snapshot.run);
+
+  if (outcome === "recovered") {
+    revalidateControlSurfaces(runId);
+
+    return CONTROL_RECOVERED;
+  }
+
+  if (outcome === "no_longer_stale") {
+    return CONTROL_NO_LONGER_STALE;
+  }
+
+  return CONTROL_LOOKUP_FAILED;
 }
