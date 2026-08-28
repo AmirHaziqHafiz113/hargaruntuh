@@ -15,7 +15,7 @@ export interface SourcePreconditionInput {
 
 export type SourcePreconditionFailure = Extract<
   RunSourceRejectionReason,
-  "source_inactive" | "source_not_registered" | "source_environment_blocked"
+  "source_inactive" | "source_not_registered" | "source_environment_blocked" | "source_not_configured"
 >;
 
 /**
@@ -32,7 +32,15 @@ export function checkSourcePreconditions(input: SourcePreconditionInput): Source
   const runnability = getSourceRunnability(input.slug);
 
   if (!runnability.runnable) {
-    return runnability.reason === "not_registered" ? "source_not_registered" : "source_environment_blocked";
+    switch (runnability.reason) {
+      case "not_registered":
+        return "source_not_registered";
+      case "not_configured":
+        return "source_not_configured";
+      case "development_only":
+      default:
+        return "source_environment_blocked";
+    }
   }
 
   return null;

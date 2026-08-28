@@ -59,7 +59,7 @@ function headersFrom(values: Record<string, string>): { get(name: string): strin
 }
 
 describe("resolveVisitorCountry", () => {
-  it("uses CF-IPCountry in production, case-insensitively", () => {
+  it("uses CF-IPCountry in production, case-insensitively, when no trusted header is present", () => {
     expect(resolveVisitorCountry(headersFrom({ "CF-IPCountry": "CN" }), false)).toBe("CN");
   });
 
@@ -84,5 +84,41 @@ describe("resolveVisitorCountry", () => {
   it("falls back to OTHER when no header is present at all (local dev with no override)", () => {
     expect(resolveVisitorCountry(headersFrom({}), true)).toBe("OTHER");
     expect(resolveVisitorCountry(headersFrom({}), false)).toBe("OTHER");
+  });
+
+  it("PRODUCTION: prefers the trusted internal header over the raw CF-IPCountry header", () => {
+    const headers = headersFrom({ "x-cheapskit-country": "CN", "CF-IPCountry": "MY" });
+
+    expect(resolveVisitorCountry(headers, false)).toBe("CN");
+  });
+
+  it("PRODUCTION: falls back to CF-IPCountry when the trusted header is absent (e.g. a request that bypassed the Worker)", () => {
+    const headers = headersFrom({ "CF-IPCountry": "MY" });
+
+    expect(resolveVisitorCountry(headers, false)).toBe("MY");
+  });
+
+  it("PRODUCTION: falls back to OTHER when neither the trusted header nor CF-IPCountry is present", () => {
+    expect(resolveVisitorCountry(headersFrom({}), false)).toBe("OTHER");
+  });
+
+  it("a malformed trusted header value buckets to OTHER rather than falling through to CF-IPCountry", () => {
+    const headers = headersFrom({ "x-cheapskit-country": "not-a-code", "CF-IPCountry": "MY" });
+
+    expect(resolveVisitorCountry(headers, false)).toBe("OTHER");
+  });
+
+  it("DEVELOPMENT: the dev override still wins even when the trusted header is also present", () => {
+    const headers = headersFrom({
+      "x-cheapskit-dev-country": "CN",
+      "x-cheapskit-country": "MY",
+      "CF-IPCountry": "US",
+    });
+
+    expect(resolveVisitorCountry(headers, true)).toBe("CN");
+  });
+
+  it("DEVELOPMENT: falls back to the trusted header, then CF-IPCountry, when no dev override is set", () => {
+    expect(resolveVisitorCountry(headersFrom({ "x-cheapskit-country": "CN" }), true)).toBe("CN");
   });
 });

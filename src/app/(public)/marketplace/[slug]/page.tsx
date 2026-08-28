@@ -11,6 +11,13 @@ import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { parseDealFilters } from "@/lib/deals/filters";
 import { getPublicDealsPage } from "@/lib/deals/public-deals";
+import {
+  buildOpenGraph,
+  buildTwitter,
+  canonicalAlternates,
+  hasQueryParams,
+  NOINDEX_FOLLOW,
+} from "@/lib/seo/metadata";
 
 /**
  * No explicit `revalidate`/`dynamic` export: like /deals, reading
@@ -25,19 +32,28 @@ function findMarketplace(slug: string) {
   return realMarketplaces.find((marketplace) => marketplace.id === slug);
 }
 
+/** Same clean-canonical + conditional-noindex policy as /category/[slug] (see that page's own generateMetadata doc). */
 export async function generateMetadata(
   props: PageProps<"/marketplace/[slug]">
 ): Promise<Metadata> {
-  const { slug } = await props.params;
+  const [{ slug }, searchParams] = await Promise.all([props.params, props.searchParams]);
   const marketplace = findMarketplace(slug);
 
   if (!marketplace) {
     return {};
   }
 
+  const title = `${marketplace.label} Deals & Price Drops`;
+  const description = `The latest deals and price drops from ${marketplace.label}, detected from real price changes by ${siteConfig.name}.`;
+  const path = `/marketplace/${marketplace.id}`;
+
   return {
-    title: `${marketplace.label} Deals & Price Drops`,
-    description: `The latest deals and price drops from ${marketplace.label}, detected from real price changes by ${siteConfig.name}.`,
+    title,
+    description,
+    alternates: canonicalAlternates(path),
+    openGraph: buildOpenGraph({ title, description, path }),
+    twitter: buildTwitter({ title, description }),
+    ...(hasQueryParams(searchParams) ? { robots: NOINDEX_FOLLOW } : {}),
   };
 }
 

@@ -1,3 +1,5 @@
+import type { Metadata } from "next";
+
 import { CategoriesSection } from "@/components/home/CategoriesSection";
 import { HeroSection } from "@/components/home/HeroSection";
 import { HowItWorksSection } from "@/components/home/HowItWorksSection";
@@ -5,6 +7,7 @@ import { LatestDealsSection } from "@/components/home/LatestDealsSection";
 import { NewsletterSection } from "@/components/home/NewsletterSection";
 import { PriceDropsSection } from "@/components/home/PriceDropsSection";
 import { TrendingDealsSection } from "@/components/home/TrendingDealsSection";
+import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 import {
   getActiveDealCountsByCategory,
@@ -13,6 +16,15 @@ import {
   getTrendingDeals,
 } from "@/lib/deals/public-deals";
 import type { CategoryDealCounts, PublicDealsResult } from "@/lib/deals/types";
+import { buildOpenGraph, buildTwitter, canonicalAlternates } from "@/lib/seo/metadata";
+
+const HOME_TITLE = `${siteConfig.name} — ${siteConfig.tagline}`;
+
+export const metadata: Metadata = {
+  alternates: canonicalAlternates("/"),
+  openGraph: buildOpenGraph({ title: HOME_TITLE, description: siteConfig.description, path: "/" }),
+  twitter: buildTwitter({ title: HOME_TITLE, description: siteConfig.description }),
+};
 
 /**
  * Deals change continuously (ingestion + re-evaluation), so this page must

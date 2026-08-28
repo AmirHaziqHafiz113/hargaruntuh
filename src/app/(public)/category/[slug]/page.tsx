@@ -11,6 +11,13 @@ import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { parseDealFilters } from "@/lib/deals/filters";
 import { getPublicDealsPage } from "@/lib/deals/public-deals";
+import {
+  buildOpenGraph,
+  buildTwitter,
+  canonicalAlternates,
+  hasQueryParams,
+  NOINDEX_FOLLOW,
+} from "@/lib/seo/metadata";
 
 /**
  * No explicit `revalidate`/`dynamic` export: like /deals, reading
@@ -24,10 +31,16 @@ function findCategory(slug: string) {
   return categories.find((category) => category.slug === slug);
 }
 
+/**
+ * Canonical always points at this category's own clean route
+ * (`/category/{slug}`), regardless of any cross-filter/sort/page query
+ * params — those get `noindex, follow` instead, same conservative-indexing
+ * policy as /deals (see that page's own generateMetadata doc).
+ */
 export async function generateMetadata(
   props: PageProps<"/category/[slug]">
 ): Promise<Metadata> {
-  const { slug } = await props.params;
+  const [{ slug }, searchParams] = await Promise.all([props.params, props.searchParams]);
   const category = findCategory(slug);
 
   // Unknown slug: no fabricated title/description for a category page that
@@ -36,9 +49,17 @@ export async function generateMetadata(
     return {};
   }
 
+  const title = `${category.name} Deals`;
+  const description = `Find the latest deals and price drops for ${category.name}, detected from real prices by ${siteConfig.name}.`;
+  const path = `/category/${category.slug}`;
+
   return {
-    title: `${category.name} Deals`,
-    description: `Find the latest deals and price drops for ${category.name}, detected from real prices by ${siteConfig.name}.`,
+    title,
+    description,
+    alternates: canonicalAlternates(path),
+    openGraph: buildOpenGraph({ title, description, path }),
+    twitter: buildTwitter({ title, description }),
+    ...(hasQueryParams(searchParams) ? { robots: NOINDEX_FOLLOW } : {}),
   };
 }
 

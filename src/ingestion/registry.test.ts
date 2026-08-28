@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getRegisteredSource, getSourceRunnability, getSourceSchedulingCapability } from "./registry";
 import { LOCAL_FIXTURE_SOURCE_SLUG } from "./adapters/local-fixture-adapter";
+import { SHOPEE_MY_SOURCE_SLUG } from "./adapters/shopee-my";
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
+const ORIGINAL_SHOPEE_MY_PROVIDER = process.env.SHOPEE_MY_PROVIDER;
 
 afterEach(() => {
   vi.stubEnv("NODE_ENV", ORIGINAL_NODE_ENV ?? "test");
+  vi.stubEnv("SHOPEE_MY_PROVIDER", ORIGINAL_SHOPEE_MY_PROVIDER);
 });
 
 describe("getRegisteredSource", () => {
@@ -92,5 +95,49 @@ describe("getSourceSchedulingCapability", () => {
       schedulable: false,
       reason: "not_registered",
     });
+  });
+});
+
+/**
+ * shopee-my is registered as a real, non-development, schedule-eligible
+ * source (see registry.ts), but its live checkConfiguration() must keep it
+ * safely unrunnable/unschedulable until SHOPEE_MY_PROVIDER is actually set —
+ * this is the "readiness check" the task shipping this source required.
+ */
+describe("shopee-my — configuration-gated runnability", () => {
+  it("is registered as production-eligible and schedule-eligible in shape, even while unconfigured", () => {
+    const entry = getRegisteredSource(SHOPEE_MY_SOURCE_SLUG);
+
+    expect(entry).not.toBeNull();
+    expect(entry?.developmentOnly).toBe(false);
+    expect(entry?.schedulingAllowed).toBe(true);
+  });
+
+  it("is NOT runnable while SHOPEE_MY_PROVIDER is unset, in any environment", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SHOPEE_MY_PROVIDER", undefined);
+
+    expect(getSourceRunnability(SHOPEE_MY_SOURCE_SLUG)).toEqual({
+      runnable: false,
+      reason: "not_configured",
+    });
+  });
+
+  it("is NOT schedulable while unconfigured, even though schedulingAllowed is true", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SHOPEE_MY_PROVIDER", undefined);
+
+    expect(getSourceSchedulingCapability(SHOPEE_MY_SOURCE_SLUG)).toEqual({
+      schedulable: false,
+      reason: "not_configured",
+    });
+  });
+
+  it("becomes runnable once SHOPEE_MY_PROVIDER is set — configuration, not code, decides readiness", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SHOPEE_MY_PROVIDER", "official-api");
+
+    expect(getSourceRunnability(SHOPEE_MY_SOURCE_SLUG)).toEqual({ runnable: true });
+    expect(getSourceSchedulingCapability(SHOPEE_MY_SOURCE_SLUG)).toEqual({ schedulable: true });
   });
 });

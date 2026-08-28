@@ -34,6 +34,15 @@ describe("checkEnableScheduleEligibility", () => {
     ).toBe("source_not_schedulable");
   });
 
+  it("a registered-but-unconfigured source (e.g. shopee-my before SHOPEE_MY_PROVIDER is set) cannot be enabled", () => {
+    expect(
+      checkEnableScheduleEligibility(
+        { isActive: true, slug: "shopee-my", scheduleEnabled: false },
+        () => ({ schedulable: false, reason: "not_configured" })
+      )
+    ).toBe("source_not_configured");
+  });
+
   it("a disabled, schedulable, active source can be enabled", () => {
     expect(
       checkEnableScheduleEligibility(

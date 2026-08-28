@@ -10,11 +10,36 @@ import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { parseDealFilters } from "@/lib/deals/filters";
 import { getPublicDealsPage } from "@/lib/deals/public-deals";
+import {
+  buildOpenGraph,
+  buildTwitter,
+  canonicalAlternates,
+  hasQueryParams,
+  NOINDEX_FOLLOW,
+} from "@/lib/seo/metadata";
 
-export const metadata: Metadata = {
-  title: "All Deals",
-  description: `Every active deal on ${siteConfig.name} — filter by marketplace, category, discount and price.`,
-};
+const DEALS_TITLE = "All Deals";
+const DEALS_DESCRIPTION = `Every active deal on ${siteConfig.name} — filter by marketplace, category, discount and price.`;
+
+/**
+ * Canonical always points at the clean `/deals` route. Any query parameter
+ * at all (marketplace/category/discount/price filter, sort, or page) is
+ * treated as a non-canonical variant and gets `noindex, follow` — crawlable
+ * for navigation, but Google should only ever index the clean landing URL,
+ * not every filter/sort/page permutation (see src/lib/seo/metadata.ts).
+ */
+export async function generateMetadata(props: PageProps<"/deals">): Promise<Metadata> {
+  const searchParams = await props.searchParams;
+
+  return {
+    title: DEALS_TITLE,
+    description: DEALS_DESCRIPTION,
+    alternates: canonicalAlternates("/deals"),
+    openGraph: buildOpenGraph({ title: DEALS_TITLE, description: DEALS_DESCRIPTION, path: "/deals" }),
+    twitter: buildTwitter({ title: DEALS_TITLE, description: DEALS_DESCRIPTION }),
+    ...(hasQueryParams(searchParams) ? { robots: NOINDEX_FOLLOW } : {}),
+  };
+}
 
 /**
  * No explicit `revalidate`/`dynamic` export here, unlike the homepage:

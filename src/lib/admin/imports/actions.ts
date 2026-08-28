@@ -49,6 +49,7 @@ const REJECTION_MESSAGES: Record<RunSourceRejectionReason, string> = {
   source_inactive: "Sumber ini tidak aktif.",
   source_not_registered: "Sumber ini tidak didaftarkan untuk dijalankan.",
   source_environment_blocked: "Sumber ini hanya untuk pembangunan dan tidak boleh dijalankan di sini.",
+  source_not_configured: "Konfigurasi sumber ini belum lengkap.",
   source_busy: "Sumber ini sedang diproses.",
   internal_error: "Operasi gagal. Sila cuba lagi.",
 };

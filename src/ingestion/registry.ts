@@ -18,7 +18,24 @@
 import "server-only";
 
 import { createLocalFixtureAdapter, LOCAL_FIXTURE_SOURCE_SLUG } from "./adapters/local-fixture-adapter";
+import {
+  checkShopeeMyConfiguration,
+  createShopeeMyAdapterFromEnv,
+  SHOPEE_MY_SOURCE_SLUG,
+} from "./adapters/shopee-my";
 import type { IngestionAdapter } from "./types";
+
+/**
+ * Whether a registered source currently has enough configuration to run —
+ * distinct from `developmentOnly`/`schedulingAllowed`, which are fixed,
+ * code-reviewed facts about a source. This is checked live, so a source can
+ * go from unconfigured to configured (or back) without a code change — e.g.
+ * Shopee MY, which stays safely unrunnable until its provider is chosen and
+ * SHOPEE_MY_PROVIDER is set (src/ingestion/adapters/shopee-my/configuration.ts).
+ * `missing` is a list of NAMES only (env vars, config keys) — never a value,
+ * and never a credential.
+ */
+export type SourceConfigurationCheck = { configured: true } | { configured: false; missing: string[] };
 
 export interface RegisteredSource {
   /** Must exactly match a `data_sources.slug` row — this is the join key between the database and this registry. */
@@ -46,6 +63,17 @@ export interface RegisteredSource {
    * merely by hiding an "Enable Schedule" button in the UI.
    */
   schedulingAllowed: boolean;
+  /**
+   * Optional live readiness check, for a source that needs external
+   * credentials/provider configuration before it can safely run at all
+   * (e.g. 'shopee-my' below). Omitted entirely for sources — like
+   * 'local-fixture' — that need no configuration. When present and it
+   * reports `configured: false`, `getSourceRunnability` refuses the source
+   * with reason "not_configured", which flows through to
+   * `getSourceSchedulingCapability` too: an unconfigured source is never
+   * schedulable, regardless of `schedulingAllowed`.
+   */
+  checkConfiguration?: () => SourceConfigurationCheck;
 }
 
 const REGISTRY: ReadonlyMap<string, RegisteredSource> = new Map<string, RegisteredSource>([
@@ -64,6 +92,27 @@ const REGISTRY: ReadonlyMap<string, RegisteredSource> = new Map<string, Register
       schedulingAllowed: false,
     },
   ],
+  [
+    SHOPEE_MY_SOURCE_SLUG,
+    {
+      slug: SHOPEE_MY_SOURCE_SLUG,
+      // Always throws today — see its own doc in adapter.ts. Safe to
+      // register anyway: checkConfiguration below refuses this source
+      // before createAdapter() is ever reached (checkSourcePreconditions,
+      // src/operations/imports/preconditions.ts, runs first).
+      createAdapter: createShopeeMyAdapterFromEnv,
+      // Real production data, not a development tool — same shape as any
+      // future real marketplace adapter, gated by checkConfiguration
+      // instead.
+      developmentOnly: false,
+      // Deliberate opt-in, same as the schedulingAllowed doc above requires
+      // — a real marketplace source is expected to run on the recurring
+      // Cloudflare Cron scheduler once configured. checkConfiguration is
+      // what actually keeps it inert until then.
+      schedulingAllowed: true,
+      checkConfiguration: checkShopeeMyConfiguration,
+    },
+  ],
 ]);
 
 export function getRegisteredSource(slug: string): RegisteredSource | null {
@@ -72,13 +121,17 @@ export function getRegisteredSource(slug: string): RegisteredSource | null {
 
 export type SourceRunnability =
   | { runnable: true }
-  | { runnable: false; reason: "not_registered" | "development_only" };
+  | { runnable: false; reason: "not_registered" | "development_only" | "not_configured" };
 
 /**
  * Whether `slug` may execute in the CURRENT process right now.
  * `NODE_ENV !== "production"` is treated as development/runnable for a
  * `developmentOnly` entry — the same convention every `/api/dev/*` route in
- * this project already uses to gate itself.
+ * this project already uses to gate itself. A registered entry with a
+ * `checkConfiguration` that currently reports `configured: false` is
+ * refused with reason "not_configured", checked after the environment gate
+ * so a development-only source blocked in production still reports the more
+ * specific "development_only" reason first.
  */
 export function getSourceRunnability(slug: string): SourceRunnability {
   const entry = getRegisteredSource(slug);
@@ -91,10 +144,18 @@ export function getSourceRunnability(slug: string): SourceRunnability {
     return { runnable: false, reason: "development_only" };
   }
 
+  if (entry.checkConfiguration && !entry.checkConfiguration().configured) {
+    return { runnable: false, reason: "not_configured" };
+  }
+
   return { runnable: true };
 }
 
-export type SourceSchedulingCapabilityReason = "not_registered" | "development_only" | "scheduling_not_allowed";
+export type SourceSchedulingCapabilityReason =
+  | "not_registered"
+  | "development_only"
+  | "not_configured"
+  | "scheduling_not_allowed";
 
 export type SourceSchedulingCapability =
   | { schedulable: true }

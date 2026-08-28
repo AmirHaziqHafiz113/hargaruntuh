@@ -30,7 +30,11 @@ export interface ScheduleMutationSourceSnapshot {
   scheduleEnabled: boolean;
 }
 
-export type ScheduleCapabilityFailureReason = "source_not_registered" | "source_environment_blocked" | "source_not_schedulable";
+export type ScheduleCapabilityFailureReason =
+  | "source_not_registered"
+  | "source_environment_blocked"
+  | "source_not_configured"
+  | "source_not_schedulable";
 
 /** Injectable purely for testability — see the module doc on due.ts for why: today's real registry has no schedulable entry to test the "eligible" paths against. */
 type GetSchedulingCapability = (slug: string) => SourceSchedulingCapability;
@@ -50,6 +54,8 @@ function checkSchedulingCapability(
       return "source_not_registered";
     case "development_only":
       return "source_environment_blocked";
+    case "not_configured":
+      return "source_not_configured";
     case "scheduling_not_allowed":
       return "source_not_schedulable";
   }

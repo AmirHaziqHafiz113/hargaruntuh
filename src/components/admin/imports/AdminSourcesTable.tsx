@@ -28,6 +28,7 @@ const CAPABILITY_LABEL: Record<SourcePreconditionFailure, string> = {
   source_inactive: "Tiada eksekusi — tidak aktif",
   source_not_registered: "Tiada adapter berdaftar",
   source_environment_blocked: "Pembangunan sahaja",
+  source_not_configured: "Konfigurasi belum lengkap",
 };
 
 /**
@@ -42,6 +43,7 @@ const CAPABILITY_LABEL: Record<SourcePreconditionFailure, string> = {
 const SCHEDULING_CAPABILITY_LABEL: Record<SourceSchedulingCapabilityReason, string> = {
   not_registered: "No registered scheduling adapter",
   development_only: "Development-only source — scheduling unavailable in production",
+  not_configured: "Configuration incomplete — scheduling unavailable until configured",
   scheduling_not_allowed: "Manual development source — scheduling unavailable",
 };
 

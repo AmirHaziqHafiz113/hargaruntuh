@@ -71,6 +71,7 @@ const ENABLE_FAILURE_MESSAGES: Record<EnableScheduleFailureReason, string> = {
   source_inactive: "Sumber ini tidak aktif.",
   source_not_registered: "Sumber ini tidak didaftarkan untuk dijalankan.",
   source_environment_blocked: "Sumber ini hanya untuk pembangunan dan tidak boleh dijadualkan di sini.",
+  source_not_configured: "Konfigurasi sumber ini belum lengkap.",
   source_not_schedulable: "Sumber ini tidak boleh dijadualkan.",
   already_enabled: "Penjadualan untuk sumber ini sudah diaktifkan. Sila muat semula halaman.",
 };
@@ -79,6 +80,7 @@ const UPDATE_INTERVAL_FAILURE_MESSAGES: Record<UpdateIntervalFailureReason, stri
   source_inactive: "Sumber ini tidak aktif.",
   source_not_registered: "Sumber ini tidak didaftarkan untuk dijalankan.",
   source_environment_blocked: "Sumber ini hanya untuk pembangunan dan tidak boleh dijadualkan di sini.",
+  source_not_configured: "Konfigurasi sumber ini belum lengkap.",
   source_not_schedulable: "Sumber ini tidak boleh dijadualkan.",
   not_enabled: "Penjadualan untuk sumber ini telah dimatikan. Sila muat semula halaman.",
 };

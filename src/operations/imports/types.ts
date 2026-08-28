@@ -31,6 +31,7 @@ export type RunSourceRejectionReason =
   | "source_inactive"
   | "source_not_registered"
   | "source_environment_blocked"
+  | "source_not_configured"
   | "source_busy"
   | "internal_error";
 

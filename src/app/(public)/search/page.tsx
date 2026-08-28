@@ -10,6 +10,7 @@ import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { parseProductSearchFilters } from "@/lib/products/search-filters";
 import { searchPublicProducts } from "@/lib/products/public-product-search";
+import { NOINDEX_FOLLOW } from "@/lib/seo/metadata";
 
 /**
  * No explicit `revalidate`/`dynamic` export, same reasoning as /deals: reading
@@ -31,16 +32,22 @@ export async function generateMetadata(
     getDictionary(),
   ]);
 
+  // /search is never indexed — result relevance depends entirely on a
+  // free-text query, so no single URL here is worth ranking. Still
+  // crawlable (follow: true) so links elsewhere on the site remain
+  // discoverable.
   if (filters.query.length === 0) {
     return {
       title: dictionary.search.metaTitleDefault,
       description: dictionary.search.metaDescriptionDefault(siteConfig.name),
+      robots: NOINDEX_FOLLOW,
     };
   }
 
   return {
     title: dictionary.search.metaTitleWithQuery(filters.query),
     description: dictionary.search.metaDescriptionWithQuery(filters.query, siteConfig.name),
+    robots: NOINDEX_FOLLOW,
   };
 }
 

@@ -45,8 +45,37 @@ export const LOCALE_COOKIE_NAME = "cheapskit_locale";
 /** One year, in seconds — a long-lived preference, not a session cookie. */
 export const LOCALE_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 
-/** The real Cloudflare header in production. */
+/** Cloudflare's own raw header — set at the edge, but only when the zone has the "Add visitor location headers" feature enabled. Used as a fallback; see TRUSTED_COUNTRY_HEADER_NAME below for the primary signal. */
 export const COUNTRY_HEADER_NAME = "cf-ipcountry";
+
+/**
+ * The internal, Worker-injected header carrying `request.cf.country` —
+ * always available inside a Cloudflare Worker regardless of the
+ * "add visitor location headers" zone setting, so this is the PRIMARY
+ * country signal in production (see worker/index.ts and
+ * src/i18n/cloudflare-request.ts, which build this header, and
+ * resolveVisitorCountry in country.ts, which reads it first).
+ *
+ * NEVER trust this header if it could have come directly from a client —
+ * it is only trustworthy because worker/index.ts unconditionally
+ * strips/overwrites any client-supplied value before every request reaches
+ * Next.js. Application code (this module and everything downstream) has no
+ * way to verify that on its own; the guarantee lives entirely at the Worker
+ * boundary.
+ */
+export const TRUSTED_COUNTRY_HEADER_NAME = "x-cheapskit-country";
 
 /** Development-only override — see country.ts. Never honored outside NODE_ENV === "development". */
 export const DEV_COUNTRY_OVERRIDE_HEADER_NAME = "x-cheapskit-dev-country";
+
+/**
+ * Marks a request as belonging to /admin (vs. the public site) — set by
+ * src/proxy.ts on every request, read only by the root layout
+ * (src/app/layout.tsx) to decide `<html lang>` without geo/locale logic ever
+ * running for /admin. Not a security boundary: requireAdmin() (called by
+ * every protected layout/page) remains the actual authorization check, same
+ * as proxy.ts's own auth-refresh logic already documents.
+ */
+export const SECTION_HEADER_NAME = "x-cheapskit-section";
+export const ADMIN_SECTION_VALUE = "admin";
+export const PUBLIC_SECTION_VALUE = "public";

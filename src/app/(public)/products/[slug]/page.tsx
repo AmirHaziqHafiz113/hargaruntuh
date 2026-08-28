@@ -24,7 +24,10 @@ import {
   getPublicProductBySlug,
 } from "@/lib/products/public-product";
 import { selectPrimaryListing } from "@/lib/products/selection";
-import type { PublicProduct } from "@/lib/products/types";
+import type { PublicProduct, PublicProductListing } from "@/lib/products/types";
+import { buildOpenGraph, buildTwitter, canonicalAlternates } from "@/lib/seo/metadata";
+import { buildBreadcrumbSchema, buildProductSchema, serializeJsonLd } from "@/lib/seo/schema";
+import { absoluteUrl } from "@/lib/seo/site-url";
 import { calculatePriceAnalytics } from "@/pricing/analytics";
 
 /**
@@ -75,10 +78,69 @@ export async function generateMetadata(
     return {};
   }
 
+  const { product } = result;
+  const title = `${product.name} ${dictionary.productDetail.metaTitleSuffix}`;
+  const description = buildDescription(product, dictionary);
+  const path = `/products/${product.slug}`;
+  const primaryListing = selectPrimaryListing(product.listings);
+  const imageUrl = primaryListing?.imageUrl ?? product.imageUrl;
+
   return {
-    title: `${result.product.name} ${dictionary.productDetail.metaTitleSuffix}`,
-    description: buildDescription(result.product, dictionary),
+    title,
+    description,
+    alternates: canonicalAlternates(path),
+    openGraph: buildOpenGraph({ title, description, path, imageUrl }),
+    twitter: buildTwitter({ title, description, imageUrl }),
   };
+}
+
+/**
+ * Home -> category (if known) -> product. See buildBreadcrumbSchema's own
+ * doc — a category the site doesn't recognize (isKnownCategorySlug false)
+ * is skipped rather than linked, matching how the visible category link
+ * above the title already behaves.
+ */
+function buildProductBreadcrumbSchema(product: PublicProduct) {
+  const items = [{ name: "Home", url: absoluteUrl("/") }];
+
+  if (product.categoryName && isKnownCategorySlug(product.categorySlug)) {
+    items.push({ name: product.categoryName, url: absoluteUrl(`/category/${product.categorySlug}`) });
+  }
+
+  items.push({ name: product.name, url: absoluteUrl(`/products/${product.slug}`) });
+
+  return buildBreadcrumbSchema(items);
+}
+
+/**
+ * The offer's URL is the affiliate redirect (/go/{listingId}) — the same
+ * destination the visible price panel's CTA already links to (see
+ * src/lib/go/resolve-listing.ts) — never the raw marketplace/affiliate URL
+ * directly. Rating comes from the primary LISTING (Cheapskit has no
+ * product-level aggregate rating today), and is omitted entirely by
+ * buildProductSchema when it's missing or out of range — see that
+ * function's own doc.
+ */
+function buildProductJsonLd(product: PublicProduct, primaryListing: PublicProductListing | null) {
+  return buildProductSchema({
+    name: product.name,
+    description: product.description,
+    imageUrl: primaryListing?.imageUrl ?? product.imageUrl,
+    brand: product.brand,
+    canonicalUrl: absoluteUrl(`/products/${product.slug}`),
+    offer: primaryListing
+      ? {
+          price: primaryListing.currentPrice,
+          currency: primaryListing.currency,
+          url: absoluteUrl(`/go/${primaryListing.listingId}`),
+          stockStatus: primaryListing.stockStatus,
+        }
+      : null,
+    rating:
+      primaryListing?.rating != null && primaryListing.reviewCount != null
+        ? { value: primaryListing.rating, reviewCount: primaryListing.reviewCount }
+        : null,
+  });
 }
 
 export default async function ProductPage(props: PageProps<"/products/[slug]">) {
@@ -141,9 +203,24 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
   }
 
   const heroImage = primaryListing?.imageUrl ?? product.imageUrl ?? null;
+  const productJsonLd = buildProductJsonLd(product, primaryListing);
+  const breadcrumbJsonLd = buildProductBreadcrumbSchema(product);
 
   return (
     <section className="pt-8 pb-16 sm:pt-12">
+      <script
+        type="application/ld+json"
+        // Safe by construction: buildProductSchema/buildBreadcrumbSchema never
+        // emit invalid/fabricated fields, and serializeJsonLd escapes "<" so
+        // no string field (e.g. a marketplace-supplied title) can break out
+        // of this script tag — see src/lib/seo/schema.ts.
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(productJsonLd) }}
+      />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+      />
+
       <Container>
         <div className="grid gap-8 lg:grid-cols-[minmax(0,320px)_1fr]">
           <div className="relative flex aspect-square items-center justify-center overflow-hidden rounded-xl border border-line bg-canvas text-ink-400">

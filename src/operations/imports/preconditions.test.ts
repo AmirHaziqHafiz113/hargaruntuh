@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LOCAL_FIXTURE_SOURCE_SLUG } from "@/ingestion/adapters/local-fixture-adapter";
+import { SHOPEE_MY_SOURCE_SLUG } from "@/ingestion/adapters/shopee-my";
 
 import { checkSourcePreconditions } from "./preconditions";
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
+const ORIGINAL_SHOPEE_MY_PROVIDER = process.env.SHOPEE_MY_PROVIDER;
 
 afterEach(() => {
   vi.stubEnv("NODE_ENV", ORIGINAL_NODE_ENV ?? "test");
+  vi.stubEnv("SHOPEE_MY_PROVIDER", ORIGINAL_SHOPEE_MY_PROVIDER);
 });
 
 describe("checkSourcePreconditions", () => {
@@ -40,6 +43,24 @@ describe("checkSourcePreconditions", () => {
 
     expect(
       checkSourcePreconditions({ isActive: true, slug: LOCAL_FIXTURE_SOURCE_SLUG })
+    ).toBeNull();
+  });
+
+  it("rejects shopee-my as not_configured while SHOPEE_MY_PROVIDER is unset, even though it is active and registered", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SHOPEE_MY_PROVIDER", undefined);
+
+    expect(
+      checkSourcePreconditions({ isActive: true, slug: SHOPEE_MY_SOURCE_SLUG })
+    ).toBe("source_not_configured");
+  });
+
+  it("allows shopee-my once SHOPEE_MY_PROVIDER is set", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SHOPEE_MY_PROVIDER", "official-api");
+
+    expect(
+      checkSourcePreconditions({ isActive: true, slug: SHOPEE_MY_SOURCE_SLUG })
     ).toBeNull();
   });
 });

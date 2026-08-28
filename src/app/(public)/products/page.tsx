@@ -10,11 +10,30 @@ import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { parseProductCatalogFilters } from "@/lib/products/catalog-filters";
 import { getPublicProductsPage } from "@/lib/products/public-product-catalog";
+import {
+  buildOpenGraph,
+  buildTwitter,
+  canonicalAlternates,
+  hasQueryParams,
+  NOINDEX_FOLLOW,
+} from "@/lib/seo/metadata";
 
-export const metadata: Metadata = {
-  title: "Products & Price Tracking",
-  description: `Every product ${siteConfig.name} tracks across supported online stores — current price, marketplace count and active deals in one place.`,
-};
+const PRODUCTS_TITLE = "Products & Price Tracking";
+const PRODUCTS_DESCRIPTION = `Every product ${siteConfig.name} tracks across supported online stores — current price, marketplace count and active deals in one place.`;
+
+/** Same clean-canonical + conditional-noindex policy as /deals (see that page's own generateMetadata doc). */
+export async function generateMetadata(props: PageProps<"/products">): Promise<Metadata> {
+  const searchParams = await props.searchParams;
+
+  return {
+    title: PRODUCTS_TITLE,
+    description: PRODUCTS_DESCRIPTION,
+    alternates: canonicalAlternates("/products"),
+    openGraph: buildOpenGraph({ title: PRODUCTS_TITLE, description: PRODUCTS_DESCRIPTION, path: "/products" }),
+    twitter: buildTwitter({ title: PRODUCTS_TITLE, description: PRODUCTS_DESCRIPTION }),
+    ...(hasQueryParams(searchParams) ? { robots: NOINDEX_FOLLOW } : {}),
+  };
+}
 
 /**
  * No explicit `revalidate`/`dynamic` export, same reasoning as /deals:
