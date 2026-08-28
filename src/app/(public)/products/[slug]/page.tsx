@@ -8,6 +8,7 @@ import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { ProductListingsTable } from "@/components/products/ProductListingsTable";
 import { ProductPriceHistoryTable } from "@/components/products/ProductPriceHistoryTable";
 import { ProductPricePanel } from "@/components/products/ProductPricePanel";
+import { PriceAlertTrigger } from "@/components/products/PriceAlertTrigger";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
 import { Container } from "@/components/ui/Container";
 import { DealImage } from "@/components/ui/DealImage";
@@ -24,6 +25,8 @@ import {
   getPublicProductBySlug,
 } from "@/lib/products/public-product";
 import { selectPrimaryListing } from "@/lib/products/selection";
+import { selectLowestActiveListingPrice } from "@/alerts/lowest-price";
+import { isPriceAlertDeliveryConfigured } from "@/alerts/delivery-config";
 import type { PublicProduct, PublicProductListing } from "@/lib/products/types";
 import { buildOpenGraph, buildTwitter, canonicalAlternates } from "@/lib/seo/metadata";
 import { buildBreadcrumbSchema, buildProductSchema, serializeJsonLd } from "@/lib/seo/schema";
@@ -202,6 +205,15 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
     );
   }
 
+  // The alert is evaluated against the LOWEST active listing price for the
+  // whole product (src/alerts/lowest-price.ts), which is not necessarily
+  // `primaryListing` (that can be ranked by active-deal score instead of raw
+  // price) — the "already met" hint the modal shows must be honest about the
+  // SAME price the alert will actually compare against, not a different one.
+  const lowestActiveListing = selectLowestActiveListingPrice(
+    product.listings.map((listing) => ({ listingId: listing.listingId, currentPrice: listing.currentPrice }))
+  );
+
   const heroImage = primaryListing?.imageUrl ?? product.imageUrl ?? null;
   const productJsonLd = buildProductJsonLd(product, primaryListing);
   const breadcrumbJsonLd = buildProductBreadcrumbSchema(product);
@@ -270,6 +282,18 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
             ) : null}
 
             <div className="mt-6">{priceSection}</div>
+
+            {lowestActiveListing ? (
+              <div className="mt-4">
+                <PriceAlertTrigger
+                  productId={product.id}
+                  currentPrice={lowestActiveListing.currentPrice}
+                  siteName={siteConfig.name}
+                  dictionary={dictionary.priceAlert}
+                  deliveryConfigured={isPriceAlertDeliveryConfigured()}
+                />
+              </div>
+            ) : null}
           </div>
         </div>
 

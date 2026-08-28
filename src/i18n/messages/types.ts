@@ -222,4 +222,45 @@ export interface Dictionary {
     metaDescription: (marketplaceLabel: string, siteName: string) => string;
     emptyDeals: (marketplaceLabel: string) => string;
   };
+
+  priceAlert: {
+    triggerButton: string;
+    modalHeading: string;
+    modalDescription: (siteName: string) => string;
+    emailLabel: string;
+    emailPlaceholder: string;
+    alertTypeLabel: string;
+    alertTypeTargetPrice: string;
+    alertTypeAnyDrop: string;
+    alertTypeAllTimeLow: string;
+    targetPriceLabel: string;
+    targetPricePlaceholder: string;
+    targetPriceAlreadyMet: (targetPrice: string, currentPrice: string) => string;
+    submitButton: string;
+    submitPending: string;
+    cancelButton: string;
+    successHeading: string;
+    successBody: string;
+    notInstantNote: string;
+    errorInvalidEmail: string;
+    errorInvalidTargetPrice: string;
+    errorGeneric: string;
+    /** Shown on GET, when the token is still valid — a real "Confirm" press is still required (see src/app/(public)/alerts/confirm). */
+    confirmPromptHeading: string;
+    confirmPromptBody: string;
+    confirmSubmitButton: string;
+    confirmSubmitPending: string;
+    confirmSuccessHeading: string;
+    confirmSuccessBody: (siteName: string) => string;
+    confirmInvalidHeading: string;
+    confirmInvalidBody: string;
+    unsubscribeSuccessHeading: string;
+    unsubscribeSuccessBody: string;
+    unsubscribeInvalidHeading: string;
+    unsubscribeInvalidBody: string;
+    deliveryUnavailableHeading: string;
+    deliveryUnavailableBody: string;
+    backToProductCta: string;
+    backHomeCta: string;
+  };
 }
