@@ -32,6 +32,11 @@ export const ADMIN_PRODUCT_SORT_MODES = [
 export type AdminProductSort = (typeof ADMIN_PRODUCT_SORT_MODES)[number];
 export const DEFAULT_ADMIN_PRODUCT_SORT: AdminProductSort = "newest";
 
+/** Default `?pageSize=` — re-exported from products.ts alongside the actual query logic. Kept here (not there) so filters.ts stays pure/DB-free — see the analogous split already established for src/lib/admin/deals/{types,queries}.ts. */
+export const ADMIN_PRODUCTS_PAGE_SIZE = 25;
+/** Allowed values for `?pageSize=` — validated by src/lib/admin/query's parsePageSize, which falls back to ADMIN_PRODUCTS_PAGE_SIZE for anything else. */
+export const ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+
 export interface AdminProductFilters {
   /** Trimmed, whitespace-collapsed, length-capped. Empty means "no search". */
   query: string;
@@ -41,6 +46,8 @@ export interface AdminProductFilters {
   availability: AdminProductAvailabilityFilter;
   sort: AdminProductSort;
   page: number;
+  /** One of ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS. Applied as a JS array slice size against the bounded candidate set — see products.ts's own architecture doc; this does not change how many candidates are FETCHED (still capped at MAX_PRODUCT_CANDIDATES), only how many of them are shown per page. */
+  pageSize: number;
 }
 
 /**
@@ -113,6 +120,11 @@ export const ADMIN_LISTING_SORT_MODES = [
 export type AdminListingSort = (typeof ADMIN_LISTING_SORT_MODES)[number];
 export const DEFAULT_ADMIN_LISTING_SORT: AdminListingSort = "newest";
 
+/** Default `?pageSize=` — see the analogous ADMIN_PRODUCTS_PAGE_SIZE doc above for why this lives here rather than in listings.ts. */
+export const ADMIN_LISTINGS_PAGE_SIZE = 25;
+/** Allowed values for `?pageSize=` — see ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS's own doc. */
+export const ADMIN_LISTINGS_PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+
 export interface AdminListingFilters {
   query: string;
   marketplaceSlug?: string;
@@ -123,6 +135,8 @@ export interface AdminListingFilters {
   priceHealth: AdminPriceHealthFilter;
   sort: AdminListingSort;
   page: number;
+  /** One of ADMIN_LISTINGS_PAGE_SIZE_OPTIONS — same "JS slice over the bounded candidate set" architecture as AdminProductFilters.pageSize. */
+  pageSize: number;
 }
 
 /**

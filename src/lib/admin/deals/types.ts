@@ -34,6 +34,11 @@ export type AdminDealSort = (typeof ADMIN_DEAL_SORT_MODES)[number];
 
 export const DEFAULT_ADMIN_DEAL_SORT: AdminDealSort = "newest";
 
+/** Default `?pageSize=` — see queries.ts, which re-exports this alongside the actual query logic. */
+export const ADMIN_DEALS_PAGE_SIZE = 25;
+/** Allowed values for `?pageSize=` — validated by src/lib/admin/query's parsePageSize, which falls back to ADMIN_DEALS_PAGE_SIZE for anything else. */
+export const ADMIN_DEALS_PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+
 /**
  * A fully validated, safe-to-query set of admin deal filters — the output of
  * src/lib/admin/deals/filters.ts, never raw `searchParams` strings.
@@ -50,6 +55,8 @@ export interface AdminDealFilters {
   sort: AdminDealSort;
   /** >= 1. May still exceed the true last page — the query layer clamps it. */
   page: number;
+  /** One of ADMIN_DEALS_PAGE_SIZE_OPTIONS (src/lib/admin/deals/queries.ts) — validated by src/lib/admin/query's parsePageSize, never an arbitrary admin-supplied value. */
+  pageSize: number;
 }
 
 /**

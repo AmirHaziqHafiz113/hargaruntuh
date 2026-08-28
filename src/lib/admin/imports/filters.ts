@@ -5,11 +5,14 @@
  */
 
 import type { RawSearchParams } from "@/lib/deals/filters";
+import { parsePageSize, parseSearchQuery } from "@/lib/admin/query";
 
 import {
   ADMIN_IMPORT_PERIOD_FILTERS,
   ADMIN_IMPORT_SORT_MODES,
   ADMIN_IMPORT_STATUS_FILTERS,
+  ADMIN_IMPORTS_PAGE_SIZE,
+  ADMIN_IMPORTS_PAGE_SIZE_OPTIONS,
   DEFAULT_ADMIN_IMPORT_SORT,
   type AdminImportFilters,
   type AdminImportPeriodFilter,
@@ -60,12 +63,14 @@ function readPage(raw: string | string[] | undefined): number {
 
 export function parseAdminImportFilters(searchParams: RawSearchParams): AdminImportFilters {
   return {
+    query: parseSearchQuery(searchParams.q),
     sourceSlug: readSlug(searchParams.source),
     status: readStatus(searchParams.status),
     marketplaceSlug: readSlug(searchParams.marketplace),
     period: readPeriod(searchParams.period),
     sort: readSort(searchParams.sort),
     page: readPage(searchParams.page),
+    pageSize: parsePageSize(searchParams.pageSize, ADMIN_IMPORTS_PAGE_SIZE_OPTIONS, ADMIN_IMPORTS_PAGE_SIZE),
   };
 }
 

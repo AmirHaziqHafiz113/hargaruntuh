@@ -5,11 +5,14 @@
  */
 
 import type { RawSearchParams } from "@/lib/deals/filters";
+import { parsePageSize } from "@/lib/admin/query";
 
 import {
   ADMIN_DEAL_MANAGEMENT_FILTERS,
   ADMIN_DEAL_SORT_MODES,
   ADMIN_DEAL_STATUS_FILTERS,
+  ADMIN_DEALS_PAGE_SIZE,
+  ADMIN_DEALS_PAGE_SIZE_OPTIONS,
   DEFAULT_ADMIN_DEAL_SORT,
   type AdminDealFilters,
   type AdminDealManagementFilter,
@@ -79,5 +82,6 @@ export function parseAdminDealFilters(searchParams: RawSearchParams): AdminDealF
     minScore: readMinScore(searchParams.minScore),
     sort: readSort(searchParams.sort),
     page: readPage(searchParams.page),
+    pageSize: parsePageSize(searchParams.pageSize, ADMIN_DEALS_PAGE_SIZE_OPTIONS, ADMIN_DEALS_PAGE_SIZE),
   };
 }

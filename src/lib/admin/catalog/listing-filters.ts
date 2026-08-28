@@ -4,12 +4,15 @@
  */
 
 import type { RawSearchParams } from "@/lib/deals/filters";
+import { parsePageSize } from "@/lib/admin/query";
 import { normalizeSearchQuery } from "@/lib/products/search-query";
 
 import {
   ADMIN_LISTING_ACTIVE_FILTERS,
   ADMIN_LISTING_DEAL_FILTERS,
   ADMIN_LISTING_SORT_MODES,
+  ADMIN_LISTINGS_PAGE_SIZE,
+  ADMIN_LISTINGS_PAGE_SIZE_OPTIONS,
   ADMIN_PRICE_HEALTH_FILTERS,
   DEFAULT_ADMIN_LISTING_SORT,
   type AdminListingActiveFilter,
@@ -78,5 +81,6 @@ export function parseAdminListingFilters(searchParams: RawSearchParams): AdminLi
     priceHealth: readPriceHealth(searchParams.priceHealth),
     sort: readSort(searchParams.sort),
     page: readPage(searchParams.page),
+    pageSize: parsePageSize(searchParams.pageSize, ADMIN_LISTINGS_PAGE_SIZE_OPTIONS, ADMIN_LISTINGS_PAGE_SIZE),
   };
 }

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { RecentDealActivityTable } from "@/components/admin/RecentDealActivityTable";
@@ -78,6 +79,13 @@ export default async function AdminOverviewPage() {
           { label: "Klik 7 Hari Lepas", metric: overview.clicks.last7Days },
         ]}
       />
+
+      <Link
+        href="/admin/analytics"
+        className="block rounded-xl border border-line bg-surface p-4 text-sm font-semibold text-brand-600 hover:border-brand-300 hover:text-brand-700"
+      >
+        Lihat Analitik Penuh (produk teratas, deal teratas, trend klik, klik terkini) →
+      </Link>
 
       <div className="rounded-xl border border-line bg-surface p-4">
         <h2 className="mb-3 text-sm font-semibold text-ink-900">Larian Import Terkini</h2>

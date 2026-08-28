@@ -35,10 +35,10 @@ import "server-only";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { DealStatus, ManagementSource } from "@/deals/types";
 
-import type { AdminDealFilters, AdminDealRow, AdminDealsPageResult } from "./types";
+import { ADMIN_DEALS_PAGE_SIZE, type AdminDealFilters, type AdminDealRow, type AdminDealsPageResult } from "./types";
 import { buildContainsPattern, splitAdminDealQueryWords } from "./validation";
 
-export const ADMIN_DEALS_PAGE_SIZE = 25;
+export { ADMIN_DEALS_PAGE_SIZE };
 
 /** Rows considered per search-discovery source — a bounded candidate search, not a scan of the whole table. */
 const PER_SOURCE_CANDIDATE_LIMIT = 200;
@@ -263,7 +263,7 @@ export async function getAdminDealsPage(
         status: "ok",
         deals: [],
         page: 1,
-        pageSize: ADMIN_DEALS_PAGE_SIZE,
+        pageSize: filters.pageSize,
         total: 0,
         totalPages: 1,
       };
@@ -298,10 +298,10 @@ export async function getAdminDealsPage(
     }
 
     const total = count ?? 0;
-    const totalPages = Math.max(1, Math.ceil(total / ADMIN_DEALS_PAGE_SIZE));
+    const totalPages = Math.max(1, Math.ceil(total / filters.pageSize));
     const page = Math.min(filters.page, totalPages);
-    const from = (page - 1) * ADMIN_DEALS_PAGE_SIZE;
-    const to = from + ADMIN_DEALS_PAGE_SIZE - 1;
+    const from = (page - 1) * filters.pageSize;
+    const to = from + filters.pageSize - 1;
 
     let dataQuery = supabaseAdmin.from("deals").select(ADMIN_DEAL_SELECT);
 
@@ -355,7 +355,7 @@ export async function getAdminDealsPage(
     const rows = (data ?? []) as unknown as RawAdminDealRow[];
     const deals = rows.map(mapAdminDealRow).filter((row): row is AdminDealRow => row !== null);
 
-    return { status: "ok", deals, page, pageSize: ADMIN_DEALS_PAGE_SIZE, total, totalPages };
+    return { status: "ok", deals, page, pageSize: filters.pageSize, total, totalPages };
   } catch (error) {
     console.error("[admin-deals] page query threw:", error);
 

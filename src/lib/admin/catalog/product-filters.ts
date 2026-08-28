@@ -6,12 +6,15 @@
  */
 
 import type { RawSearchParams } from "@/lib/deals/filters";
+import { parsePageSize } from "@/lib/admin/query";
 import { normalizeSearchQuery } from "@/lib/products/search-query";
 
 import {
   ADMIN_PRODUCT_AVAILABILITY_FILTERS,
   ADMIN_PRODUCT_DEAL_FILTERS,
   ADMIN_PRODUCT_SORT_MODES,
+  ADMIN_PRODUCTS_PAGE_SIZE,
+  ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS,
   DEFAULT_ADMIN_PRODUCT_SORT,
   type AdminProductAvailabilityFilter,
   type AdminProductDealFilter,
@@ -69,5 +72,6 @@ export function parseAdminProductFilters(searchParams: RawSearchParams): AdminPr
     availability: readAvailability(searchParams.availability),
     sort: readSort(searchParams.sort),
     page: readPage(searchParams.page),
+    pageSize: parsePageSize(searchParams.pageSize, ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS, ADMIN_PRODUCTS_PAGE_SIZE),
   };
 }

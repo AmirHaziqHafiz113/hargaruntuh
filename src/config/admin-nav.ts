@@ -20,6 +20,7 @@ export const adminNav: AdminNavItem[] = [
   { label: "Merchants", href: "/admin/merchants", enabled: false },
   { label: "Imports", href: "/admin/imports", enabled: true },
   { label: "Sources", href: "/admin/sources", enabled: true },
+  { label: "Analytics", href: "/admin/analytics", enabled: true },
   { label: "Social", href: "/admin/social", enabled: false },
   { label: "Clicks", href: "/admin/clicks", enabled: false },
 ];

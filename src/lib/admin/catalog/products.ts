@@ -39,14 +39,15 @@ import "server-only";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { buildContainsPattern, splitSearchWords } from "@/lib/products/search-query";
 
-import type {
-  AdminProductFilters,
-  AdminProductMetrics,
-  AdminProductRow,
-  AdminProductsPageResult,
+import {
+  ADMIN_PRODUCTS_PAGE_SIZE,
+  type AdminProductFilters,
+  type AdminProductMetrics,
+  type AdminProductRow,
+  type AdminProductsPageResult,
 } from "./types";
 
-export const ADMIN_PRODUCTS_PAGE_SIZE = 25;
+export { ADMIN_PRODUCTS_PAGE_SIZE };
 const PER_SOURCE_CANDIDATE_LIMIT = 200;
 const MAX_PRODUCT_CANDIDATES = 500;
 
@@ -399,7 +400,7 @@ export async function getAdminProductsPage(
   const candidateIds = isSearching ? await findCandidateProductIds(words) : null;
 
   if (candidateIds !== null && candidateIds.size === 0) {
-    return { status: "ok", products: [], page: 1, pageSize: ADMIN_PRODUCTS_PAGE_SIZE, total: 0, totalPages: 1 };
+    return { status: "ok", products: [], page: 1, pageSize: filters.pageSize, total: 0, totalPages: 1 };
   }
 
   const summaries = await loadProductCandidates(candidateIds);
@@ -435,15 +436,15 @@ export async function getAdminProductsPage(
   items = [...items].sort((a, b) => compareProducts(a, b, filters.sort));
 
   const total = items.length;
-  const totalPages = Math.max(1, Math.ceil(total / ADMIN_PRODUCTS_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(total / filters.pageSize));
   const page = Math.min(filters.page, totalPages);
-  const from = (page - 1) * ADMIN_PRODUCTS_PAGE_SIZE;
+  const from = (page - 1) * filters.pageSize;
 
   return {
     status: "ok",
-    products: items.slice(from, from + ADMIN_PRODUCTS_PAGE_SIZE),
+    products: items.slice(from, from + filters.pageSize),
     page,
-    pageSize: ADMIN_PRODUCTS_PAGE_SIZE,
+    pageSize: filters.pageSize,
     total,
     totalPages,
   };

@@ -35,24 +35,36 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isStaleImportRun } from "@/operations/imports/stale";
 
 import { calculateRunDuration, getSortableDurationMs } from "./duration";
-import type {
-  AdminImportErrorRow,
-  AdminImportErrorsPageResult,
-  AdminImportFilters,
-  AdminImportMetrics,
-  AdminImportRunDetailResult,
-  AdminImportRunRow,
-  AdminImportRunsPageResult,
+import { classifyImportSearch, matchesAllWords } from "./search";
+import {
+  ADMIN_IMPORTS_PAGE_SIZE,
+  type AdminImportErrorRow,
+  type AdminImportErrorsPageResult,
+  type AdminImportFilters,
+  type AdminImportMetrics,
+  type AdminImportRunDetailResult,
+  type AdminImportRunRow,
+  type AdminImportRunsPageResult,
 } from "./types";
 import { isValidUuid, resolvePeriodBoundary } from "./validation";
 
-export const ADMIN_IMPORTS_PAGE_SIZE = 50;
+export { ADMIN_IMPORTS_PAGE_SIZE };
 export const ADMIN_IMPORT_ERRORS_PAGE_SIZE = 50;
 
 const HOURS_24_MS = 24 * 60 * 60 * 1000;
 const MAX_DURATION_SORT_CANDIDATES = 500;
 /** Bounded MVP approximation for the "records processed (24h)" metric — see getRecordsProcessedLast24h. */
 const MAX_RECORDS_METRIC_ROWS = 1000;
+/**
+ * Defensive cap on `data_sources` fetched for name/slug search — that table
+ * is small by nature (a handful of rows today, growing slowly with each new
+ * marketplace integration), so this is a full-table scan-and-filter-in-JS,
+ * not the bounded-ILIKE-candidate pattern used for `listings`/`products`
+ * (which are orders of magnitude larger). Not a per-request N+1: exactly
+ * one query, reused for both the count and data queries in the same
+ * getAdminImportRunsPage call.
+ */
+const MAX_SOURCE_SEARCH_CANDIDATES = 500;
 
 type CountResponse = { count: number | null; error: { message: string } | null };
 
@@ -76,6 +88,75 @@ async function toCountMetric(
 
     return { status: "error" };
   }
+}
+
+// -----------------------------------------------------------------------------
+// Search — run id (exact) or source name/slug (substring)
+// -----------------------------------------------------------------------------
+//
+// Query classification (UUID vs. source-search word-splitting) lives in the
+// pure ./search module so it can be unit tested — see search.test.ts. This
+// file only owns the actual DB round trip.
+
+/**
+ * `data_sources` is small (a handful of rows, growing slowly with each new
+ * marketplace integration) — this is a full-table fetch, filtered in JS,
+ * never the bounded-ILIKE-candidate pattern used for `listings`/`products`
+ * (which are orders of magnitude larger). One query, reused for both the
+ * count and data query in the same getAdminImportRunsPage call — never
+ * re-issued per row.
+ */
+async function findMatchingSourceIds(words: string[]): Promise<string[]> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("data_sources")
+      .select("id, name, slug")
+      .limit(MAX_SOURCE_SEARCH_CANDIDATES);
+
+    if (error) {
+      console.error("[admin-imports] source search query failed:", error.message);
+
+      return [];
+    }
+
+    const rows = (data ?? []) as Array<{ id: string; name: string; slug: string }>;
+
+    return rows.filter((row) => matchesAllWords([row.name, row.slug], words)).map((row) => row.id);
+  } catch (error) {
+    console.error("[admin-imports] source search query threw:", error);
+
+    return [];
+  }
+}
+
+type RunSearchResolution =
+  | { mode: "none" }
+  | { mode: "run-id"; runId: string }
+  | { mode: "source-ids"; sourceIds: string[] }
+  /** Searched, but nothing matched a source name/slug — the caller skips the round trip entirely rather than ANDing every downstream filter with an impossible `.in([])`. */
+  | { mode: "no-match" };
+
+/**
+ * Resolves `filters.query` to exactly how the run list should be filtered.
+ * A well-formed UUID is ALWAYS treated as an exact run-id lookup — the
+ * efficient path this task asks for, a single indexed `.eq("id", ...)`
+ * rather than a fuzzy scan — never a partial/fuzzy id match, since a run id
+ * and a source name/slug are never confusable with each other in practice.
+ */
+async function resolveRunSearch(query: string): Promise<RunSearchResolution> {
+  const classification = classifyImportSearch(query);
+
+  if (classification.mode === "none") {
+    return { mode: "none" };
+  }
+
+  if (classification.mode === "run-id") {
+    return { mode: "run-id", runId: classification.runId };
+  }
+
+  const sourceIds = await findMatchingSourceIds(classification.words);
+
+  return sourceIds.length > 0 ? { mode: "source-ids", sourceIds } : { mode: "no-match" };
 }
 
 function buildImportRunSelect(filterByMarketplace: boolean): string {
@@ -158,6 +239,11 @@ async function getAdminImportRunsPageDbSorted(
   const filterByMarketplace = filters.marketplaceSlug !== undefined;
   const selectString = buildImportRunSelect(filterByMarketplace);
   const periodBoundary = resolvePeriodBoundary(filters.period);
+  const search = await resolveRunSearch(filters.query);
+
+  if (search.mode === "no-match") {
+    return { status: "ok", runs: [], page: 1, pageSize: filters.pageSize, total: 0, totalPages: 1 };
+  }
 
   try {
     let countQuery = supabaseAdmin
@@ -176,6 +262,11 @@ async function getAdminImportRunsPageDbSorted(
     if (periodBoundary !== null) {
       countQuery = countQuery.gte("started_at", periodBoundary);
     }
+    if (search.mode === "run-id") {
+      countQuery = countQuery.eq("id", search.runId);
+    } else if (search.mode === "source-ids") {
+      countQuery = countQuery.in("data_source_id", search.sourceIds);
+    }
 
     const { count, error: countError } = await countQuery;
 
@@ -186,10 +277,10 @@ async function getAdminImportRunsPageDbSorted(
     }
 
     const total = count ?? 0;
-    const totalPages = Math.max(1, Math.ceil(total / ADMIN_IMPORTS_PAGE_SIZE));
+    const totalPages = Math.max(1, Math.ceil(total / filters.pageSize));
     const page = Math.min(filters.page, totalPages);
-    const from = (page - 1) * ADMIN_IMPORTS_PAGE_SIZE;
-    const to = from + ADMIN_IMPORTS_PAGE_SIZE - 1;
+    const from = (page - 1) * filters.pageSize;
+    const to = from + filters.pageSize - 1;
 
     let dataQuery = supabaseAdmin.from("import_runs").select(selectString);
 
@@ -204,6 +295,11 @@ async function getAdminImportRunsPageDbSorted(
     }
     if (periodBoundary !== null) {
       dataQuery = dataQuery.gte("started_at", periodBoundary);
+    }
+    if (search.mode === "run-id") {
+      dataQuery = dataQuery.eq("id", search.runId);
+    } else if (search.mode === "source-ids") {
+      dataQuery = dataQuery.in("data_source_id", search.sourceIds);
     }
 
     switch (filters.sort) {
@@ -243,7 +339,7 @@ async function getAdminImportRunsPageDbSorted(
       status: "ok",
       runs: rows.map((row) => mapImportRunRow(row, now)),
       page,
-      pageSize: ADMIN_IMPORTS_PAGE_SIZE,
+      pageSize: filters.pageSize,
       total,
       totalPages,
     };
@@ -260,6 +356,11 @@ async function getAdminImportRunsPageByDuration(
   const filterByMarketplace = filters.marketplaceSlug !== undefined;
   const selectString = buildImportRunSelect(filterByMarketplace);
   const periodBoundary = resolvePeriodBoundary(filters.period);
+  const search = await resolveRunSearch(filters.query);
+
+  if (search.mode === "no-match") {
+    return { status: "ok", runs: [], page: 1, pageSize: filters.pageSize, total: 0, totalPages: 1 };
+  }
 
   try {
     let query = supabaseAdmin
@@ -279,6 +380,11 @@ async function getAdminImportRunsPageByDuration(
     }
     if (periodBoundary !== null) {
       query = query.gte("started_at", periodBoundary);
+    }
+    if (search.mode === "run-id") {
+      query = query.eq("id", search.runId);
+    } else if (search.mode === "source-ids") {
+      query = query.in("data_source_id", search.sourceIds);
     }
 
     const { data, error } = await query;
@@ -310,15 +416,15 @@ async function getAdminImportRunsPageByDuration(
     });
 
     const total = sorted.length;
-    const totalPages = Math.max(1, Math.ceil(total / ADMIN_IMPORTS_PAGE_SIZE));
+    const totalPages = Math.max(1, Math.ceil(total / filters.pageSize));
     const page = Math.min(filters.page, totalPages);
-    const from = (page - 1) * ADMIN_IMPORTS_PAGE_SIZE;
+    const from = (page - 1) * filters.pageSize;
 
     return {
       status: "ok",
-      runs: sorted.slice(from, from + ADMIN_IMPORTS_PAGE_SIZE),
+      runs: sorted.slice(from, from + filters.pageSize),
       page,
-      pageSize: ADMIN_IMPORTS_PAGE_SIZE,
+      pageSize: filters.pageSize,
       total,
       totalPages,
     };

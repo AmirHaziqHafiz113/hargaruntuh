@@ -31,15 +31,16 @@ import { formatVariantLabel } from "@/lib/products/labels";
 import { buildContainsPattern, splitSearchWords } from "@/lib/products/search-query";
 import type { RawPriceObservation } from "@/pricing/types";
 
-import type {
-  AdminListingFilters,
-  AdminListingMetrics,
-  AdminListingRow,
-  AdminListingsPageResult,
-  ListingPriceHealth,
+import {
+  ADMIN_LISTINGS_PAGE_SIZE,
+  type AdminListingFilters,
+  type AdminListingMetrics,
+  type AdminListingRow,
+  type AdminListingsPageResult,
+  type ListingPriceHealth,
 } from "./types";
 
-export const ADMIN_LISTINGS_PAGE_SIZE = 25;
+export { ADMIN_LISTINGS_PAGE_SIZE };
 const PER_SOURCE_CANDIDATE_LIMIT = 200;
 const MAX_LISTING_CANDIDATES = 500;
 
@@ -467,7 +468,7 @@ export async function getAdminListingsPage(
   const candidateIds = isSearching ? await findCandidateListingIds(words) : null;
 
   if (candidateIds !== null && candidateIds.size === 0) {
-    return { status: "ok", listings: [], page: 1, pageSize: ADMIN_LISTINGS_PAGE_SIZE, total: 0, totalPages: 1 };
+    return { status: "ok", listings: [], page: 1, pageSize: filters.pageSize, total: 0, totalPages: 1 };
   }
 
   const candidates = await loadListingCandidates(candidateIds);
@@ -511,15 +512,15 @@ export async function getAdminListingsPage(
   items = [...items].sort((a, b) => compareListings(a, b, filters.sort));
 
   const total = items.length;
-  const totalPages = Math.max(1, Math.ceil(total / ADMIN_LISTINGS_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(total / filters.pageSize));
   const page = Math.min(filters.page, totalPages);
-  const from = (page - 1) * ADMIN_LISTINGS_PAGE_SIZE;
+  const from = (page - 1) * filters.pageSize;
 
   return {
     status: "ok",
-    listings: items.slice(from, from + ADMIN_LISTINGS_PAGE_SIZE),
+    listings: items.slice(from, from + filters.pageSize),
     page,
-    pageSize: ADMIN_LISTINGS_PAGE_SIZE,
+    pageSize: filters.pageSize,
     total,
     totalPages,
   };

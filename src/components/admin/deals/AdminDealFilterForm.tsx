@@ -5,6 +5,7 @@ import {
   ADMIN_DEAL_MANAGEMENT_FILTERS,
   ADMIN_DEAL_SORT_MODES,
   ADMIN_DEAL_STATUS_FILTERS,
+  ADMIN_DEALS_PAGE_SIZE_OPTIONS,
   type AdminDealFilters,
   type AdminDealManagementFilter,
   type AdminDealSort,
@@ -150,6 +151,24 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
           {ADMIN_DEAL_SORT_MODES.map((value) => (
             <option key={value} value={value}>
               {SORT_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <label htmlFor="admin-deals-page-size" className="mb-1 block text-xs font-medium text-ink-500">
+          Saiz Halaman
+        </label>
+        <select
+          id="admin-deals-page-size"
+          name="pageSize"
+          defaultValue={filters.pageSize}
+          className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
+        >
+          {ADMIN_DEALS_PAGE_SIZE_OPTIONS.map((size) => (
+            <option key={size} value={size}>
+              {size} / halaman
             </option>
           ))}
         </select>

@@ -36,13 +36,35 @@ export const ADMIN_IMPORT_SORT_MODES = [
 export type AdminImportSort = (typeof ADMIN_IMPORT_SORT_MODES)[number];
 export const DEFAULT_ADMIN_IMPORT_SORT: AdminImportSort = "newest";
 
+/**
+ * Default `?pageSize=`. Changed from this page's previous fixed 50 to 25 —
+ * matching /admin/deals, /admin/products, and /admin/listings — as part of
+ * the deliberate page-size CONSISTENCY pass this shipped under; 50 and 100
+ * both remain one selector click away. Lives here (not in queries.ts) so
+ * filters.ts stays pure/DB-free — see the identical split already
+ * established for src/lib/admin/deals/{types,queries}.ts.
+ */
+export const ADMIN_IMPORTS_PAGE_SIZE = 25;
+/** Allowed values for `?pageSize=` — validated by src/lib/admin/query's parsePageSize, which falls back to ADMIN_IMPORTS_PAGE_SIZE for anything else. */
+export const ADMIN_IMPORTS_PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+
 export interface AdminImportFilters {
+  /**
+   * Trimmed, whitespace-collapsed, length-capped. Empty means "no search".
+   * Matched against the run id (exact, when `query` is a well-formed UUID —
+   * see queries.ts's isValidUuid-gated fast path) OR the source name/slug
+   * (substring match otherwise) — never both at once, since a run id and a
+   * source name/slug are never confusable with each other in practice.
+   */
+  query: string;
   sourceSlug?: string;
   status: AdminImportStatusFilter;
   marketplaceSlug?: string;
   period: AdminImportPeriodFilter;
   sort: AdminImportSort;
   page: number;
+  /** One of ADMIN_IMPORTS_PAGE_SIZE_OPTIONS. */
+  pageSize: number;
 }
 
 /** A run's duration — see src/lib/admin/imports/duration.ts. */
