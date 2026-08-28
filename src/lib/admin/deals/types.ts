@@ -85,6 +85,8 @@ export interface AdminDealRow {
   detectedAt: string;
   startsAt: string;
   expiresAt: string | null;
+  /** The newest social_posts row for this deal, if any — see src/lib/admin/social/queries.ts's loadSocialPostSummariesForDeals (one batched lookup per page, never one query per row). Null when no social post has ever been generated for this deal. */
+  socialPost: { id: string; status: string } | null;
 }
 
 export type AdminDealsPageResult =

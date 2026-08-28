@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { DealActionButton } from "@/components/admin/deals/DealActionButton";
+import { GenerateSocialPostButton } from "@/components/admin/social/GenerateSocialPostButton";
 import {
   activateDeal,
   expireDeal,
@@ -92,6 +93,7 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
             <th scope="col" className="py-2 pr-4 font-medium">Sumber</th>
             <th scope="col" className="py-2 pr-4 font-medium">Masa</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Sosial</th>
             <th scope="col" className="py-2 font-medium">Tindakan</th>
           </tr>
         </thead>
@@ -161,6 +163,21 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                   <p>Kesan: {formatDateTime(deal.detectedAt)}</p>
                   <p>Mula: {formatDateTime(deal.startsAt)}</p>
                   <p>Tamat: {deal.expiresAt ? formatDateTime(deal.expiresAt) : "—"}</p>
+                </td>
+
+                <td className="py-2.5 pr-4">
+                  {deal.socialPost ? (
+                    <Link
+                      href={`/admin/social?dealId=${deal.dealId}`}
+                      className="text-xs font-semibold text-brand-600 hover:text-brand-700"
+                    >
+                      Lihat Pos Sosial
+                    </Link>
+                  ) : deal.status === "active" ? (
+                    <GenerateSocialPostButton dealId={deal.dealId} />
+                  ) : (
+                    <span className="text-xs text-ink-400">—</span>
+                  )}
                 </td>
 
                 <td className="py-2.5">

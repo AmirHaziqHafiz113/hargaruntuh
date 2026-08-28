@@ -34,6 +34,7 @@ import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { DealStatus, ManagementSource } from "@/deals/types";
+import { loadSocialPostSummariesForDeals } from "@/lib/admin/social/queries";
 
 import { ADMIN_DEALS_PAGE_SIZE, type AdminDealFilters, type AdminDealRow, type AdminDealsPageResult } from "./types";
 import { buildContainsPattern, splitAdminDealQueryWords } from "./validation";
@@ -213,10 +214,15 @@ interface RawAdminDealRow {
   } | null;
 }
 
-function mapAdminDealRow(row: RawAdminDealRow): AdminDealRow | null {
+function mapAdminDealRow(
+  row: RawAdminDealRow,
+  socialPosts: Map<string, { postId: string; status: string }>
+): AdminDealRow | null {
   if (!row.listing || !row.listing.marketplace) {
     return null;
   }
+
+  const socialPost = socialPosts.get(row.id);
 
   return {
     dealId: row.id,
@@ -237,6 +243,7 @@ function mapAdminDealRow(row: RawAdminDealRow): AdminDealRow | null {
     detectedAt: row.detected_at,
     startsAt: row.starts_at,
     expiresAt: row.expires_at,
+    socialPost: socialPost ? { id: socialPost.postId, status: socialPost.status } : null,
   };
 }
 
@@ -353,7 +360,12 @@ export async function getAdminDealsPage(
     }
 
     const rows = (data ?? []) as unknown as RawAdminDealRow[];
-    const deals = rows.map(mapAdminDealRow).filter((row): row is AdminDealRow => row !== null);
+    // ONE extra query for the whole page (never one per row) — see
+    // loadSocialPostSummariesForDeals's own doc.
+    const socialPosts = await loadSocialPostSummariesForDeals(rows.map((row) => row.id));
+    const deals = rows
+      .map((row) => mapAdminDealRow(row, socialPosts))
+      .filter((row): row is AdminDealRow => row !== null);
 
     return { status: "ok", deals, page, pageSize: filters.pageSize, total, totalPages };
   } catch (error) {

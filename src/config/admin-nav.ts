@@ -21,6 +21,6 @@ export const adminNav: AdminNavItem[] = [
   { label: "Imports", href: "/admin/imports", enabled: true },
   { label: "Sources", href: "/admin/sources", enabled: true },
   { label: "Analytics", href: "/admin/analytics", enabled: true },
-  { label: "Social", href: "/admin/social", enabled: false },
+  { label: "Social", href: "/admin/social", enabled: true },
   { label: "Clicks", href: "/admin/clicks", enabled: false },
 ];
