@@ -43,7 +43,7 @@ export async function SiteFooter() {
       <Container className="py-12">
         <div className="grid gap-10 md:grid-cols-4">
           <div className="md:col-span-1">
-            <Logo homeLabel={dictionary.common.homeLinkLabel(siteConfig.name)} compact />
+            <Logo homeLabel={dictionary.common.homeLinkLabel(siteConfig.name)} />
             <p className="mt-3 max-w-xs text-sm text-ink-500">{dictionary.footer.description}</p>
           </div>
 

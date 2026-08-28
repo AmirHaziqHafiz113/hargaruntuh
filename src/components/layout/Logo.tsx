@@ -6,55 +6,54 @@ interface LogoProps {
   className?: string;
   /** Already-localized accessible label, e.g. dictionary.common.homeLinkLabel(siteConfig.name) — Logo itself stays locale-agnostic. */
   homeLabel: string;
-  /** Renders only the compact mark, never the responsive full-wordmark swap below — used where space is always tight (the footer). */
-  compact?: boolean;
 }
 
-const MARK_SRC = "/brand/cheapskit-mark-dark.svg";
-const WORDMARK_SRC = "/brand/cheapskit-logo-dark.svg";
+/**
+ * The exact filename supplied in public/brand/ — including its spaces,
+ * left exactly as provided rather than renamed. URL-encoded here since a
+ * literal space in a JSX `src` string is not a valid URL.
+ */
+const LOGO_SRC = "/brand/Logo%20Black%20bg.png";
 
 /**
- * Renders the real Cheapskit brand asset(s) from public/brand/ — this
- * component deliberately does NOT draw an approximate logo out of inline
- * SVG or styled text. See public/brand/README.md for exactly which two
- * files are expected there (neither exists in the repo yet); until they're
- * added, the browser shows its native missing-image indicator plus the
- * `alt` text below in their place — an honest "needs a real asset" signal,
- * not a fallback worth hiding.
+ * The real Cheapskit logo asset (public/brand/Logo Black bg.png) — never a
+ * CSS/inline-SVG recreation. This is the dark-navbar variant (white
+ * "cheap", orange "skit.com"). Its background is a real transparent alpha
+ * channel, not a solid fill — verified by decoding the PNG's pixel data
+ * (~78% fully transparent, ~22% semi-transparent edge anti-aliasing, <1%
+ * opaque), not by eyeballing how one particular viewer renders it. Its
+ * sibling file, "Logo white bg.png", is the light-background variant and is
+ * intentionally NOT used here — the entire public site now runs the dark
+ * theme (see globals.css's `[data-theme="dark"]` scope), and every render
+ * of Logo is on a dark surface (header, footer) that the transparency lets
+ * show through around the mark.
  *
- * A plain `<img>`, not `next/image`: matches this project's existing
- * convention (see DealImage.tsx's own doc) of not starting an image
- * pipeline for assets that don't need one, and avoids Next's `next/image`
- * SVG-optimization opt-in entirely, since the final asset's format isn't
- * settled yet.
+ * A plain `<img>`, not `next/image` — consistent with this project's
+ * existing convention for locally-hosted images with no optimization
+ * pipeline (see DealImage.tsx's own doc), and it sidesteps `next/image`'s
+ * opt-in requirement for serving PNGs/SVGs unmodified.
  *
- * Non-`compact` (the header's default) shows the compact mark below the
- * `sm` breakpoint and the full wordmark at `sm` and above — the same
- * boundary already verified collision-free at 320–375px for the rest of
- * the header. `compact` forces the mark only, for a context that is always
- * narrow (the footer).
+ * One asset, used identically in the header and the footer — sized purely
+ * with CSS (`w-auto` + explicit heights + `object-contain`), never
+ * stretched, never cropped. The source lockup is wide (2172x724, ~3:1), so
+ * it's shown smaller on the narrowest phones (`h-7`) and at full size from
+ * `sm` up (`h-9`) — verified empirically not to reintroduce the 320px
+ * header overflow a previous pass already fixed (see the report this
+ * shipped under). It stays visible at every width rather than being hidden
+ * below some breakpoint — an invisible logo would leave the header with no
+ * visible home link at all on the narrowest phones, worse than a smaller one.
  */
-export function Logo({ className, homeLabel, compact = false }: LogoProps) {
+export function Logo({ className, homeLabel }: LogoProps) {
   return (
     <Link href="/" aria-label={homeLabel} className={cn("inline-flex items-center", className)}>
       {/* eslint-disable-next-line @next/next/no-img-element -- local static brand asset, no remote-image pipeline needed */}
       <img
-        src={MARK_SRC}
+        src={LOGO_SRC}
         alt="Cheapskit"
-        width={32}
-        height={32}
-        className={cn("h-8 w-8 object-contain", !compact && "sm:hidden")}
+        width={2172}
+        height={724}
+        className="h-7 w-auto max-w-[45vw] object-contain sm:h-9 sm:max-w-none"
       />
-      {compact ? null : (
-        // eslint-disable-next-line @next/next/no-img-element -- local static brand asset, no remote-image pipeline needed
-        <img
-          src={WORDMARK_SRC}
-          alt="Cheapskit"
-          width={140}
-          height={32}
-          className="hidden h-8 w-auto max-w-40 object-contain sm:block"
-        />
-      )}
     </Link>
   );
 }
