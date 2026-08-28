@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { DealPagination } from "@/components/deals/DealPagination";
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { ProductCatalogForm } from "@/components/products/ProductCatalogForm";
 import { ProductSearchCard } from "@/components/products/ProductSearchCard";
 import { Container } from "@/components/ui/Container";
+import { MobileFilterSheet } from "@/components/ui/MobileFilterSheet";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
@@ -48,20 +50,39 @@ export default async function ProductsPage(props: PageProps<"/products">) {
     getDictionary(),
   ]);
 
-  const hasActiveFilters =
-    filters.categorySlug !== undefined ||
-    filters.marketplaceSlug !== undefined ||
-    filters.dealFilter !== "all";
+  const activeFilterCount = [
+    filters.categorySlug,
+    filters.marketplaceSlug,
+    filters.dealFilter !== "all" ? filters.dealFilter : undefined,
+  ].filter((value) => value !== undefined).length;
+  const hasActiveFilters = activeFilterCount > 0;
 
   return (
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
         <SectionHeading
+          level="h1"
           title={dictionary.products.pageTitle}
           description={dictionary.products.pageDescription(siteConfig.name)}
         />
 
-        <ProductCatalogForm filters={filters} dictionary={dictionary} />
+        <MobileFilterSheet
+          triggerLabel={dictionary.common.filters}
+          closeLabel={dictionary.common.closeFilters}
+          activeCount={activeFilterCount}
+        >
+          <ProductCatalogForm filters={filters} dictionary={dictionary} />
+        </MobileFilterSheet>
+
+        {hasActiveFilters ? (
+          <p className="mt-3 flex items-center gap-2 text-xs text-ink-500">
+            <span className="tabular-nums">{dictionary.common.activeFilterCount(activeFilterCount)}</span>
+            <span aria-hidden="true">·</span>
+            <Link href="/products" className="font-semibold text-brand-600 hover:text-brand-700">
+              {dictionary.common.clearFilters}
+            </Link>
+          </p>
+        ) : null}
 
         <div className="mt-6">
           {result.status === "error" ? (

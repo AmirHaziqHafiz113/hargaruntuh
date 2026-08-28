@@ -1,6 +1,7 @@
 import { DealPagination } from "@/components/deals/DealPagination";
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { DealCard } from "@/components/ui/DealCard";
+import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import type { RawSearchParams } from "@/lib/deals/filters";
 import type { PublicDealsPageResult } from "@/lib/deals/types";
@@ -13,6 +14,7 @@ interface DealLandingContentProps {
   basePath: string;
   searchParams: RawSearchParams;
   dictionary: Dictionary;
+  locale: Locale;
 }
 
 /**
@@ -27,6 +29,7 @@ export function DealLandingContent({
   basePath,
   searchParams,
   dictionary,
+  locale,
 }: DealLandingContentProps) {
   if (result.status === "error") {
     return <DealsStateMessage tone="error" message={dictionary.deals.errorLoading} />;
@@ -49,7 +52,7 @@ export function DealLandingContent({
       <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
         {result.deals.map((deal) => (
           <li key={deal.dealId} className="flex">
-            <DealCard deal={deal} className="w-full" dictionary={dictionary} />
+            <DealCard deal={deal} className="w-full" dictionary={dictionary} locale={locale} />
           </li>
         ))}
       </ul>

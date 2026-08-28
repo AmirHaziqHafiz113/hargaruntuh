@@ -5,6 +5,7 @@ import {
   ADMIN_IMPORT_PERIOD_FILTERS,
   ADMIN_IMPORT_SORT_MODES,
   ADMIN_IMPORT_STATUS_FILTERS,
+  ADMIN_IMPORTS_PAGE_SIZE_OPTIONS,
   type AdminImportFilters,
   type AdminImportPeriodFilter,
   type AdminImportSort,
@@ -47,8 +48,22 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
     <form
       method="get"
       action="/admin/imports"
-      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:grid-cols-6 lg:items-end"
+      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:grid-cols-7 lg:items-end"
     >
+      <div className="col-span-2 sm:col-span-1">
+        <label htmlFor="admin-imports-q" className="mb-1 block text-xs font-medium text-ink-500">
+          Cari
+        </label>
+        <input
+          id="admin-imports-q"
+          name="q"
+          type="search"
+          defaultValue={filters.query}
+          placeholder="ID larian, nama/slug sumber…"
+          className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
+        />
+      </div>
+
       <div>
         <label htmlFor="admin-imports-source" className="mb-1 block text-xs font-medium text-ink-500">
           Sumber
@@ -141,7 +156,25 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
         </select>
       </div>
 
-      <div className="col-span-2 flex items-center gap-3 sm:col-span-3 lg:col-span-1">
+      <div>
+        <label htmlFor="admin-imports-page-size" className="mb-1 block text-xs font-medium text-ink-500">
+          Saiz Halaman
+        </label>
+        <select
+          id="admin-imports-page-size"
+          name="pageSize"
+          defaultValue={filters.pageSize}
+          className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
+        >
+          {ADMIN_IMPORTS_PAGE_SIZE_OPTIONS.map((size) => (
+            <option key={size} value={size}>
+              {size} / halaman
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="col-span-2 flex items-center gap-3 sm:col-span-3 lg:col-span-7">
         <button
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"

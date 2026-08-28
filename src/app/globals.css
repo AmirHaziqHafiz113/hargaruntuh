@@ -1,9 +1,21 @@
 @import "tailwindcss";
 
 /*
- * Temporary Cheapskit colour system.
- * brand = the red used for prices, discounts and primary actions.
- * ink   = text greys, all AA or better on white.
+ * Cheapskit colour system.
+ *
+ * Admin keeps this base (light) palette unchanged — brand = red, on a
+ * white/light-grey surface. `--color-header` and `--color-elevated` are
+ * declared here too (defaulting to the same white as `--color-surface`)
+ * purely so Tailwind generates `bg-header`/`bg-elevated` utilities at all;
+ * admin never uses those classes, so this addition is a no-op for it.
+ *
+ * The public site overrides every one of these tokens for its dark theme
+ * (see `[data-theme="dark"]` below, applied only by
+ * src/app/(public)/layout.tsx) — every component that already uses these
+ * semantic classes (bg-surface, text-ink-900, border-line, bg-brand-500, ...)
+ * picks up the dark values automatically, with no per-component changes,
+ * because Tailwind v4 utilities reference these custom properties rather
+ * than hard-coding a value.
  */
 @theme {
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
@@ -20,17 +32,82 @@
   --color-brand-900: #56100d;
 
   --color-ink-900: #14161a;
+  --color-ink-800: #22252b;
   --color-ink-700: #333a42;
+  --color-ink-600: #474e56;
   --color-ink-500: #5b636d;
   --color-ink-400: #767e88;
+  --color-ink-300: #c3c9d1;
+  --color-ink-200: #dde1e6;
+  --color-ink-100: #eef0f2;
+  --color-ink-50: #f7f8f9;
 
   --color-canvas: #f5f6f8;
   --color-surface: #ffffff;
+  --color-header: #ffffff;
+  --color-elevated: #ffffff;
   --color-line: #e3e7ec;
 
   --color-save-50: #e9f7f1;
   --color-save-600: #0e7a56;
   --color-save-700: #0a5c41;
+}
+
+/*
+ * Public-site dark theme. Applied via `data-theme="dark"` on the (public)
+ * route group's root wrapper only — src/app/admin/** never carries this
+ * attribute, so every admin page keeps rendering with the light @theme
+ * values above, untouched.
+ *
+ * The `ink` scale is deliberately INVERTED relative to light mode: ink-900
+ * is the lightest value here (primary text, #F7F8FA) and ink-50 the
+ * darkest (a barely-there hover fill just above surface level) — every
+ * component already asks for "ink-900 = most prominent text", which in a
+ * dark theme means "closest to white", not "closest to black".
+ *
+ * `brand` stays a genuine orange ramp rather than a literal light<->dark
+ * inversion: brand-500/600 are the exact "Cheapskit Orange" / "Orange
+ * hover" values from the approved dark brand direction, and the rest of the
+ * ramp is tuned so existing light-badge patterns (e.g. `bg-brand-50
+ * text-brand-700`) still read as "dark tinted chip + bright orange text"
+ * instead of the light-mode "pale chip + dark text" they were tuned for.
+ * Same idea for `save` (green) — kept a real, factual green, never
+ * orange-tinted, per the task's "savings green, used sparingly" rule.
+ */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-brand-50: #331c0a;
+  --color-brand-100: #4a2c12;
+  --color-brand-200: #6b3f16;
+  --color-brand-300: #ffa366;
+  --color-brand-400: #ff8a3d;
+  --color-brand-500: #ff6700;
+  --color-brand-600: #ff7a1a;
+  --color-brand-700: #ff9a52;
+  --color-brand-800: #cc5200;
+  --color-brand-900: #803300;
+
+  --color-ink-900: #f7f8fa;
+  --color-ink-800: #e3e6ea;
+  --color-ink-700: #cbd0d8;
+  --color-ink-600: #b3bac5;
+  --color-ink-500: #9ca6b4;
+  --color-ink-400: #7c8794;
+  --color-ink-300: #5c6672;
+  --color-ink-200: #3d4550;
+  --color-ink-100: #2a303a;
+  --color-ink-50: #1b1f26;
+
+  --color-canvas: #090b0f;
+  --color-surface: #14181f;
+  --color-header: #0d1015;
+  --color-elevated: #191e26;
+  --color-line: #272d36;
+
+  --color-save-50: #0f2a1d;
+  --color-save-600: #2ecc71;
+  --color-save-700: #3ee08a;
 }
 
 @layer base {

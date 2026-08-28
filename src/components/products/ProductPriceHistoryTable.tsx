@@ -1,4 +1,5 @@
 import { siteConfig } from "@/config/site";
+import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import { formatPrice, formatShortDate } from "@/lib/format";
 import type { PriceHistoryRow } from "@/lib/products/price-history-view";
@@ -6,6 +7,7 @@ import type { PriceHistoryRow } from "@/lib/products/price-history-view";
 interface ProductPriceHistoryTableProps {
   rows: PriceHistoryRow[];
   dictionary: Dictionary;
+  locale: Locale;
 }
 
 function ChangeCell({ changeAmount }: { changeAmount: number | null }) {
@@ -22,7 +24,10 @@ function ChangeCell({ changeAmount }: { changeAmount: number | null }) {
   }
 
   return (
-    <span className="font-semibold text-amber-700">↑ {formatPrice(changeAmount)}</span>
+    // A literal Tailwind color, not a semantic token (same reasoning as
+    // config/categories.ts's tintClass doc) — text-amber-400 is tuned to
+    // stay readable against the public site's dark surface tokens.
+    <span className="font-semibold text-amber-400">↑ {formatPrice(changeAmount)}</span>
   );
 }
 
@@ -32,7 +37,7 @@ function ChangeCell({ changeAmount }: { changeAmount: number | null }) {
  * src/lib/products/price-history-view.ts. This renders exactly what it is
  * given; it does not recompute anything.
  */
-export function ProductPriceHistoryTable({ rows, dictionary }: ProductPriceHistoryTableProps) {
+export function ProductPriceHistoryTable({ rows, dictionary, locale }: ProductPriceHistoryTableProps) {
   if (rows.length === 0) {
     return <p className="text-sm text-ink-500">{dictionary.productDetail.noHistory(siteConfig.name)}</p>;
   }
@@ -60,7 +65,7 @@ export function ProductPriceHistoryTable({ rows, dictionary }: ProductPriceHisto
               className="border-b border-line/60 last:border-0"
             >
               <td className="py-2 pr-4 text-ink-500 tabular-nums">
-                {formatShortDate(row.observedAt)}
+                {formatShortDate(row.observedAt, locale)}
               </td>
               <td className="py-2 pr-4 font-semibold text-ink-900 tabular-nums">
                 {formatPrice(row.price)}

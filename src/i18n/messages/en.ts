@@ -27,6 +27,9 @@ export const en: Dictionary = {
     noLimit: "No limit",
     homeLinkLabel: (siteName) => `${siteName} — homepage`,
     all: "All",
+    filters: "Filters",
+    closeFilters: "Close filters",
+    activeFilterCount: (count) => (count === 1 ? "1 filter applied" : `${count} filters applied`),
   },
 
   nav: {
@@ -58,13 +61,13 @@ export const en: Dictionary = {
     categoriesLink: "Categories",
     aboutGroupTitle: "About",
     howItWorks: "How It Works",
-    dealAlerts: "Deal Alerts",
     aboutUs: "About Us",
     contactUs: "Contact Us",
     legalGroupTitle: "Legal",
     termsOfUse: "Terms of Use",
     privacyPolicy: "Privacy Policy",
     affiliateDisclosure: "Affiliate Disclosure",
+    affiliateDisclosureText: "Cheapskit may earn a commission when you buy through our links.",
   },
 
   home: {
@@ -75,9 +78,6 @@ export const en: Dictionary = {
       "Find the best deals, price drops and promotions from online stores — all in one place.",
     heroCtaPrimary: "Find Deals",
     heroCtaSecondary: "See Trending",
-    statDealsTracked: "Deals tracked",
-    statCategories: "Popular categories",
-    statPriceUpdates: "Price updates",
     comingSoon: (marketplaceNames) => `Coming soon: ${marketplaceNames} & more online stores.`,
     howItWorksTitle: (siteName) => `How ${siteName} Works`,
     howItWorksDescription: "Three simple steps, zero extra work for you.",
@@ -98,16 +98,23 @@ export const en: Dictionary = {
     latestDealsTitle: "Latest Deals",
     latestDealsDescription: "Freshly detected — updated throughout the day.",
     loadMoreDeals: "Load more deals",
-    newsletterTitle: "Get deal alerts before anyone else",
-    newsletterDescription: "One email a day. Only price drops that are genuinely worth it.",
-    newsletterEmailLabel: "Email address",
-    newsletterEmailPlaceholder: "you@email.com",
-    newsletterSubmit: "Subscribe to Alerts",
-    newsletterNote: "Free. Unsubscribe anytime.",
+    marketplacesTitle: "Browse Marketplaces",
+    marketplacesDescription: "Jump straight to deals from one store.",
     featuredBadge: "Featured",
     dealCount: (count) => (count === 1 ? "1 deal" : `${count} deals`),
     emptyDeals: (siteName) => `No active deals right now. ${siteName} is watching for price changes.`,
     errorDeals: "Deals couldn't be loaded right now. Please try again shortly.",
+  },
+
+  categories: {
+    electronics: { name: "Electronics", description: "Phones, laptops, audio" },
+    "home-living": { name: "Home & Living", description: "Furniture, kitchen, decor" },
+    beauty: { name: "Beauty", description: "Skincare, makeup, fragrance" },
+    fashion: { name: "Fashion", description: "Clothing, shoes, bags" },
+    gaming: { name: "Gaming", description: "Consoles, PC, accessories" },
+    appliances: { name: "Appliances", description: "Fridges, washing machines" },
+    "baby-kids": { name: "Baby & Kids", description: "Diapers, formula, toys" },
+    automotive: { name: "Automotive", description: "Car & motorcycle accessories" },
   },
 
   deals: {
@@ -165,6 +172,7 @@ export const en: Dictionary = {
     resultCount: (from, to, total) => `Showing ${from}–${to} of ${total} products`,
     promptEmptyState: "Enter a keyword to start searching for products.",
     noResults: (query) => `No products found for "${query}". Try a different keyword or browse all active deals.`,
+    suggestionsIntro: "Try browsing instead:",
     errorLoading: "This couldn't be loaded right now. Please try again shortly.",
     metaTitleDefault: "Search Products & Deals",
     metaDescriptionDefault: (siteName) => `Search products and active deals from online stores on ${siteName}.`,
@@ -205,6 +213,11 @@ export const en: Dictionary = {
     descriptionAvailableAt: (marketplaceNames) => `Available at ${marketplaceNames}.`,
     descriptionNoActiveSeller: "No active seller recorded right now.",
     descriptionTracksHistory: (siteName) => `${siteName} tracks this product's price history over time.`,
+    viewDealCta: (marketplaceName) => `View Deal at ${marketplaceName}`,
+    priceHistoryTableToggle: "View full price history table",
+    priceChartSummary: (lowPrice, highPrice, currentPrice) =>
+      `Price ranged from ${lowPrice} to ${highPrice}. Current price: ${currentPrice}.`,
+    priceChartSingleObservation: "Only one price has been recorded so far.",
   },
 
   categoryPage: {
@@ -227,7 +240,7 @@ export const en: Dictionary = {
   priceAlert: {
     triggerButton: "Track Price",
     modalHeading: "Set a price alert",
-    modalDescription: (siteName) => `${siteName} checks prices periodically and can email you when this product's price moves.`,
+    modalDescription: "{siteName} checks prices periodically and can email you when this product's price moves.",
     emailLabel: "Email",
     emailPlaceholder: "you@example.com",
     alertTypeLabel: "Alert type",
@@ -236,8 +249,8 @@ export const en: Dictionary = {
     alertTypeAllTimeLow: "Notify me at a new all-time low",
     targetPriceLabel: "Target price (RM)",
     targetPricePlaceholder: "e.g. 599",
-    targetPriceAlreadyMet: (targetPrice, currentPrice) =>
-      `The current price (${currentPrice}) is already at or below your target (${targetPrice}) — you'll be notified once this alert is confirmed.`,
+    targetPriceAlreadyMet:
+      "The current price ({currentPrice}) is already at or below your target ({targetPrice}) — you'll be notified once this alert is confirmed.",
     submitButton: "Set alert",
     submitPending: "Saving…",
     cancelButton: "Cancel",
@@ -252,7 +265,7 @@ export const en: Dictionary = {
     confirmSubmitButton: "Confirm price alert",
     confirmSubmitPending: "Confirming…",
     confirmSuccessHeading: "Alert confirmed",
-    confirmSuccessBody: (siteName) => `Your price alert is now active. ${siteName} will email you when it triggers.`,
+    confirmSuccessBody: "Your price alert is now active. {siteName} will email you when it triggers.",
     confirmInvalidHeading: "Link not valid",
     confirmInvalidBody: "This confirmation link is invalid, expired, or has already been used.",
     unsubscribeSuccessHeading: "Unsubscribed",

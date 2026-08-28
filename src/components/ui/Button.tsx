@@ -22,7 +22,8 @@ const sizes: Record<ButtonSize, string> = {
   lg: "h-12 px-6 text-base",
 };
 
-function buttonClasses(
+/** Exported so a caller that needs a plain `<a>` with attributes ButtonLink doesn't support (e.g. `target`/`rel` for an external-bound redirect) can still get the identical button look — see ProductPage's /go/ CTA. */
+export function buttonClasses(
   variant: ButtonVariant,
   size: ButtonSize,
   className?: string,

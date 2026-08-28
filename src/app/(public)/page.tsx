@@ -4,7 +4,7 @@ import { CategoriesSection } from "@/components/home/CategoriesSection";
 import { HeroSection } from "@/components/home/HeroSection";
 import { HowItWorksSection } from "@/components/home/HowItWorksSection";
 import { LatestDealsSection } from "@/components/home/LatestDealsSection";
-import { NewsletterSection } from "@/components/home/NewsletterSection";
+import { MarketplacesSection } from "@/components/home/MarketplacesSection";
 import { PriceDropsSection } from "@/components/home/PriceDropsSection";
 import { TrendingDealsSection } from "@/components/home/TrendingDealsSection";
 import { siteConfig } from "@/config/site";
@@ -43,7 +43,7 @@ const FALLBACK_RESULT: PublicDealsResult = { status: "error" };
 const FALLBACK_CATEGORY_COUNTS: CategoryDealCounts = {};
 
 export default async function HomePage() {
-  const { dictionary } = await getDictionary();
+  const { dictionary, locale } = await getDictionary();
 
   // Fetched together, once, at the page level — rather than inside each
   // section — so all four queries run concurrently instead of one waterfall
@@ -81,12 +81,12 @@ export default async function HomePage() {
   return (
     <>
       <HeroSection dictionary={dictionary} />
-      <TrendingDealsSection result={trending} dictionary={dictionary} />
-      <PriceDropsSection result={priceDrops} dictionary={dictionary} />
+      <TrendingDealsSection result={trending} dictionary={dictionary} locale={locale} />
+      <PriceDropsSection result={priceDrops} dictionary={dictionary} locale={locale} />
       <CategoriesSection categoryCounts={categoryCounts} dictionary={dictionary} />
-      <LatestDealsSection result={latest} dictionary={dictionary} />
+      <MarketplacesSection dictionary={dictionary} />
+      <LatestDealsSection result={latest} dictionary={dictionary} locale={locale} />
       <HowItWorksSection dictionary={dictionary} />
-      <NewsletterSection dictionary={dictionary} />
     </>
   );
 }

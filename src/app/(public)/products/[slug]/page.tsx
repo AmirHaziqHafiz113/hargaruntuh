@@ -5,10 +5,12 @@ import type { ReactNode } from "react";
 import { cache } from "react";
 
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { PriceHistoryChart } from "@/components/products/PriceHistoryChart";
 import { ProductListingsTable } from "@/components/products/ProductListingsTable";
 import { ProductPriceHistoryTable } from "@/components/products/ProductPriceHistoryTable";
 import { ProductPricePanel } from "@/components/products/ProductPricePanel";
 import { PriceAlertTrigger } from "@/components/products/PriceAlertTrigger";
+import { buttonClasses } from "@/components/ui/Button";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
 import { Container } from "@/components/ui/Container";
 import { DealImage } from "@/components/ui/DealImage";
@@ -148,7 +150,7 @@ function buildProductJsonLd(product: PublicProduct, primaryListing: PublicProduc
 
 export default async function ProductPage(props: PageProps<"/products/[slug]">) {
   const { slug } = await props.params;
-  const [result, { dictionary }] = await Promise.all([loadProduct(slug), getDictionary()]);
+  const [result, { dictionary, locale }] = await Promise.all([loadProduct(slug), getDictionary()]);
 
   if (result.status === "not_found") {
     notFound();
@@ -199,7 +201,23 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
 
         <div className="mt-8">
           <h2 className="mb-3 text-lg font-bold text-ink-900">{dictionary.productDetail.priceHistoryHeading}</h2>
-          <ProductPriceHistoryTable rows={historyRows} dictionary={dictionary} />
+
+          {historyRows.length > 0 ? (
+            <>
+              <PriceHistoryChart observations={observations} analytics={analytics} locale={locale} dictionary={dictionary} />
+
+              <details className="mt-4">
+                <summary className="cursor-pointer text-sm font-semibold text-brand-600 hover:text-brand-700">
+                  {dictionary.productDetail.priceHistoryTableToggle}
+                </summary>
+                <div className="mt-3">
+                  <ProductPriceHistoryTable rows={historyRows} dictionary={dictionary} locale={locale} />
+                </div>
+              </details>
+            </>
+          ) : (
+            <ProductPriceHistoryTable rows={historyRows} dictionary={dictionary} locale={locale} />
+          )}
         </div>
       </>
     );
@@ -282,6 +300,21 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
             ) : null}
 
             <div className="mt-6">{priceSection}</div>
+
+            {primaryListing ? (
+              <div className="mt-4">
+                {/* Goes through the server-side redirect (src/app/go/[listingId]/route.ts), same as ProductListingsTable's own CTA — never straight to a marketplace URL. Plain <a>, not ButtonLink, so target/rel can be set for a link that behaves like leaving the site. */}
+                <a
+                  href={`/go/${primaryListing.listingId}?placement=product-page-hero`}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  className={buttonClasses("primary", "lg", "w-full sm:w-auto")}
+                >
+                  {dictionary.productDetail.viewDealCta(primaryListing.marketplaceName)}
+                </a>
+                <p className="mt-2 text-xs text-ink-400">{dictionary.footer.priceDisclaimer}</p>
+              </div>
+            ) : null}
 
             {lowestActiveListing ? (
               <div className="mt-4">

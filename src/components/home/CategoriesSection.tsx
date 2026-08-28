@@ -31,6 +31,8 @@ export function CategoriesSection({ categoryCounts, dictionary }: CategoriesSect
               <CategoryCard
                 category={category}
                 href={`/category/${category.slug}`}
+                name={dictionary.categories[category.slug]?.name ?? category.name}
+                description={dictionary.categories[category.slug]?.description ?? category.description}
                 dealCountLabel={dictionary.home.dealCount(categoryCounts[category.slug] ?? 0)}
               />
             </li>

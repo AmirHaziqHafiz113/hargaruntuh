@@ -21,9 +21,9 @@ interface DealPaginationProps {
 }
 
 const linkClass =
-  "inline-flex h-10 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600";
+  "inline-flex h-11 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600";
 const disabledClass =
-  "inline-flex h-10 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-300";
+  "inline-flex h-11 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-300";
 
 /** Previous/Next, preserving every other active query parameter. Omits itself entirely when there is only one page. */
 export function DealPagination({

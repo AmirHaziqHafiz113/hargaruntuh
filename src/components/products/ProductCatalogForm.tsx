@@ -65,7 +65,7 @@ export function ProductCatalogForm({ filters, dictionary }: ProductCatalogFormPr
           <option value="">{dictionary.products.allCategories}</option>
           {categories.map((category) => (
             <option key={category.slug} value={category.slug}>
-              {category.name}
+              {dictionary.categories[category.slug]?.name ?? category.name}
             </option>
           ))}
         </select>

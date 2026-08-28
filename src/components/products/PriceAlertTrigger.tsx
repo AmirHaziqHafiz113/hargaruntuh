@@ -69,8 +69,10 @@ export function PriceAlertTrigger({ productId, currentPrice, siteName, dictionar
   const isUnavailable = !deliveryConfigured || state.status === "unavailable";
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={dictionary.modalHeading} className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/40 p-4">
-      <div className="w-full max-w-sm rounded-xl border border-line bg-surface p-5 shadow-lg">
+    // bg-black, not a token: a modal scrim must stay dark in any theme —
+    // see MobileFilterSheet's identical note on why ink-900 is wrong here.
+    <div role="dialog" aria-modal="true" aria-label={dictionary.modalHeading} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div className="w-full max-w-sm rounded-xl border border-line bg-elevated p-5 shadow-lg">
         {isUnavailable ? (
           <div>
             <h3 className="text-base font-bold text-ink-900">{dictionary.deliveryUnavailableHeading}</h3>
@@ -101,7 +103,7 @@ export function PriceAlertTrigger({ productId, currentPrice, siteName, dictionar
 
             <div>
               <h3 className="text-base font-bold text-ink-900">{dictionary.modalHeading}</h3>
-              <p className="mt-1 text-xs text-ink-500">{dictionary.modalDescription(siteName)}</p>
+              <p className="mt-1 text-xs text-ink-500">{dictionary.modalDescription.replace("{siteName}", siteName)}</p>
             </div>
 
             <div>
@@ -175,7 +177,9 @@ export function PriceAlertTrigger({ productId, currentPrice, siteName, dictionar
                 />
                 {alreadyMet ? (
                   <p className="mt-1 text-xs text-save-600">
-                    {dictionary.targetPriceAlreadyMet(formatPrice(targetPriceNumber), formatPrice(currentPrice))}
+                    {dictionary.targetPriceAlreadyMet
+                      .replace("{targetPrice}", formatPrice(targetPriceNumber))
+                      .replace("{currentPrice}", formatPrice(currentPrice))}
                   </p>
                 ) : null}
               </div>
@@ -183,7 +187,7 @@ export function PriceAlertTrigger({ productId, currentPrice, siteName, dictionar
 
             <p className="text-xs text-ink-400">{dictionary.notInstantNote}</p>
 
-            {state.status === "error" ? <p className="text-xs text-red-600">{state.message}</p> : null}
+            {state.status === "error" ? <p className="text-xs text-red-400">{state.message}</p> : null}
 
             <div className="flex items-center gap-2 pt-1">
               <button

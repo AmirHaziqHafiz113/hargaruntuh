@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { DealLandingContent } from "@/components/deals/DealLandingContent";
 import { LandingSortForm } from "@/components/deals/LandingSortForm";
+import { CategoryIcon } from "@/components/ui/CategoryIcon";
 import { Container } from "@/components/ui/Container";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { categories } from "@/config/categories";
@@ -76,20 +77,32 @@ export default async function CategoryPage(props: PageProps<"/category/[slug]">)
   // someone hand-edited the URL) is overridden rather than honored, since the
   // path segment is the actual source of truth here.
   const filters = { ...parseDealFilters(rawSearchParams), categorySlug: category.slug };
-  const [result, { dictionary }] = await Promise.all([
+  const [result, { dictionary, locale }] = await Promise.all([
     getPublicDealsPage(filters),
     getDictionary(),
   ]);
 
   const basePath = `/category/${category.slug}`;
+  // dictionary.categories always has an entry for every known CategorySlug —
+  // guaranteed by the Dictionary type itself (Record<CategorySlug, ...>) —
+  // but the config value stays as a defensive fallback rather than a `!`.
+  const localizedCategory = dictionary.categories[category.slug] ?? category;
 
   return (
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
-        <SectionHeading
-          title={`${category.name} ${dictionary.categoryPage.titleSuffix}`}
-          description={category.description}
-        />
+        <div className="flex items-center gap-3">
+          <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${category.tintClass}`}>
+            <CategoryIcon name={category.slug} className="h-6 w-6" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <SectionHeading
+              level="h1"
+              title={`${localizedCategory.name} ${dictionary.categoryPage.titleSuffix}`}
+              description={localizedCategory.description}
+            />
+          </div>
+        </div>
 
         <LandingSortForm
           action={basePath}
@@ -113,6 +126,7 @@ export default async function CategoryPage(props: PageProps<"/category/[slug]">)
             basePath={basePath}
             searchParams={rawSearchParams}
             dictionary={dictionary}
+            locale={locale}
           />
         </div>
       </Container>

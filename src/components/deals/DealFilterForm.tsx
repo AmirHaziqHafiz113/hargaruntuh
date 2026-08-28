@@ -69,7 +69,7 @@ export function DealFilterForm({ filters, dictionary }: DealFilterFormProps) {
           <option value="">{dictionary.deals.allCategories}</option>
           {categories.map((category) => (
             <option key={category.slug} value={category.slug}>
-              {category.name}
+              {dictionary.categories[category.slug]?.name ?? category.name}
             </option>
           ))}
         </select>

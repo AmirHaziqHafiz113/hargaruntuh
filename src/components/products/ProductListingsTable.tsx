@@ -1,8 +1,10 @@
 import { Badge } from "@/components/ui/Badge";
+import { buttonClasses } from "@/components/ui/Button";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import { formatPrice } from "@/lib/format";
 import { formatVariantLabel } from "@/lib/products/labels";
 import type { PublicProductListing } from "@/lib/products/types";
+import { cn } from "@/lib/utils";
 
 interface ProductListingsTableProps {
   listings: PublicProductListing[];
@@ -35,7 +37,7 @@ export function ProductListingsTable({ listings, dictionary }: ProductListingsTa
         return (
           <li
             key={listing.listingId}
-            className="flex flex-wrap items-center justify-between gap-3 p-4"
+            className={cn("flex flex-wrap items-center justify-between gap-3 p-4", isCheapest && "bg-save-50/40")}
           >
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -78,7 +80,7 @@ export function ProductListingsTable({ listings, dictionary }: ProductListingsTa
                 href={`/go/${listing.listingId}?placement=product-page`}
                 target="_blank"
                 rel="noopener noreferrer nofollow"
-                className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-3 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
+                className={buttonClasses(isCheapest ? "primary" : "secondary", "sm")}
               >
                 {dictionary.productDetail.viewCta}
               </a>

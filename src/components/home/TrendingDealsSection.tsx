@@ -2,6 +2,7 @@ import { Container } from "@/components/ui/Container";
 import { DealCard } from "@/components/ui/DealCard";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
+import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import type { PublicDealsResult } from "@/lib/deals/types";
 
@@ -10,10 +11,11 @@ import { DealSectionFallback } from "./DealSectionFallback";
 interface TrendingDealsSectionProps {
   result: PublicDealsResult;
   dictionary: Dictionary;
+  locale: Locale;
 }
 
 /** Trending = active deals ordered by deal score, highest first. */
-export function TrendingDealsSection({ result, dictionary }: TrendingDealsSectionProps) {
+export function TrendingDealsSection({ result, dictionary, locale }: TrendingDealsSectionProps) {
   return (
     <section
       id="trending"
@@ -37,7 +39,7 @@ export function TrendingDealsSection({ result, dictionary }: TrendingDealsSectio
           <ul className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             {result.deals.map((deal) => (
               <li key={deal.dealId} className="flex">
-                <DealCard deal={deal} className="w-full" dictionary={dictionary} />
+                <DealCard deal={deal} className="w-full" dictionary={dictionary} locale={locale} />
               </li>
             ))}
           </ul>

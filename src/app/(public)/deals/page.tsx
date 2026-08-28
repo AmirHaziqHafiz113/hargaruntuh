@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { DealFilterForm } from "@/components/deals/DealFilterForm";
 import { DealPagination } from "@/components/deals/DealPagination";
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { Container } from "@/components/ui/Container";
 import { DealCard } from "@/components/ui/DealCard";
+import { MobileFilterSheet } from "@/components/ui/MobileFilterSheet";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
@@ -54,24 +56,42 @@ export async function generateMetadata(props: PageProps<"/deals">): Promise<Meta
 export default async function DealsPage(props: PageProps<"/deals">) {
   const rawSearchParams = await props.searchParams;
   const filters = parseDealFilters(rawSearchParams);
-  const [result, { dictionary }] = await Promise.all([
+  const [result, { dictionary, locale }] = await Promise.all([
     getPublicDealsPage(filters),
     getDictionary(),
   ]);
 
-  const hasActiveFilters =
-    filters.marketplaceSlug !== undefined ||
-    filters.categorySlug !== undefined ||
-    filters.minDiscount !== undefined ||
-    filters.minPrice !== undefined ||
-    filters.maxPrice !== undefined;
+  const activeFilterCount = [
+    filters.marketplaceSlug,
+    filters.categorySlug,
+    filters.minDiscount,
+    filters.minPrice,
+    filters.maxPrice,
+  ].filter((value) => value !== undefined).length;
+  const hasActiveFilters = activeFilterCount > 0;
 
   return (
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
-        <SectionHeading title={dictionary.deals.pageTitle} />
+        <SectionHeading level="h1" title={dictionary.deals.pageTitle} />
 
-        <DealFilterForm filters={filters} dictionary={dictionary} />
+        <MobileFilterSheet
+          triggerLabel={dictionary.common.filters}
+          closeLabel={dictionary.common.closeFilters}
+          activeCount={activeFilterCount}
+        >
+          <DealFilterForm filters={filters} dictionary={dictionary} />
+        </MobileFilterSheet>
+
+        {hasActiveFilters ? (
+          <p className="mt-3 flex items-center gap-2 text-xs text-ink-500">
+            <span className="tabular-nums">{dictionary.common.activeFilterCount(activeFilterCount)}</span>
+            <span aria-hidden="true">·</span>
+            <Link href="/deals" className="font-semibold text-brand-600 hover:text-brand-700">
+              {dictionary.common.clearFilters}
+            </Link>
+          </p>
+        ) : null}
 
         <div className="mt-6">
           {result.status === "error" ? (
@@ -95,7 +115,7 @@ export default async function DealsPage(props: PageProps<"/deals">) {
               <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
                 {result.deals.map((deal) => (
                   <li key={deal.dealId} className="flex">
-                    <DealCard deal={deal} className="w-full" dictionary={dictionary} />
+                    <DealCard deal={deal} className="w-full" dictionary={dictionary} locale={locale} />
                   </li>
                 ))}
               </ul>

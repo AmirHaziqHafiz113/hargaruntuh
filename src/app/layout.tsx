@@ -69,6 +69,15 @@ export const metadata: Metadata = {
  * own doc. /admin is already `force-dynamic` (its own protected layout).
  * getLocaleContext() is `cache()`d, so calling it again here costs nothing
  * extra within the same request.
+ *
+ * The same `isAdmin` split now also decides `data-theme` — the public
+ * site's dark theme (see the `[data-theme="dark"]` token overrides in
+ * globals.css) is scoped to this one attribute on <html>, so /admin never
+ * carries it and keeps rendering with the original light @theme values.
+ * Applying it here on <html> (rather than lower, e.g. src/app/(public)/layout.tsx's
+ * own wrapper) means <body>'s own `background-color: var(--color-canvas)`
+ * (below) already resolves to the dark value on first paint — no
+ * flash-of-light-background seam from a lower-level scope boundary.
  */
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const headerList = await headers();
@@ -76,7 +85,11 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const lang = isAdmin ? "en" : (await getLocaleContext()).locale;
 
   return (
-    <html lang={lang} className={`${geistSans.variable} h-full`}>
+    <html
+      lang={lang}
+      data-theme={isAdmin ? undefined : "dark"}
+      className={`${geistSans.variable} h-full`}
+    >
       <body className="min-h-full font-sans">{children}</body>
     </html>
   );

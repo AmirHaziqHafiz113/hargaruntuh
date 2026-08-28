@@ -6,6 +6,7 @@ import {
   ADMIN_PRODUCT_AVAILABILITY_FILTERS,
   ADMIN_PRODUCT_DEAL_FILTERS,
   ADMIN_PRODUCT_SORT_MODES,
+  ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS,
   type AdminProductAvailabilityFilter,
   type AdminProductDealFilter,
   type AdminProductFilters,
@@ -146,6 +147,24 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
           {ADMIN_PRODUCT_SORT_MODES.map((value) => (
             <option key={value} value={value}>
               {SORT_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <label htmlFor="admin-products-page-size" className="mb-1 block text-xs font-medium text-ink-500">
+          Saiz Halaman
+        </label>
+        <select
+          id="admin-products-page-size"
+          name="pageSize"
+          defaultValue={filters.pageSize}
+          className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
+        >
+          {ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS.map((size) => (
+            <option key={size} value={size}>
+              {size} / halaman
             </option>
           ))}
         </select>

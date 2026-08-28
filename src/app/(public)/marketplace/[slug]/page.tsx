@@ -75,7 +75,7 @@ export default async function MarketplacePage(
     ...parseDealFilters(rawSearchParams),
     marketplaceSlug: marketplace.id,
   };
-  const [result, { dictionary }] = await Promise.all([
+  const [result, { dictionary, locale }] = await Promise.all([
     getPublicDealsPage(filters),
     getDictionary(),
   ]);
@@ -85,10 +85,18 @@ export default async function MarketplacePage(
   return (
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
-        <SectionHeading
-          title={`${marketplace.label} ${dictionary.marketplacePage.titleSuffix}`}
-          description={dictionary.marketplacePage.description(marketplace.label, siteConfig.name)}
-        />
+        <div className="flex items-center gap-3">
+          <span className={`inline-flex h-11 items-center rounded-lg px-3 text-sm font-bold ring-1 ring-inset ${marketplace.badgeClass}`}>
+            {marketplace.label}
+          </span>
+          <div className="min-w-0 flex-1">
+            <SectionHeading
+              level="h1"
+              title={`${marketplace.label} ${dictionary.marketplacePage.titleSuffix}`}
+              description={dictionary.marketplacePage.description(marketplace.label, siteConfig.name)}
+            />
+          </div>
+        </div>
 
         <LandingSortForm
           action={basePath}
@@ -100,7 +108,7 @@ export default async function MarketplacePage(
             value: filters.categorySlug ?? "",
             options: categories.map((category) => ({
               value: category.slug,
-              label: category.name,
+              label: dictionary.categories[category.slug]?.name ?? category.name,
             })),
           }}
         />
@@ -112,6 +120,7 @@ export default async function MarketplacePage(
             basePath={basePath}
             searchParams={rawSearchParams}
             dictionary={dictionary}
+            locale={locale}
           />
         </div>
       </Container>

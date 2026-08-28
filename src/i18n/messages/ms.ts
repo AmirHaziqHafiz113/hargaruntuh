@@ -26,6 +26,9 @@ export const ms: Dictionary = {
     noLimit: "Tiada had",
     homeLinkLabel: (siteName) => `${siteName} — laman utama`,
     all: "Semua",
+    filters: "Filter",
+    closeFilters: "Tutup filter",
+    activeFilterCount: (count) => (count === 1 ? "1 filter digunakan" : `${count} filter digunakan`),
   },
 
   nav: {
@@ -57,13 +60,13 @@ export const ms: Dictionary = {
     categoriesLink: "Kategori",
     aboutGroupTitle: "Tentang Kami",
     howItWorks: "Cara Ia Berfungsi",
-    dealAlerts: "Makluman Tawaran",
     aboutUs: "Tentang Kami",
     contactUs: "Hubungi Kami",
     legalGroupTitle: "Legal",
     termsOfUse: "Terma Penggunaan",
     privacyPolicy: "Dasar Privasi",
     affiliateDisclosure: "Pendedahan Afiliat",
+    affiliateDisclosureText: "Cheapskit mungkin memperoleh komisen apabila anda membeli melalui pautan kami.",
   },
 
   home: {
@@ -74,9 +77,6 @@ export const ms: Dictionary = {
       "Cari tawaran, penurunan harga dan promosi terbaik dari kedai online — semua dalam satu tempat.",
     heroCtaPrimary: "Cari Tawaran",
     heroCtaSecondary: "Lihat Trending",
-    statDealsTracked: "Tawaran dipantau",
-    statCategories: "Kategori popular",
-    statPriceUpdates: "Kemas kini harga",
     comingSoon: (marketplaceNames) => `Akan datang: ${marketplaceNames} & kedai online yang lain.`,
     howItWorksTitle: (siteName) => `Cara ${siteName} Berfungsi`,
     howItWorksDescription: "Tiga langkah mudah, tiada kerja tambahan untuk anda.",
@@ -97,16 +97,23 @@ export const ms: Dictionary = {
     latestDealsTitle: "Tawaran Terbaru",
     latestDealsDescription: "Baru dikesan — dikemas kini sepanjang hari.",
     loadMoreDeals: "Muat lagi tawaran",
-    newsletterTitle: "Dapat makluman tawaran sebelum orang lain",
-    newsletterDescription: "Satu email sehari. Hanya penurunan harga yang betul-betul berbaloi.",
-    newsletterEmailLabel: "Alamat email",
-    newsletterEmailPlaceholder: "nama@email.com",
-    newsletterSubmit: "Langgan Makluman",
-    newsletterNote: "Percuma. Berhenti langgan bila-bila masa.",
+    marketplacesTitle: "Layari Marketplace",
+    marketplacesDescription: "Terus ke tawaran dari satu kedai.",
     featuredBadge: "Pilihan",
     dealCount: (count) => `${count} tawaran`,
     emptyDeals: (siteName) => `Belum ada tawaran aktif sekarang. ${siteName} sedang memantau perubahan harga.`,
     errorDeals: "Tawaran tidak dapat dimuatkan buat masa ini. Sila cuba lagi sebentar lagi.",
+  },
+
+  categories: {
+    electronics: { name: "Elektronik", description: "Telefon, laptop, audio" },
+    "home-living": { name: "Rumah & Kediaman", description: "Perabot, dapur, hiasan" },
+    beauty: { name: "Kecantikan", description: "Skincare, makeup, wangian" },
+    fashion: { name: "Fesyen", description: "Pakaian, kasut, beg" },
+    gaming: { name: "Gaming", description: "Konsol, PC, aksesori" },
+    appliances: { name: "Perkakas", description: "Peti sejuk, mesin basuh" },
+    "baby-kids": { name: "Bayi & Kanak-kanak", description: "Lampin, susu, mainan" },
+    automotive: { name: "Automotif", description: "Aksesori kereta, motor" },
   },
 
   deals: {
@@ -164,6 +171,7 @@ export const ms: Dictionary = {
     resultCount: (from, to, total) => `Menunjukkan ${from}–${to} daripada ${total} produk`,
     promptEmptyState: "Masukkan kata kunci untuk mula mencari produk.",
     noResults: (query) => `Tiada produk dijumpai untuk "${query}". Cuba kata kunci lain atau lihat semua tawaran aktif.`,
+    suggestionsIntro: "Cuba layari sebaliknya:",
     errorLoading: "Tidak dapat dimuatkan buat masa ini. Sila cuba lagi sebentar lagi.",
     metaTitleDefault: "Cari Produk & Tawaran",
     metaDescriptionDefault: (siteName) => `Cari produk dan tawaran aktif dari kedai online di ${siteName}.`,
@@ -204,6 +212,11 @@ export const ms: Dictionary = {
     descriptionAvailableAt: (marketplaceNames) => `Tersedia di ${marketplaceNames}.`,
     descriptionNoActiveSeller: "Buat masa ini tiada penjual aktif direkodkan.",
     descriptionTracksHistory: (siteName) => `${siteName} menjejak sejarah harga produk ini dari semasa ke semasa.`,
+    viewDealCta: (marketplaceName) => `Lihat Tawaran di ${marketplaceName}`,
+    priceHistoryTableToggle: "Lihat jadual penuh sejarah harga",
+    priceChartSummary: (lowPrice, highPrice, currentPrice) =>
+      `Harga berjulat dari ${lowPrice} hingga ${highPrice}. Harga semasa: ${currentPrice}.`,
+    priceChartSingleObservation: "Baru satu harga direkodkan setakat ini.",
   },
 
   categoryPage: {
@@ -226,7 +239,7 @@ export const ms: Dictionary = {
   priceAlert: {
     triggerButton: "Jejak Harga",
     modalHeading: "Tetapkan makluman harga",
-    modalDescription: (siteName) => `${siteName} menyemak harga secara berkala dan boleh e-mel anda apabila harga produk ini berubah.`,
+    modalDescription: "{siteName} menyemak harga secara berkala dan boleh e-mel anda apabila harga produk ini berubah.",
     emailLabel: "E-mel",
     emailPlaceholder: "anda@contoh.com",
     alertTypeLabel: "Jenis makluman",
@@ -235,8 +248,8 @@ export const ms: Dictionary = {
     alertTypeAllTimeLow: "Maklumkan saya pada harga terendah baharu",
     targetPriceLabel: "Harga sasaran (RM)",
     targetPricePlaceholder: "cth. 599",
-    targetPriceAlreadyMet: (targetPrice, currentPrice) =>
-      `Harga semasa (${currentPrice}) sudah berada pada atau di bawah sasaran anda (${targetPrice}) — anda akan dimaklumkan sebaik makluman ini disahkan.`,
+    targetPriceAlreadyMet:
+      "Harga semasa ({currentPrice}) sudah berada pada atau di bawah sasaran anda ({targetPrice}) — anda akan dimaklumkan sebaik makluman ini disahkan.",
     submitButton: "Tetapkan Makluman",
     submitPending: "Menyimpan…",
     cancelButton: "Batal",
@@ -251,7 +264,7 @@ export const ms: Dictionary = {
     confirmSubmitButton: "Sahkan Makluman Harga",
     confirmSubmitPending: "Mengesahkan…",
     confirmSuccessHeading: "Makluman disahkan",
-    confirmSuccessBody: (siteName) => `Makluman harga anda kini aktif. ${siteName} akan mengemel anda apabila ia dicetuskan.`,
+    confirmSuccessBody: "Makluman harga anda kini aktif. {siteName} akan mengemel anda apabila ia dicetuskan.",
     confirmInvalidHeading: "Pautan tidak sah",
     confirmInvalidBody: "Pautan pengesahan ini tidak sah, telah tamat tempoh, atau telah digunakan.",
     unsubscribeSuccessHeading: "Langganan dibatalkan",

@@ -7,11 +7,15 @@ import type { Category } from "@/types";
 interface CategoryCardProps {
   category: Category;
   href?: string;
+  /** Localized display name — see dictionary.categories (src/i18n/messages/*); category.name itself is an internal/unlocalized fallback only. */
+  name: string;
+  /** Localized display description — see dictionary.categories. */
+  description: string;
   /** Already-localized, e.g. dictionary.home.dealCount(count) — callers pass a count of 0 rather than omitting it when unknown/unavailable, never a fabricated number. */
   dealCountLabel: string;
 }
 
-export function CategoryCard({ category, href = "#latest-deals", dealCountLabel }: CategoryCardProps) {
+export function CategoryCard({ category, href = "#latest-deals", name, description, dealCountLabel }: CategoryCardProps) {
   return (
     <Link
       href={href}
@@ -26,12 +30,8 @@ export function CategoryCard({ category, href = "#latest-deals", dealCountLabel 
         <CategoryIcon name={category.slug} className="h-6 w-6" />
       </span>
       <span className="min-w-0">
-        <span className="block truncate text-sm font-semibold text-ink-900">
-          {category.name}
-        </span>
-        <span className="block truncate text-xs text-ink-500">
-          {category.description}
-        </span>
+        <span className="block truncate text-sm font-semibold text-ink-900">{name}</span>
+        <span className="block truncate text-xs text-ink-500">{description}</span>
         <span className="mt-1 block text-xs font-medium text-ink-400 tabular-nums">
           {dealCountLabel}
         </span>

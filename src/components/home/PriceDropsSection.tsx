@@ -2,6 +2,7 @@ import { Container } from "@/components/ui/Container";
 import { DealCard } from "@/components/ui/DealCard";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
+import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import type { PublicDealsResult } from "@/lib/deals/types";
 
@@ -10,10 +11,11 @@ import { DealSectionFallback } from "./DealSectionFallback";
 interface PriceDropsSectionProps {
   result: PublicDealsResult;
   dictionary: Dictionary;
+  locale: Locale;
 }
 
 /** Biggest Price Drops = active deals ordered by discount_percent, deepest first. */
-export function PriceDropsSection({ result, dictionary }: PriceDropsSectionProps) {
+export function PriceDropsSection({ result, dictionary, locale }: PriceDropsSectionProps) {
   return (
     <section
       id="price-drops"
@@ -37,7 +39,7 @@ export function PriceDropsSection({ result, dictionary }: PriceDropsSectionProps
           <ul className="grid gap-3 sm:gap-4 md:grid-cols-3">
             {result.deals.map((deal) => (
               <li key={deal.dealId} className="flex">
-                <DealCard deal={deal} featured className="w-full" dictionary={dictionary} />
+                <DealCard deal={deal} featured className="w-full" dictionary={dictionary} locale={locale} />
               </li>
             ))}
           </ul>

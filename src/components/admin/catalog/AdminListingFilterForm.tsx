@@ -5,6 +5,7 @@ import {
   ADMIN_LISTING_ACTIVE_FILTERS,
   ADMIN_LISTING_DEAL_FILTERS,
   ADMIN_LISTING_SORT_MODES,
+  ADMIN_LISTINGS_PAGE_SIZE_OPTIONS,
   ADMIN_PRICE_HEALTH_FILTERS,
   type AdminListingActiveFilter,
   type AdminListingDealFilter,
@@ -168,6 +169,24 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
           {ADMIN_LISTING_SORT_MODES.map((value) => (
             <option key={value} value={value}>
               {SORT_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <label htmlFor="admin-listings-page-size" className="mb-1 block text-xs font-medium text-ink-500">
+          Saiz Halaman
+        </label>
+        <select
+          id="admin-listings-page-size"
+          name="pageSize"
+          defaultValue={filters.pageSize}
+          className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
+        >
+          {ADMIN_LISTINGS_PAGE_SIZE_OPTIONS.map((size) => (
+            <option key={size} value={size}>
+              {size} / halaman
             </option>
           ))}
         </select>

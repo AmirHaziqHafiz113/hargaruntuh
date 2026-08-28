@@ -4,6 +4,7 @@ import { DealPagination } from "@/components/deals/DealPagination";
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { ProductSearchCard } from "@/components/products/ProductSearchCard";
 import { ProductSearchForm } from "@/components/products/ProductSearchForm";
+import { SearchBrowseSuggestions } from "@/components/products/SearchBrowseSuggestions";
 import { Container } from "@/components/ui/Container";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
@@ -68,6 +69,7 @@ export default async function SearchPage(props: PageProps<"/search">) {
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
         <SectionHeading
+          level="h1"
           title={dictionary.search.pageTitle}
           description={
             filters.query.length > 0
@@ -80,11 +82,17 @@ export default async function SearchPage(props: PageProps<"/search">) {
 
         <div className="mt-6">
           {filters.query.length === 0 ? (
-            <DealsStateMessage tone="empty" message={dictionary.search.promptEmptyState} />
+            <div>
+              <DealsStateMessage tone="empty" message={dictionary.search.promptEmptyState} />
+              <SearchBrowseSuggestions dictionary={dictionary} />
+            </div>
           ) : result.status === "error" ? (
             <DealsStateMessage tone="error" message={dictionary.search.errorLoading} />
           ) : result.items.length === 0 ? (
-            <DealsStateMessage tone="empty" message={dictionary.search.noResults(filters.query)} />
+            <div>
+              <DealsStateMessage tone="empty" message={dictionary.search.noResults(filters.query)} />
+              <SearchBrowseSuggestions dictionary={dictionary} />
+            </div>
           ) : (
             <>
               <p className="mb-4 text-sm text-ink-500 tabular-nums">

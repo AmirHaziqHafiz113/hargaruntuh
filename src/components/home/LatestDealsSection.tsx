@@ -3,6 +3,7 @@ import { Container } from "@/components/ui/Container";
 import { DealCard } from "@/components/ui/DealCard";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
+import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import type { PublicDealsResult } from "@/lib/deals/types";
 
@@ -11,10 +12,11 @@ import { DealSectionFallback } from "./DealSectionFallback";
 interface LatestDealsSectionProps {
   result: PublicDealsResult;
   dictionary: Dictionary;
+  locale: Locale;
 }
 
 /** Latest Deals = active deals ordered by detected_at, newest first. */
-export function LatestDealsSection({ result, dictionary }: LatestDealsSectionProps) {
+export function LatestDealsSection({ result, dictionary, locale }: LatestDealsSectionProps) {
   return (
     <section
       id="latest-deals"
@@ -37,7 +39,7 @@ export function LatestDealsSection({ result, dictionary }: LatestDealsSectionPro
             <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
               {result.deals.map((deal) => (
                 <li key={deal.dealId} className="flex">
-                  <DealCard deal={deal} className="w-full" dictionary={dictionary} />
+                  <DealCard deal={deal} className="w-full" dictionary={dictionary} locale={locale} />
                 </li>
               ))}
             </ul>

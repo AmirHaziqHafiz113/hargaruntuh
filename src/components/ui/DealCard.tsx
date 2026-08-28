@@ -6,6 +6,7 @@ import { DealImage } from "@/components/ui/DealImage";
 import { GenericCategoryIcon } from "@/components/ui/GenericCategoryIcon";
 import { categories, isKnownCategorySlug } from "@/config/categories";
 import { marketplaces } from "@/config/marketplaces";
+import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import type { HomepageDeal } from "@/lib/deals/types";
 import { formatPrice, formatTimeAgo } from "@/lib/format";
@@ -22,9 +23,11 @@ interface DealCardProps {
   featured?: boolean;
   className?: string;
   dictionary: Dictionary;
+  /** Visitor's current locale, for a correctly-localized relative timestamp — see formatTimeAgo (src/lib/format.ts). */
+  locale: Locale;
 }
 
-export function DealCard({ deal, featured = false, className, dictionary }: DealCardProps) {
+export function DealCard({ deal, featured = false, className, dictionary, locale }: DealCardProps) {
   const discount = Math.round(deal.discountPercent);
   const hasSavings = deal.referencePrice > deal.currentPrice;
 
@@ -126,13 +129,14 @@ export function DealCard({ deal, featured = false, className, dictionary }: Deal
         </div>
 
         {hasSavings ? (
-          <p className="mt-1 text-xs font-semibold text-save-600">
-            {dictionary.common.save} {formatPrice(deal.savingsAmount)}
+          <p className="mt-1 text-xs font-semibold text-save-600 tabular-nums">
+            ↓ {formatPrice(deal.savingsAmount)}
+            {discount > 0 ? ` (${discount}%)` : ""}
           </p>
         ) : null}
 
         <p className="mt-auto pt-3 text-xs text-ink-400">
-          <time dateTime={deal.detectedAt}>{formatTimeAgo(deal.detectedAt)}</time>
+          <time dateTime={deal.detectedAt}>{formatTimeAgo(deal.detectedAt, locale)}</time>
         </p>
       </div>
     </>

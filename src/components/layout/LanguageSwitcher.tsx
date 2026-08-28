@@ -34,13 +34,13 @@ export async function LanguageSwitcher() {
   }
 
   return (
-    <nav aria-label="Language" className="flex items-center gap-1.5 text-sm">
+    <nav aria-label="Language" className="flex items-center gap-1 text-xs sm:gap-1.5 sm:text-sm">
       {allowedLocales.map((optionLocale, index) => {
         const isActive = optionLocale === locale;
         const boundAction = setLocaleAction.bind(null, optionLocale);
 
         return (
-          <span key={optionLocale} className="flex items-center gap-1.5">
+          <span key={optionLocale} className="flex items-center gap-1 sm:gap-1.5">
             {index > 0 ? (
               <span className="text-ink-300" aria-hidden="true">
                 |
@@ -52,7 +52,7 @@ export async function LanguageSwitcher() {
                 aria-current={isActive || undefined}
                 disabled={isActive}
                 className={cn(
-                  "rounded-md px-1 py-0.5 font-medium whitespace-nowrap",
+                  "rounded-md px-1 py-1.5 font-medium whitespace-nowrap sm:px-1.5",
                   isActive ? "text-ink-900" : "text-ink-500 hover:text-brand-600"
                 )}
               >

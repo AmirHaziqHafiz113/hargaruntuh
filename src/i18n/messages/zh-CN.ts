@@ -27,6 +27,9 @@ export const zhCN: Dictionary = {
     noLimit: "不限",
     homeLinkLabel: (siteName) => `${siteName} — 首页`,
     all: "全部",
+    filters: "筛选",
+    closeFilters: "关闭筛选",
+    activeFilterCount: (count) => `已应用 ${count} 个筛选条件`,
   },
 
   nav: {
@@ -57,13 +60,13 @@ export const zhCN: Dictionary = {
     categoriesLink: "分类",
     aboutGroupTitle: "关于我们",
     howItWorks: "使用说明",
-    dealAlerts: "优惠提醒",
     aboutUs: "关于我们",
     contactUs: "联系我们",
     legalGroupTitle: "法律信息",
     termsOfUse: "使用条款",
     privacyPolicy: "隐私政策",
     affiliateDisclosure: "联盟披露",
+    affiliateDisclosureText: "您通过我们的链接购买商品时，Cheapskit 可能会获得佣金。",
   },
 
   home: {
@@ -73,9 +76,6 @@ export const zhCN: Dictionary = {
     heroSubtitle: "在这里一站式发现来自各大网店的最佳优惠、降价和促销信息。",
     heroCtaPrimary: "查找优惠",
     heroCtaSecondary: "查看热门",
-    statDealsTracked: "追踪优惠数",
-    statCategories: "热门分类",
-    statPriceUpdates: "价格更新",
     comingSoon: (marketplaceNames) => `即将上线：${marketplaceNames} 及更多网店。`,
     howItWorksTitle: (siteName) => `${siteName} 如何运作`,
     howItWorksDescription: "三个简单步骤，无需你多做任何事。",
@@ -96,16 +96,23 @@ export const zhCN: Dictionary = {
     latestDealsTitle: "最新优惠",
     latestDealsDescription: "刚刚发现——全天持续更新。",
     loadMoreDeals: "加载更多优惠",
-    newsletterTitle: "抢先获取优惠提醒",
-    newsletterDescription: "每天一封邮件，只推送真正划算的降价信息。",
-    newsletterEmailLabel: "电子邮箱",
-    newsletterEmailPlaceholder: "you@email.com",
-    newsletterSubmit: "订阅提醒",
-    newsletterNote: "完全免费，随时可取消订阅。",
+    marketplacesTitle: "浏览平台",
+    marketplacesDescription: "直达单个店铺的优惠。",
     featuredBadge: "精选",
     dealCount: (count) => `${count} 个优惠`,
     emptyDeals: (siteName) => `目前暂无有效优惠。${siteName} 正在持续监测价格变化。`,
     errorDeals: "优惠暂时无法加载，请稍后再试。",
+  },
+
+  categories: {
+    electronics: { name: "电子产品", description: "手机、笔记本电脑、音响" },
+    "home-living": { name: "家居生活", description: "家具、厨房用品、装饰" },
+    beauty: { name: "美妆", description: "护肤品、彩妆、香水" },
+    fashion: { name: "时尚", description: "服装、鞋子、包包" },
+    gaming: { name: "游戏", description: "主机、PC、配件" },
+    appliances: { name: "家电", description: "冰箱、洗衣机" },
+    "baby-kids": { name: "母婴用品", description: "尿布、奶粉、玩具" },
+    automotive: { name: "汽车用品", description: "汽车与摩托车配件" },
   },
 
   deals: {
@@ -163,6 +170,7 @@ export const zhCN: Dictionary = {
     resultCount: (from, to, total) => `显示第 ${from}–${to} 项，共 ${total} 件商品`,
     promptEmptyState: "请输入关键词开始搜索商品。",
     noResults: (query) => `未找到与“${query}”相关的商品。请尝试其他关键词，或浏览全部有效优惠。`,
+    suggestionsIntro: "不妨试试浏览：",
     errorLoading: "暂时无法加载，请稍后再试。",
     metaTitleDefault: "搜索商品与优惠",
     metaDescriptionDefault: (siteName) => `在 ${siteName} 搜索来自各大网店的商品和有效优惠。`,
@@ -202,6 +210,11 @@ export const zhCN: Dictionary = {
     descriptionAvailableAt: (marketplaceNames) => `目前可在 ${marketplaceNames} 购买。`,
     descriptionNoActiveSeller: "目前暂无记录到有效卖家。",
     descriptionTracksHistory: (siteName) => `${siteName} 持续追踪该商品的历史价格变化。`,
+    viewDealCta: (marketplaceName) => `前往 ${marketplaceName} 查看优惠`,
+    priceHistoryTableToggle: "查看完整价格历史表",
+    priceChartSummary: (lowPrice, highPrice, currentPrice) =>
+      `价格区间为 ${lowPrice} 至 ${highPrice}。当前价格：${currentPrice}。`,
+    priceChartSingleObservation: "目前仅记录到一个价格。",
   },
 
   categoryPage: {
@@ -222,7 +235,7 @@ export const zhCN: Dictionary = {
   priceAlert: {
     triggerButton: "追踪价格",
     modalHeading: "设置降价提醒",
-    modalDescription: (siteName) => `${siteName} 会定期检查价格，价格变动时可通过电子邮件通知您。`,
+    modalDescription: "{siteName} 会定期检查价格，价格变动时可通过电子邮件通知您。",
     emailLabel: "电子邮箱",
     emailPlaceholder: "you@example.com",
     alertTypeLabel: "提醒类型",
@@ -231,8 +244,7 @@ export const zhCN: Dictionary = {
     alertTypeAllTimeLow: "出现历史最低价时通知我",
     targetPriceLabel: "目标价格（RM）",
     targetPricePlaceholder: "例如 599",
-    targetPriceAlreadyMet: (targetPrice, currentPrice) =>
-      `当前价格（${currentPrice}）已经达到或低于您的目标价格（${targetPrice}）——提醒确认后即可通知您。`,
+    targetPriceAlreadyMet: "当前价格（{currentPrice}）已经达到或低于您的目标价格（{targetPrice}）——提醒确认后即可通知您。",
     submitButton: "设置提醒",
     submitPending: "保存中…",
     cancelButton: "取消",
@@ -247,7 +259,7 @@ export const zhCN: Dictionary = {
     confirmSubmitButton: "确认降价提醒",
     confirmSubmitPending: "确认中…",
     confirmSuccessHeading: "提醒已确认",
-    confirmSuccessBody: (siteName) => `您的降价提醒现已生效。${siteName} 将在触发时通过邮件通知您。`,
+    confirmSuccessBody: "您的降价提醒现已生效。{siteName} 将在触发时通过邮件通知您。",
     confirmInvalidHeading: "链接无效",
     confirmInvalidBody: "此确认链接无效、已过期，或已被使用过。",
     unsubscribeSuccessHeading: "已取消订阅",

@@ -10,6 +10,8 @@
  * 1–20 个") — each locale's own function decides its own word order.
  */
 
+import type { CategorySlug } from "@/types";
+
 export interface Dictionary {
   common: {
     searchLabel: string;
@@ -31,6 +33,12 @@ export interface Dictionary {
     noLimit: string;
     homeLinkLabel: (siteName: string) => string;
     all: string;
+    /** Mobile filter-sheet trigger button, e.g. "Filters". */
+    filters: string;
+    /** Close button aria-label for the mobile filter sheet. */
+    closeFilters: string;
+    /** e.g. "3 filters applied" — shown above results when hasActiveFilters. */
+    activeFilterCount: (count: number) => string;
   };
 
   nav: {
@@ -61,13 +69,14 @@ export interface Dictionary {
     categoriesLink: string;
     aboutGroupTitle: string;
     howItWorks: string;
-    dealAlerts: string;
     aboutUs: string;
     contactUs: string;
     legalGroupTitle: string;
     termsOfUse: string;
     privacyPolicy: string;
     affiliateDisclosure: string;
+    /** Visible disclosure sentence shown in the footer bottom bar on every page, e.g. "Cheapskit may earn a commission when you buy through our links." */
+    affiliateDisclosureText: string;
   };
 
   home: {
@@ -77,9 +86,6 @@ export interface Dictionary {
     heroSubtitle: string;
     heroCtaPrimary: string;
     heroCtaSecondary: string;
-    statDealsTracked: string;
-    statCategories: string;
-    statPriceUpdates: string;
     comingSoon: (marketplaceNames: string) => string;
     howItWorksTitle: (siteName: string) => string;
     howItWorksDescription: string;
@@ -100,17 +106,16 @@ export interface Dictionary {
     latestDealsTitle: string;
     latestDealsDescription: string;
     loadMoreDeals: string;
-    newsletterTitle: string;
-    newsletterDescription: string;
-    newsletterEmailLabel: string;
-    newsletterEmailPlaceholder: string;
-    newsletterSubmit: string;
-    newsletterNote: string;
+    marketplacesTitle: string;
+    marketplacesDescription: string;
     featuredBadge: string;
     dealCount: (count: number) => string;
     emptyDeals: (siteName: string) => string;
     errorDeals: string;
   };
+
+  /** Public-facing category name/description, keyed by CategorySlug — see src/config/categories.ts, whose own `name`/`description` fields are internal/unlocalized. A category absent here (should never happen) falls back to the config value. */
+  categories: Record<CategorySlug, { name: string; description: string }>;
 
   deals: {
     pageTitle: string;
@@ -167,6 +172,8 @@ export interface Dictionary {
     resultCount: (from: number, to: number, total: number) => string;
     promptEmptyState: string;
     noResults: (query: string) => string;
+    /** Shown alongside the empty-query/no-results states, above quick links to browse deals/categories instead. */
+    suggestionsIntro: string;
     errorLoading: string;
     metaTitleDefault: string;
     metaDescriptionDefault: (siteName: string) => string;
@@ -206,6 +213,14 @@ export interface Dictionary {
     descriptionAvailableAt: (marketplaceNames: string) => string;
     descriptionNoActiveSeller: string;
     descriptionTracksHistory: (siteName: string) => string;
+    /** Hero CTA button, e.g. "View Deal at Shopee". */
+    viewDealCta: (marketplaceName: string) => string;
+    /** <details> summary label toggling the full price-history table under the chart. */
+    priceHistoryTableToggle: string;
+    /** Accessible sr-only summary of the price chart — word order is locale-specific, hence a function. */
+    priceChartSummary: (lowPrice: string, highPrice: string, currentPrice: string) => string;
+    /** Shown instead of a chart when only one price has ever been recorded. */
+    priceChartSingleObservation: string;
   };
 
   categoryPage: {
@@ -226,7 +241,16 @@ export interface Dictionary {
   priceAlert: {
     triggerButton: string;
     modalHeading: string;
-    modalDescription: (siteName: string) => string;
+    /**
+     * Contains a literal "{siteName}" token, substituted client-side (see
+     * PriceAlertTrigger.tsx) — a plain string, not a function: this whole
+     * `priceAlert` slice is passed as a prop into a "use client" component,
+     * and a function value cannot cross that Server->Client boundary
+     * ("Functions cannot be passed directly to Client Components"). A
+     * token-templated string keeps each locale's own word order (the token
+     * sits wherever that language puts it) while staying serializable data.
+     */
+    modalDescription: string;
     emailLabel: string;
     emailPlaceholder: string;
     alertTypeLabel: string;
@@ -235,7 +259,8 @@ export interface Dictionary {
     alertTypeAllTimeLow: string;
     targetPriceLabel: string;
     targetPricePlaceholder: string;
-    targetPriceAlreadyMet: (targetPrice: string, currentPrice: string) => string;
+    /** Contains literal "{currentPrice}"/"{targetPrice}" tokens — see modalDescription's doc on why this is a template string, not a function. */
+    targetPriceAlreadyMet: string;
     submitButton: string;
     submitPending: string;
     cancelButton: string;
@@ -251,7 +276,8 @@ export interface Dictionary {
     confirmSubmitButton: string;
     confirmSubmitPending: string;
     confirmSuccessHeading: string;
-    confirmSuccessBody: (siteName: string) => string;
+    /** Contains a literal "{siteName}" token — see modalDescription's doc; ConfirmAlertForm.tsx is also a "use client" component. */
+    confirmSuccessBody: string;
     confirmInvalidHeading: string;
     confirmInvalidBody: string;
     unsubscribeSuccessHeading: string;
