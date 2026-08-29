@@ -22,6 +22,7 @@ export const ADMIN_OPERATIONAL_EVENT_TYPE_FILTERS = [
   "deal_evaluation_failed",
   "social_publish_failed",
   "notification_delivery_failed",
+  "social_candidate_generation_failed",
 ] as const;
 export type AdminOperationalEventTypeFilter = (typeof ADMIN_OPERATIONAL_EVENT_TYPE_FILTERS)[number];
 

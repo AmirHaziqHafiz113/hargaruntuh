@@ -49,6 +49,15 @@ export function dedupStrategyFor(eventType: OperationalEventType): DedupStrategy
       // instead of one per tick, while still refreshing periodically
       // rather than going silent for the rest of the outage.
       return { kind: "cooldown", scope: "global", cooldownMs: THIRTY_MINUTES_MS };
+    case "social_candidate_generation_failed":
+      // Global, not per-deal — operational_events has no deal_id column
+      // (the affected deal is recorded in metadata instead, see
+      // src/social/automation/queue-service.ts), so "source" scope isn't
+      // available here. A 30-minute cooldown, same reasoning as
+      // scheduler_tick_failed: deal evaluation also runs every 5 minutes,
+      // so a sustained generation failure still surfaces periodically
+      // rather than flooding the log once per tick.
+      return { kind: "cooldown", scope: "global", cooldownMs: THIRTY_MINUTES_MS };
     case "source_recovered":
     case "social_publish_failed":
     case "notification_delivery_failed":

@@ -32,6 +32,7 @@ export const EVENT_TYPE_LABELS: Record<OperationalEventType, string> = {
   deal_evaluation_failed: "Penilaian Tawaran Gagal",
   social_publish_failed: "Penerbitan Sosial Gagal",
   notification_delivery_failed: "Penghantaran Notifikasi Gagal",
+  social_candidate_generation_failed: "Penjanaan Calon Sosial Gagal",
 };
 
 export interface SchedulerStatusDisplay {

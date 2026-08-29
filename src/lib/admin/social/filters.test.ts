@@ -11,6 +11,7 @@ describe("parseAdminSocialFilters — defaults", () => {
       query: "",
       status: "all",
       platform: "all",
+      generationSource: "all",
       marketplaceSlug: undefined,
       dealId: undefined,
       sort: DEFAULT_ADMIN_SOCIAL_SORT,
@@ -61,6 +62,28 @@ describe("parseAdminSocialFilters — status/platform allowlists", () => {
   it("falls back to all for an unknown platform", () => {
     expect(parseAdminSocialFilters({ platform: "myspace" }).platform).toBe("all");
   });
+
+  it("accepts a known threads platform value", () => {
+    expect(parseAdminSocialFilters({ platform: "threads" }).platform).toBe("threads");
+  });
+});
+
+describe("parseAdminSocialFilters — generation source filter (task: automatic deal -> social queue)", () => {
+  it("accepts 'manual'", () => {
+    expect(parseAdminSocialFilters({ generationSource: "manual" }).generationSource).toBe("manual");
+  });
+
+  it("accepts 'automated'", () => {
+    expect(parseAdminSocialFilters({ generationSource: "automated" }).generationSource).toBe("automated");
+  });
+
+  it("falls back to 'all' for an unrecognized value", () => {
+    expect(parseAdminSocialFilters({ generationSource: "ai" }).generationSource).toBe("all");
+  });
+
+  it("defaults to 'all' when absent", () => {
+    expect(parseAdminSocialFilters({}).generationSource).toBe("all");
+  });
 });
 
 describe("parseAdminSocialFilters — search query", () => {
@@ -75,6 +98,7 @@ describe("parseAdminSocialFilters — params preserved together", () => {
       q: "monitor",
       status: "approved",
       platform: "facebook",
+      generationSource: "automated",
       marketplace: "shopee",
       sort: "scheduled-soonest",
       page: "3",
@@ -85,6 +109,7 @@ describe("parseAdminSocialFilters — params preserved together", () => {
       query: "monitor",
       status: "approved",
       platform: "facebook",
+      generationSource: "automated",
       marketplaceSlug: "shopee",
       dealId: undefined,
       sort: "scheduled-soonest",

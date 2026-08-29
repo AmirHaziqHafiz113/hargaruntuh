@@ -40,6 +40,7 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
     filters.query.length > 0 ||
     filters.status !== "all" ||
     filters.platform !== "all" ||
+    filters.generationSource !== "all" ||
     filters.marketplaceSlug !== undefined ||
     filters.dealId !== undefined;
 

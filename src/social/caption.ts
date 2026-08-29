@@ -28,6 +28,18 @@ import type { SocialPlatform } from "./types";
 
 const MAX_TITLE_LENGTH = 120;
 
+/**
+ * X's practical per-post limit (the standard, non-subscriber limit — the
+ * one every visitor's post is actually bound by; this generator does not
+ * assume a Premium/verified account with the extended limit). Threads'
+ * limit is more generous ("slightly more conversational room" per this
+ * task) — both are enforced as a hard final truncation, never merely
+ * assumed to fit.
+ */
+const X_MAX_LENGTH = 280;
+const X_TITLE_MAX_LENGTH = 60;
+const THREADS_MAX_LENGTH = 500;
+
 export interface CaptionFacts {
   productTitle: string;
   currentPrice: number;
@@ -39,8 +51,13 @@ export interface CaptionFacts {
   destinationUrl: string;
 }
 
-function truncateTitle(title: string): string {
-  return title.length > MAX_TITLE_LENGTH ? `${title.slice(0, MAX_TITLE_LENGTH - 1).trimEnd()}…` : title;
+function truncateTitle(title: string, maxLength: number = MAX_TITLE_LENGTH): string {
+  return title.length > maxLength ? `${title.slice(0, maxLength - 1).trimEnd()}…` : title;
+}
+
+/** Defensive final backstop for a whole assembled caption — every channel's own body/title truncation should already keep it under `maxLength`, but this guarantees it regardless (e.g. an unusually long destination URL). */
+function truncateCaption(caption: string, maxLength: number): string {
+  return caption.length > maxLength ? `${caption.slice(0, maxLength - 1).trimEnd()}…` : caption;
 }
 
 /** True only when the reference price is a genuine, renderable drop — guards against showing a "was" price that is equal to or below the current one. */
@@ -93,16 +110,20 @@ function toHashtagFragment(value: string): string {
 }
 
 /**
- * Channel-aware formatting — for now, just whether a hashtag footer line is
- * appended, since that is the one real difference between these five
- * channels' caption conventions at this MVP stage. Every channel shares the
- * exact same factual body; nothing about the FACTS changes per platform.
+ * Channel-aware formatting for the five channels that share the generic,
+ * unbounded-length body (buildBodyLines) — X and Threads are handled by
+ * their own dedicated, length-bounded builders below instead (see
+ * generateCaption), since both need a genuinely more compact shape, not
+ * just a different footer.
  */
-function appendChannelFooter(bodyLines: string[], platform: SocialPlatform, facts: CaptionFacts): string[] {
+function appendChannelFooter(
+  bodyLines: string[],
+  platform: Exclude<SocialPlatform, "x" | "threads">,
+  facts: CaptionFacts
+): string[] {
   switch (platform) {
     case "instagram":
     case "tiktok":
-    case "x":
       return [...bodyLines, "", `#Cheapskit #${toHashtagFragment(facts.marketplaceName)} #Deals`];
     case "facebook":
     case "telegram":
@@ -110,7 +131,56 @@ function appendChannelFooter(bodyLines: string[], platform: SocialPlatform, fact
   }
 }
 
-/** The one entry point: a complete, ready-to-review caption for `platform`, built entirely from `facts`. */
+/** One compact factual price line — "Was X → Now Y (Z% off, save W)", or just "Now Y" when there is no genuine drop. Same numbers buildBodyLines renders, just on one line for the space-constrained X/Threads builders. */
+function buildCompactPriceLine(facts: CaptionFacts): string {
+  if (!hasGenuineDrop(facts)) {
+    return `Now ${formatPrice(facts.currentPrice)}`;
+  }
+
+  // hasGenuineDrop() already proved these are non-null.
+  return `Was ${formatPrice(facts.referencePrice as number)} → Now ${formatPrice(facts.currentPrice)} (${Math.round(facts.discountPercent as number)}% off, save ${formatPrice(facts.savingsAmount as number)})`;
+}
+
+/**
+ * X: "respect practical character limits, compact copy" (task section 6) —
+ * a shorter title truncation, one price line instead of three, one
+ * restrained hashtag, and a hard final truncation to X_MAX_LENGTH as a
+ * defensive backstop (never trusted to fit just because the pieces above
+ * usually do).
+ */
+function buildXCaption(facts: CaptionFacts): string {
+  const lines = [
+    truncateTitle(facts.productTitle, X_TITLE_MAX_LENGTH),
+    buildCompactPriceLine(facts),
+    facts.destinationUrl,
+    `#Cheapskit #${toHashtagFragment(facts.marketplaceName)}`,
+  ];
+
+  return truncateCaption(lines.join("\n"), X_MAX_LENGTH);
+}
+
+/**
+ * Threads: "slightly more conversational room, same factual restrictions"
+ * (task section 6) — reuses the same generic body every other
+ * non-space-constrained channel shares (buildBodyLines), with its own
+ * hashtag footer and a hard final truncation to THREADS_MAX_LENGTH, which
+ * X's own tighter 280-char builder does not need to share.
+ */
+function buildThreadsCaption(facts: CaptionFacts): string {
+  const lines = [...buildBodyLines(facts), "", `#Cheapskit #${toHashtagFragment(facts.marketplaceName)} #Deals`];
+
+  return truncateCaption(lines.join("\n"), THREADS_MAX_LENGTH);
+}
+
+/** The one entry point: a complete, ready-to-review caption for `platform`, built entirely from `facts`. Never a second caption generator per platform — X/Threads reuse the same CaptionFacts/hasGenuineDrop/toHashtagFragment building blocks as every other channel, just assembled more compactly. */
 export function generateCaption(facts: CaptionFacts, platform: SocialPlatform): string {
+  if (platform === "x") {
+    return buildXCaption(facts);
+  }
+
+  if (platform === "threads") {
+    return buildThreadsCaption(facts);
+  }
+
   return appendChannelFooter(buildBodyLines(facts), platform, facts).join("\n");
 }

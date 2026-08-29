@@ -34,6 +34,16 @@ describe("dedupStrategyFor", () => {
     }
   });
 
+  it("uses a global cooldown for social_candidate_generation_failed", () => {
+    const strategy = dedupStrategyFor("social_candidate_generation_failed");
+
+    expect(strategy.kind).toBe("cooldown");
+    if (strategy.kind === "cooldown") {
+      expect(strategy.scope).toBe("global");
+      expect(strategy.cooldownMs).toBeGreaterThan(0);
+    }
+  });
+
   it("always records source_recovered — each recovery is its own event", () => {
     expect(dedupStrategyFor("source_recovered")).toEqual({ kind: "always" });
   });

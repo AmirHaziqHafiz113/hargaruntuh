@@ -16,7 +16,7 @@
  * migration") — this union is the set of channels THIS codebase currently
  * knows how to generate captions/eligibility for, not a database constraint.
  */
-export const SOCIAL_PLATFORMS = ["facebook", "instagram", "tiktok", "telegram", "x"] as const;
+export const SOCIAL_PLATFORMS = ["facebook", "instagram", "tiktok", "telegram", "x", "threads"] as const;
 export type SocialPlatform = (typeof SOCIAL_PLATFORMS)[number];
 
 export function isSocialPlatform(value: string): value is SocialPlatform {
@@ -43,6 +43,10 @@ export const SOCIAL_POST_STATUSES = [
 ] as const;
 export type SocialPostStatus = (typeof SOCIAL_POST_STATUSES)[number];
 
+/** Matches `social_posts_generation_source_check` in supabase/migrations/0016_social_automation.sql. */
+export const SOCIAL_GENERATION_SOURCES = ["manual", "automated"] as const;
+export type SocialGenerationSource = (typeof SOCIAL_GENERATION_SOURCES)[number];
+
 /** One row of `social_posts`, in application shape. */
 export interface SocialPost {
   id: string;
@@ -58,6 +62,11 @@ export interface SocialPost {
   attemptCount: number;
   lastError: string | null;
   contentVersion: number;
+  /** 'manual' (an admin pressed "Generate Social Post") or 'automated' (src/social/automation/) — see migration 0016. */
+  generationSource: SocialGenerationSource;
+  /** deals.current_price/reference_price captured when this row's caption was generated — see src/social/automation/price-state.ts. Null for a row predating migration 0016. */
+  sourceCurrentPrice: number | null;
+  sourceReferencePrice: number | null;
   createdAt: string;
   updatedAt: string;
 }

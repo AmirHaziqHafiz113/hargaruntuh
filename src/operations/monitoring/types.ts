@@ -5,11 +5,13 @@
  */
 
 /**
- * The full, closed set this task's foundation defines — matches the
+ * The full, closed set this foundation defines — matches the
  * `operational_events_event_type_check` constraint exactly (migration
- * 0015). 'social_publish_failed'/'notification_delivery_failed' have no
- * writer yet (no publisher/sender exists in this codebase today), but are
- * declared now so a future writer needs no migration of its own.
+ * 0015, widened by migration 0016 to add
+ * 'social_candidate_generation_failed'). 'social_publish_failed'/
+ * 'notification_delivery_failed' have no writer yet (no publisher/sender
+ * exists in this codebase today), but are declared now so a future writer
+ * needs no migration of its own.
  */
 export const OPERATIONAL_EVENT_TYPES = [
   "scheduler_tick_failed",
@@ -20,6 +22,7 @@ export const OPERATIONAL_EVENT_TYPES = [
   "deal_evaluation_failed",
   "social_publish_failed",
   "notification_delivery_failed",
+  "social_candidate_generation_failed",
 ] as const;
 
 export type OperationalEventType = (typeof OPERATIONAL_EVENT_TYPES)[number];
@@ -62,6 +65,8 @@ export const DEFAULT_EVENT_SEVERITY: Record<OperationalEventType, OperationalEve
   deal_evaluation_failed: "warning",
   social_publish_failed: "warning",
   notification_delivery_failed: "warning",
+  /** Same tier as deal_evaluation_failed — a secondary automation failing (task's own framing) is worth an admin's attention, never the same severity as the core scheduler/import pipeline breaking outright. */
+  social_candidate_generation_failed: "warning",
 };
 
 /** A safe, JSON-serializable, already-sanitized value — see sanitize.ts for how metadata gets here. */

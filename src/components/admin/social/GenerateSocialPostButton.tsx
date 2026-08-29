@@ -12,6 +12,7 @@ const PLATFORM_LABELS: Record<(typeof SOCIAL_PLATFORMS)[number], string> = {
   tiktok: "TikTok",
   telegram: "Telegram",
   x: "X",
+  threads: "Threads",
 };
 
 interface GenerateSocialPostButtonProps {

@@ -16,6 +16,7 @@ import {
 } from "@/lib/admin/query";
 
 import {
+  ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS,
   ADMIN_SOCIAL_PAGE_SIZE,
   ADMIN_SOCIAL_PAGE_SIZE_OPTIONS,
   ADMIN_SOCIAL_PLATFORM_FILTERS,
@@ -30,6 +31,7 @@ export function parseAdminSocialFilters(searchParams: RawSearchParams): AdminSoc
     query: parseSearchQuery(searchParams.q),
     status: parseEnumFilter(searchParams.status, ADMIN_SOCIAL_STATUS_FILTERS, "all"),
     platform: parseEnumFilter(searchParams.platform, ADMIN_SOCIAL_PLATFORM_FILTERS, "all"),
+    generationSource: parseEnumFilter(searchParams.generationSource, ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS, "all"),
     marketplaceSlug: parseOptionalSlug(searchParams.marketplace),
     dealId: parseOptionalSlug(searchParams.dealId),
     sort: parseSortKey(searchParams.sort, ADMIN_SOCIAL_SORT_MODES, DEFAULT_ADMIN_SOCIAL_SORT),

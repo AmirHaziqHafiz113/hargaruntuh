@@ -13,7 +13,20 @@ import {
 import type { AdminSocialPostRow } from "@/lib/admin/social/types";
 import { formatDateTime } from "@/lib/format";
 import { getAvailableSocialActions, isCaptionEditable, type SocialAdminAction } from "@/social/lifecycle";
+import type { SocialGenerationSource } from "@/social/types";
 import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/Badge";
+
+/** Task section 8: "make it clear whether a post was manually created or automatically generated." */
+const GENERATION_SOURCE_LABELS: Record<SocialGenerationSource, string> = {
+  manual: "Manual",
+  automated: "Automatik",
+};
+
+const GENERATION_SOURCE_TONE: Record<SocialGenerationSource, "neutral" | "custom"> = {
+  manual: "neutral",
+  automated: "custom",
+};
 
 import { SocialActionButton } from "./SocialActionButton";
 import { SocialCaptionEditor } from "./SocialCaptionEditor";
@@ -73,11 +86,12 @@ interface AdminSocialTableProps {
 export function AdminSocialTable({ posts }: AdminSocialTableProps) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[1200px] text-left text-sm">
+      <table className="w-full min-w-[1300px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
             <th scope="col" className="py-2 pr-4 font-medium">Produk / Deal</th>
             <th scope="col" className="py-2 pr-4 font-medium">Platform</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Sumber</th>
             <th scope="col" className="py-2 pr-4 font-medium">Kapsyen</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
             <th scope="col" className="py-2 pr-4 font-medium">Jadual</th>
@@ -112,6 +126,15 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
                 </td>
 
                 <td className="py-2.5 pr-4 text-ink-700 capitalize">{post.platform}</td>
+
+                <td className="py-2.5 pr-4">
+                  <Badge
+                    tone={GENERATION_SOURCE_TONE[post.generationSource]}
+                    className={post.generationSource === "automated" ? "bg-brand-50 text-brand-700 ring-brand-200" : undefined}
+                  >
+                    {GENERATION_SOURCE_LABELS[post.generationSource]}
+                  </Badge>
+                </td>
 
                 <td className="py-2.5 pr-4">
                   {canEditCaption ? (

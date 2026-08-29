@@ -13,6 +13,8 @@
 
 import "server-only";
 
+import { autoQueueSocialCandidatesForActivatedDeals, type ActivatedDealForAutoSocial } from "@/social/automation/queue-service";
+
 import {
   expireDeal,
   findExistingDeal,
@@ -46,10 +48,20 @@ interface Tally {
 /**
  * Evaluates one listing. Throws on database failure so the caller can record it
  * against this listing and carry on with the rest of the batch.
+ *
+ * `activatedDeals` collects one entry per listing THIS call transitions to
+ * (or keeps at) `active` — evaluateDeals() hands the full batch to
+ * autoQueueSocialCandidatesForActivatedDeals() once, after the loop, using
+ * facts already computed here (score/discountPercent/savingsAmount/prices)
+ * rather than a second query. See that function's own doc for why this is
+ * the clean integration point (task section 3): it runs only after
+ * upsertQualifyingDeal() has actually succeeded, so a deal that failed to
+ * write is never queued for social either.
  */
 async function evaluateListing(
   listing: ListingForEvaluation,
-  tally: Tally
+  tally: Tally,
+  activatedDeals: ActivatedDealForAutoSocial[]
 ): Promise<void> {
   const existing = await findExistingDeal(listing.listingId);
 
@@ -104,7 +116,7 @@ async function evaluateListing(
 
   const status = assessment.status ?? "candidate";
 
-  await upsertQualifyingDeal(
+  const dealId = await upsertQualifyingDeal(
     {
       listingId: listing.listingId,
       status,
@@ -122,6 +134,14 @@ async function evaluateListing(
 
   if (status === "active") {
     tally.activated += 1;
+    activatedDeals.push({
+      dealId,
+      score: assessment.score,
+      discountPercent: assessment.discountPercent,
+      savingsAmount: assessment.savingsAmount,
+      currentPrice: listing.currentPrice,
+      referencePrice: previousPrice,
+    });
   } else {
     tally.candidates += 1;
   }
@@ -132,6 +152,17 @@ async function evaluateListing(
  *
  * Never throws. A listing that fails is recorded in `errors` and the batch
  * continues, so one bad row cannot stop the rest.
+ *
+ * After the loop, hands every deal this pass activated to
+ * autoQueueSocialCandidatesForActivatedDeals() (src/social/automation/queue-service.ts)
+ * — best-effort, secondary automation. Wrapped in its own try/catch as
+ * defense-in-depth on top of that function's own documented never-throw
+ * contract (same "do not fully trust even a never-throws function"
+ * convention this codebase applies elsewhere, e.g.
+ * src/operations/imports/run-source.ts around runIngestion()): a failure
+ * here can NEVER cause evaluateDeals() itself to report an error or skip
+ * returning its real result (task's own "social candidate failure MUST NOT
+ * make deal evaluation/import fail" requirement).
  */
 export async function evaluateDeals(): Promise<DealEvaluationResult> {
   const errors: DealEvaluationIssue[] = [];
@@ -142,6 +173,7 @@ export async function evaluateDeals(): Promise<DealEvaluationResult> {
     expired: 0,
     unchanged: 0,
   };
+  const activatedDeals: ActivatedDealForAutoSocial[] = [];
 
   let listings: ListingForEvaluation[];
 
@@ -167,13 +199,21 @@ export async function evaluateDeals(): Promise<DealEvaluationResult> {
 
   for (const listing of listings) {
     try {
-      await evaluateListing(listing, tally);
+      await evaluateListing(listing, tally, activatedDeals);
     } catch (error) {
       errors.push({
         listingId: listing.listingId,
         code: "evaluation_failed",
         message: toMessage(error),
       });
+    }
+  }
+
+  if (activatedDeals.length > 0) {
+    try {
+      await autoQueueSocialCandidatesForActivatedDeals(activatedDeals);
+    } catch (error) {
+      console.error("[deals] automatic social queueing threw unexpectedly:", error);
     }
   }
 

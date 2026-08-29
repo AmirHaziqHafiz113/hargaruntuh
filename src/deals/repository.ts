@@ -190,7 +190,11 @@ export interface QualifyingDealInput {
 }
 
 /**
- * Writes a qualifying deal.
+ * Writes a qualifying deal. Returns the resulting deal's id — the existing
+ * row's id when updated in place, or the freshly generated id when
+ * inserted — so a caller can act on exactly which deal just qualified (see
+ * src/deals/evaluate.ts's automatic social-queueing integration, which
+ * needs to know the resulting id without a wasteful extra read).
  *
  * Callers must only pass an `existing` row that is either null or already
  * `management_source = 'automated'` — the manual/automated decision is made
@@ -209,7 +213,7 @@ export interface QualifyingDealInput {
 export async function upsertQualifyingDeal(
   input: QualifyingDealInput,
   existing: ExistingDealRow | null
-): Promise<void> {
+): Promise<string> {
   if (existing && existing.managementSource === "manual") {
     fail(
       "deal update refused",
@@ -242,19 +246,23 @@ export async function upsertQualifyingDeal(
       fail("deal update failed", error);
     }
 
-    return;
+    return existing.id;
   }
 
-  const { error } = await supabaseAdmin.from("deals").insert({
-    listing_id: input.listingId,
-    detected_at: now,
-    starts_at: now,
-    management_source: "automated" satisfies ManagementSource,
-    ...evaluated,
-  });
+  const { data, error } = await supabaseAdmin
+    .from("deals")
+    .insert({
+      listing_id: input.listingId,
+      detected_at: now,
+      starts_at: now,
+      management_source: "automated" satisfies ManagementSource,
+      ...evaluated,
+    })
+    .select("id")
+    .single();
 
   if (!error) {
-    return;
+    return (data as { id: string }).id;
   }
 
   // `deals_one_active_per_listing` is a partial unique index on active deals,
@@ -274,7 +282,7 @@ export async function upsertQualifyingDeal(
         .eq("id", winner.id);
 
       if (!updateError) {
-        return;
+        return winner.id;
       }
 
       fail("deal update after conflict failed", updateError);

@@ -118,3 +118,118 @@ describe("generateCaption — long titles stay bounded", () => {
     expect(titleLine.endsWith("…")).toBe(true);
   });
 });
+
+describe("generateCaption — X (compact, length-bounded)", () => {
+  it("stays within X's practical 280-character limit for realistic facts", () => {
+    const caption = generateCaption(facts(), "x");
+
+    expect(caption.length).toBeLessThanOrEqual(280);
+  });
+
+  it("stays within 280 characters even with a very long title, marketplace name, and URL", () => {
+    const caption = generateCaption(
+      facts({
+        productTitle: "A".repeat(300),
+        marketplaceName: "An Unusually Long Marketplace Name Pte Ltd",
+        destinationUrl: `https://cheapskit.com/products/${"x".repeat(150)}`,
+      }),
+      "x"
+    );
+
+    expect(caption.length).toBeLessThanOrEqual(280);
+  });
+
+  it("includes the real current/previous price, discount, and savings on one compact line", () => {
+    const caption = generateCaption(facts(), "x");
+
+    expect(caption).toContain("Was RM 899.00 → Now RM 649.00");
+    expect(caption).toContain("28% off");
+    expect(caption).toContain("save RM 250.00");
+  });
+
+  it("includes the product title and the Cheapskit destination URL", () => {
+    const caption = generateCaption(facts(), "x");
+
+    expect(caption).toContain('Samsung 27" Gaming Monitor');
+    expect(caption).toContain("https://cheapskit.com/products/samsung-27-gaming-monitor");
+  });
+
+  it("includes a restrained hashtag footer — Cheapskit plus the marketplace only, never a long tag list", () => {
+    const caption = generateCaption(facts(), "x");
+    const hashtagCount = (caption.match(/#/g) ?? []).length;
+
+    expect(caption).toContain("#Cheapskit");
+    expect(caption).toContain("#Shopee");
+    expect(hashtagCount).toBe(2);
+  });
+
+  it("falls back to a single 'Now' price line when there is no genuine drop, never a fabricated Was/Save", () => {
+    const caption = generateCaption(facts({ referencePrice: null, discountPercent: null, savingsAmount: null }), "x");
+
+    expect(caption).toContain("Now RM 649.00");
+    expect(caption).not.toContain("Was ");
+    expect(caption).not.toContain("→");
+  });
+
+  it("never fabricates urgency, stock, 'lowest ever', or endorsement claims", () => {
+    const caption = generateCaption(facts(), "x");
+
+    expect(caption).not.toMatch(/hurry|limited time|today only/i);
+    expect(caption).not.toMatch(/limited stock|in stock|available now/i);
+    expect(caption).not.toMatch(/lowest ever|all[- ]time low/i);
+    expect(caption).not.toMatch(/endorse|recommended by/i);
+  });
+});
+
+describe("generateCaption — Threads (conversational, length-bounded)", () => {
+  it("stays within Threads' 500-character limit for realistic facts", () => {
+    const caption = generateCaption(facts(), "threads");
+
+    expect(caption.length).toBeLessThanOrEqual(500);
+  });
+
+  it("stays within 500 characters even with unusually long facts", () => {
+    const caption = generateCaption(
+      facts({
+        productTitle: "B".repeat(300),
+        marketplaceName: "An Unusually Long Marketplace Name Pte Ltd",
+        destinationUrl: `https://cheapskit.com/products/${"y".repeat(150)}`,
+      }),
+      "threads"
+    );
+
+    expect(caption.length).toBeLessThanOrEqual(500);
+  });
+
+  it("has more room than X's compact form for the same realistic facts", () => {
+    const xCaption = generateCaption(facts(), "x");
+    const threadsCaption = generateCaption(facts(), "threads");
+
+    expect(threadsCaption.length).toBeGreaterThan(xCaption.length);
+  });
+
+  it("shares the same factual body/price lines as the generic channels (Was/Now/Save), not X's one-line compact form", () => {
+    const caption = generateCaption(facts(), "threads");
+
+    expect(caption).toContain("Was RM 899.00");
+    expect(caption).toContain("Now RM 649.00");
+    expect(caption).toContain("Save RM 250.00 (28% off)");
+  });
+
+  it("includes a hashtag footer", () => {
+    const caption = generateCaption(facts(), "threads");
+
+    expect(caption).toContain("#Cheapskit");
+    expect(caption).toContain("#Shopee");
+    expect(caption).toContain("#Deals");
+  });
+
+  it("never fabricates urgency, stock, 'lowest ever', or endorsement claims", () => {
+    const caption = generateCaption(facts(), "threads");
+
+    expect(caption).not.toMatch(/hurry|limited time|today only/i);
+    expect(caption).not.toMatch(/limited stock|in stock|available now/i);
+    expect(caption).not.toMatch(/lowest ever|all[- ]time low/i);
+    expect(caption).not.toMatch(/endorse|recommended by/i);
+  });
+});

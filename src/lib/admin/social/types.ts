@@ -8,7 +8,7 @@
  */
 
 import type { SocialAdminAction } from "@/social/lifecycle";
-import type { SocialPlatform, SocialPostStatus } from "@/social/types";
+import type { SocialGenerationSource, SocialPlatform, SocialPostStatus } from "@/social/types";
 
 export const ADMIN_SOCIAL_STATUS_FILTERS = [
   "all",
@@ -24,8 +24,12 @@ export const ADMIN_SOCIAL_STATUS_FILTERS = [
 ] as const;
 export type AdminSocialStatusFilter = (typeof ADMIN_SOCIAL_STATUS_FILTERS)[number];
 
-export const ADMIN_SOCIAL_PLATFORM_FILTERS = ["all", "facebook", "instagram", "tiktok", "telegram", "x"] as const;
+export const ADMIN_SOCIAL_PLATFORM_FILTERS = ["all", "facebook", "instagram", "tiktok", "telegram", "x", "threads"] as const;
 export type AdminSocialPlatformFilter = (typeof ADMIN_SOCIAL_PLATFORM_FILTERS)[number];
+
+/** Task section 8: "Allow filter: Generation Source: automated | manual." Matches supabase/migrations/0016_social_automation.sql's generation_source column. */
+export const ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS = ["all", "manual", "automated"] as const;
+export type AdminSocialGenerationSourceFilter = (typeof ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS)[number];
 
 /**
  * "product-name" is deliberately NOT offered: sorting the top-level
@@ -48,6 +52,7 @@ export interface AdminSocialFilters {
   query: string;
   status: AdminSocialStatusFilter;
   platform: AdminSocialPlatformFilter;
+  generationSource: AdminSocialGenerationSourceFilter;
   marketplaceSlug?: string;
   /**
    * Not exposed in the filter form UI — set only via `?dealId=` from the
@@ -72,6 +77,7 @@ export interface AdminSocialPostRow {
   scheduledAt: string | null;
   publishedAt: string | null;
   contentVersion: number;
+  generationSource: SocialGenerationSource;
   createdAt: string;
   updatedAt: string;
   productSlug: string | null;

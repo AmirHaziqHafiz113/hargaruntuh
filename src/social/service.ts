@@ -22,7 +22,7 @@ import { decideSocialCandidateAction, type ExistingCandidateSummary } from "./ca
 import { buildSocialDestinationUrl } from "./destination";
 import { defaultSocialEligibilityPolicy, type SocialEligibilityPolicy } from "./eligibility";
 import { resolveSocialImageUrl } from "./media";
-import { isSocialPlatform, type SocialPlatform } from "./types";
+import { isSocialPlatform, type SocialGenerationSource, type SocialPlatform } from "./types";
 
 const DEFAULT_PLATFORMS: readonly SocialPlatform[] = ["facebook"];
 
@@ -31,8 +31,10 @@ export interface CreateSocialCandidatesOptions {
   platforms?: readonly SocialPlatform[];
   /** Defaults to defaultSocialEligibilityPolicy (src/social/eligibility.ts) — an explicit, swappable policy input, never a hardcoded threshold. */
   eligibilityPolicy?: SocialEligibilityPolicy;
-  /** When true, creates a NEW content_version even if a non-terminal candidate already exists for this deal+platform — the explicit "repost intentionally" escape hatch. Default false: a second call for the same deal+platform is a safe no-op that returns the existing row. */
+  /** When true, creates a NEW content_version even if a non-terminal candidate already exists for this deal+platform — the explicit "repost intentionally" escape hatch. Default false: a second call for the same deal+platform is a safe no-op that returns the existing row. Also set internally by src/social/automation/queue-service.ts when a deal's price state has genuinely changed since the last candidate — see src/social/automation/price-state.ts. */
   forceRegenerate?: boolean;
+  /** Defaults to "manual" — every existing call site (the admin "Generate Social Post" action) is a human choosing to do this. src/social/automation/queue-service.ts is the only caller that passes "automated". See migration 0016_social_automation.sql. */
+  generationSource?: SocialGenerationSource;
   now?: Date;
 }
 
@@ -149,7 +151,8 @@ async function createOneCandidate(
   dealId: string,
   platform: SocialPlatform,
   context: DealContextRow,
-  forceRegenerate: boolean
+  forceRegenerate: boolean,
+  generationSource: SocialGenerationSource
 ): Promise<CreatedSocialPostSummary | { error: string }> {
   const existing = await loadExistingCandidates(dealId, platform);
 
@@ -209,6 +212,9 @@ async function createOneCandidate(
       destination_url: destinationUrl,
       image_url: imageUrl,
       content_version: decision.nextVersion,
+      generation_source: generationSource,
+      source_current_price: currentPrice,
+      source_reference_price: referencePrice,
     })
     .select("id, status, content_version")
     .single();
@@ -225,8 +231,8 @@ async function createOneCandidate(
 }
 
 /**
- * The one entry point this task's admin actions call. Steps, per this
- * task's own numbered spec:
+ * The one entry point BOTH the admin action and the automatic pipeline
+ * call. Steps:
  *   1. load deal + product/listing context
  *   2. ensure the deal is eligible/public (defaultSocialEligibilityPolicy)
  *   3. generate factual content (src/social/caption.ts, no AI)
@@ -235,10 +241,18 @@ async function createOneCandidate(
  *      social_posts_dedupe_idx in supabase/migrations/0013_social_post_queue.sql)
  *   6. return a structured result
  *
- * NOT called automatically from deal evaluation — this task's own
- * instruction is to keep this an explicit service/admin action for this
- * phase (src/lib/admin/social/actions.ts's generateSocialPostForDeal, wired
- * to /admin/deals and /admin/social).
+ * Two callers today:
+ *   - src/lib/admin/social/actions.ts's generateSocialPostForDeal (wired to
+ *     /admin/deals and /admin/social) — an admin's explicit choice,
+ *     generationSource defaults to "manual".
+ *   - src/social/automation/queue-service.ts — the automatic deal ->
+ *     social queue pipeline (task: "Build the AUTOMATIC DEAL -> SOCIAL
+ *     QUEUE pipeline"), which passes generationSource: "automated" and its
+ *     own AUTO_SOCIAL_DEFAULT_PLATFORMS. This function itself does not know
+ *     or care which caller it is — it stays the single, un-duplicated
+ *     candidate-creation implementation either way (this task's own "do
+ *     not create a second caption generator or duplicate social logic"
+ *     requirement).
  */
 export async function createSocialCandidatesForDeal(
   dealId: string,
@@ -278,10 +292,17 @@ export async function createSocialCandidatesForDeal(
     return { status: "ineligible", reason: verdict.reason ?? "Deal is not eligible." };
   }
 
+  const generationSource = options.generationSource ?? "manual";
   const created: CreatedSocialPostSummary[] = [];
 
   for (const platform of platforms) {
-    const result = await createOneCandidate(dealId, platform, context, options.forceRegenerate ?? false);
+    const result = await createOneCandidate(
+      dealId,
+      platform,
+      context,
+      options.forceRegenerate ?? false,
+      generationSource
+    );
 
     if ("error" in result) {
       return { status: "error", message: result.error };

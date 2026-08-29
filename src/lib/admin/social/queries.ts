@@ -27,7 +27,7 @@ import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { buildContainsPattern, splitSearchWords } from "@/lib/products/search-query";
-import type { SocialPostStatus } from "@/social/types";
+import type { SocialGenerationSource, SocialPostStatus } from "@/social/types";
 
 import {
   type AdminSocialFilters,
@@ -164,6 +164,7 @@ function buildAdminSocialSelect(filterByMarketplace: boolean): string {
     scheduled_at,
     published_at,
     content_version,
+    generation_source,
     created_at,
     updated_at,
     deal:deals!inner (
@@ -188,6 +189,7 @@ interface RawAdminSocialRow {
   scheduled_at: string | null;
   published_at: string | null;
   content_version: number;
+  generation_source: SocialGenerationSource;
   created_at: string;
   updated_at: string;
   deal: {
@@ -218,6 +220,7 @@ function mapAdminSocialRow(row: RawAdminSocialRow): AdminSocialPostRow | null {
     scheduledAt: row.scheduled_at,
     publishedAt: row.published_at,
     contentVersion: row.content_version,
+    generationSource: row.generation_source,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     productSlug: listing.product.slug,
@@ -323,6 +326,9 @@ function applyFilters(query: any, filters: AdminSocialFilters, filterByMarketpla
   }
   if (filters.platform !== "all") {
     next = next.eq("platform", filters.platform);
+  }
+  if (filters.generationSource !== "all") {
+    next = next.eq("generation_source", filters.generationSource);
   }
   if (filterByMarketplace) {
     next = next.eq("deal.listing.marketplace.slug", filters.marketplaceSlug);

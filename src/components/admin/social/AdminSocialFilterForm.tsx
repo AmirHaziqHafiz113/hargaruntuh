@@ -2,11 +2,13 @@ import Link from "next/link";
 
 import { realMarketplaces } from "@/config/marketplaces";
 import {
+  ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS,
   ADMIN_SOCIAL_PAGE_SIZE_OPTIONS,
   ADMIN_SOCIAL_PLATFORM_FILTERS,
   ADMIN_SOCIAL_SORT_MODES,
   ADMIN_SOCIAL_STATUS_FILTERS,
   type AdminSocialFilters,
+  type AdminSocialGenerationSourceFilter,
   type AdminSocialPlatformFilter,
   type AdminSocialSort,
   type AdminSocialStatusFilter,
@@ -32,6 +34,13 @@ const PLATFORM_LABELS: Record<AdminSocialPlatformFilter, string> = {
   tiktok: "TikTok",
   telegram: "Telegram",
   x: "X",
+  threads: "Threads",
+};
+
+const GENERATION_SOURCE_LABELS: Record<AdminSocialGenerationSourceFilter, string> = {
+  all: "Semua Sumber Penjanaan",
+  manual: "Manual",
+  automated: "Automatik",
 };
 
 const SORT_LABELS: Record<AdminSocialSort, string> = {
@@ -57,7 +66,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
     <form
       method="get"
       action="/admin/social"
-      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:grid-cols-6 lg:items-end"
+      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:grid-cols-7 lg:items-end"
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-social-q" className="mb-1 block text-xs font-medium text-ink-500">
@@ -104,6 +113,24 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
           {ADMIN_SOCIAL_PLATFORM_FILTERS.map((value) => (
             <option key={value} value={value}>
               {PLATFORM_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <label htmlFor="admin-social-generation-source" className="mb-1 block text-xs font-medium text-ink-500">
+          Sumber Penjanaan
+        </label>
+        <select
+          id="admin-social-generation-source"
+          name="generationSource"
+          defaultValue={filters.generationSource}
+          className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
+        >
+          {ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS.map((value) => (
+            <option key={value} value={value}>
+              {GENERATION_SOURCE_LABELS[value]}
             </option>
           ))}
         </select>
@@ -164,7 +191,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
         </select>
       </div>
 
-      <div className="col-span-2 flex items-center gap-3 sm:col-span-3 lg:col-span-6">
+      <div className="col-span-2 flex items-center gap-3 sm:col-span-3 lg:col-span-7">
         <button
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
