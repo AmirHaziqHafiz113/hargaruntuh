@@ -24,4 +24,5 @@ export const adminNav: AdminNavItem[] = [
   { label: "Social", href: "/admin/social", enabled: true },
   { label: "Alerts", href: "/admin/alerts", enabled: true },
   { label: "Clicks", href: "/admin/clicks", enabled: false },
+  { label: "Operations", href: "/admin/operations", enabled: true },
 ];

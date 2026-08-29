@@ -13,16 +13,21 @@
  * runtime types to do its job: it takes no parameters from the triggering
  * event at all. All business logic lives in runDueSources()
  * (src/operations/scheduler/run-due-sources.ts); this function only calls
- * it and logs a safe summary.
+ * it, logs a safe summary, and records operational health (best-effort —
+ * recordSchedulerTick can never throw, so it can never change this
+ * function's own outcome; see src/operations/monitoring/scheduler-tick-recorder.ts).
  */
 
 import "server-only";
 
 import { formatSchedulerSummaryLine } from "./log-summary";
 import { runDueSources } from "./run-due-sources";
+import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-recorder";
 
 export async function handleCloudflareScheduledEvent(): Promise<void> {
   const result = await runDueSources();
+
+  await recordSchedulerTick(result);
 
   if (result.status === "error") {
     console.error("[scheduler] Cheapskit scheduler invocation failed to load candidate sources.");

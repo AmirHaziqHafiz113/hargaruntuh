@@ -11,11 +11,14 @@ import "server-only";
 
 import type { ImportRunStatus } from "@/ingestion/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { recordOperationalEvent } from "@/operations/monitoring/record-event";
 
 import { isStaleImportRun, type StaleCheckInput } from "./stale";
 
 export interface RunControlSnapshot extends StaleCheckInput {
   cancellationRequestedAt: string | null;
+  /** Needed only to attribute a source_recovered operational event — see recoverStuckRun. */
+  dataSourceId: string;
 }
 
 export type LoadRunControlSnapshotResult =
@@ -28,7 +31,7 @@ export async function loadRunControlSnapshot(runId: string): Promise<LoadRunCont
   try {
     const { data, error } = await supabaseAdmin
       .from("import_runs")
-      .select("status, started_at, heartbeat_at, cancellation_requested_at")
+      .select("status, started_at, heartbeat_at, cancellation_requested_at, data_source_id")
       .eq("id", runId)
       .maybeSingle();
 
@@ -47,6 +50,7 @@ export async function loadRunControlSnapshot(runId: string): Promise<LoadRunCont
       started_at: string;
       heartbeat_at: string | null;
       cancellation_requested_at: string | null;
+      data_source_id: string;
     };
 
     return {
@@ -56,6 +60,7 @@ export async function loadRunControlSnapshot(runId: string): Promise<LoadRunCont
         startedAt: row.started_at,
         heartbeatAt: row.heartbeat_at,
         cancellationRequestedAt: row.cancellation_requested_at,
+        dataSourceId: row.data_source_id,
       },
     };
   } catch (error) {
@@ -114,7 +119,20 @@ export async function recoverStuckRun(runId: string, fresh: RunControlSnapshot):
       return "error";
     }
 
-    return (data ?? []).length > 0 ? "recovered" : "no_longer_stale";
+    if ((data ?? []).length === 0) {
+      return "no_longer_stale";
+    }
+
+    // "always" strategy (dedup-policy.ts) — each recovery is a genuinely
+    // separate, meaningful action worth its own record.
+    await recordOperationalEvent({
+      eventType: "source_recovered",
+      sourceId: fresh.dataSourceId,
+      importRunId: runId,
+      summary: "Stuck import run recovered by an admin.",
+    });
+
+    return "recovered";
   } catch (error) {
     console.error("[recovery] recovery update threw:", error);
 

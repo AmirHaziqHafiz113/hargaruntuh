@@ -23,6 +23,7 @@ import { evaluateDeals } from "@/deals";
 import { runIngestion } from "@/ingestion";
 import { getRegisteredSource } from "@/ingestion/registry";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { recordOperationalEvent } from "@/operations/monitoring/record-event";
 
 import { interpretDealEvaluationResult, shouldEvaluateDealsAfterImport } from "./evaluation-policy";
 import { isOverlapConflict } from "./overlap";
@@ -99,6 +100,17 @@ export async function runRegisteredSource(sourceId: string): Promise<RunSourceRe
   const precondition = checkSourcePreconditions({ isActive: source.is_active, slug: source.slug });
 
   if (precondition !== null) {
+    if (precondition === "source_not_configured") {
+      // Cooldown-deduped (dedup-policy.ts) — an unconfigured source stays
+      // unconfigured across every 5-minute tick until fixed, so this never
+      // floods the log the way an un-deduped insert here would.
+      await recordOperationalEvent({
+        eventType: "source_not_configured",
+        sourceId: source.id,
+        summary: `Source "${source.name}" is active but not yet configured to run.`,
+      });
+    }
+
     return { status: "error", reason: precondition, inFlightRunId: null };
   }
 
@@ -136,6 +148,22 @@ export async function runRegisteredSource(sourceId: string): Promise<RunSourceRe
     return { status: "error", reason: "source_busy", inFlightRunId };
   }
 
+  if (ingestionResult.status === "failed") {
+    // once_per_run-deduped by import_run_id — a retry creates a new run
+    // (new id), so this can never suppress a genuinely new failure.
+    await recordOperationalEvent({
+      eventType: "source_import_failed",
+      sourceId: source.id,
+      importRunId: ingestionResult.runId,
+      summary: `Import failed for "${source.name}".`,
+      metadata: {
+        received: ingestionResult.received,
+        processed: ingestionResult.processed,
+        errorCount: ingestionResult.errorCount,
+      },
+    });
+  }
+
   const dealEvaluation = shouldEvaluateDealsAfterImport(ingestionResult.status)
     ? await (async () => {
         try {
@@ -147,6 +175,15 @@ export async function runRegisteredSource(sourceId: string): Promise<RunSourceRe
         }
       })()
     : ({ status: "skipped" } as const);
+
+  if (dealEvaluation.status === "failed") {
+    await recordOperationalEvent({
+      eventType: "deal_evaluation_failed",
+      sourceId: source.id,
+      importRunId: ingestionResult.runId,
+      summary: `Deal evaluation failed after a successful import for "${source.name}".`,
+    });
+  }
 
   return {
     status: "ok",
