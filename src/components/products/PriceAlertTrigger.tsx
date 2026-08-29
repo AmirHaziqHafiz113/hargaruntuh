@@ -3,6 +3,7 @@
 import { useActionState, useState } from "react";
 
 import { describeTargetPriceStatus } from "@/alerts/target-price";
+import { TurnstileWidget } from "@/components/security/TurnstileWidget";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import { createPriceAlertAction } from "@/lib/alerts/actions";
 import { IDLE_CREATE_PRICE_ALERT_STATE } from "@/lib/alerts/types";
@@ -24,6 +25,18 @@ interface PriceAlertTriggerProps {
    * since a client value can't be trusted for that.
    */
   deliveryConfigured: boolean;
+  /**
+   * From src/security/turnstile/config.ts's getTurnstileSiteKey(), read
+   * server-side and passed down — null in every environment today (see
+   * that module's own doc). The Turnstile widget only renders, and is only
+   * required before submit, when BOTH this AND deliveryConfigured are
+   * truthy (task's own "use it initially for the Price Alert form only
+   * when: price alert delivery configured AND Turnstile configured"). The
+   * REAL gate is still createOrRenewPriceAlert's own independent
+   * isTurnstileConfigured() + verify() check — never trust this prop as
+   * the actual boundary.
+   */
+  turnstileSiteKey: string | null;
 }
 
 /**
@@ -45,11 +58,21 @@ interface PriceAlertTriggerProps {
  * shows a factual "coming soon" state (dictionary.deliveryUnavailable*)
  * rather than pretending a confirmation email was sent.
  */
-export function PriceAlertTrigger({ productId, currentPrice, siteName, dictionary, deliveryConfigured }: PriceAlertTriggerProps) {
+export function PriceAlertTrigger({
+  productId,
+  currentPrice,
+  siteName,
+  dictionary,
+  deliveryConfigured,
+  turnstileSiteKey,
+}: PriceAlertTriggerProps) {
   const [open, setOpen] = useState(false);
   const [triggerMode, setTriggerMode] = useState<TriggerMode>("any_price_drop");
   const [targetPriceInput, setTargetPriceInput] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
   const [state, formAction, isPending] = useActionState(createPriceAlertAction, IDLE_CREATE_PRICE_ALERT_STATE);
+
+  const turnstileRequired = deliveryConfigured && turnstileSiteKey !== null;
 
   if (!open) {
     return (
@@ -100,6 +123,7 @@ export function PriceAlertTrigger({ productId, currentPrice, siteName, dictionar
         ) : (
           <form action={formAction} className="space-y-3">
             <input type="hidden" name="productId" value={productId} />
+            <input type="hidden" name="turnstileToken" value={turnstileToken} />
 
             <div>
               <h3 className="text-base font-bold text-ink-900">{dictionary.modalHeading}</h3>
@@ -187,12 +211,20 @@ export function PriceAlertTrigger({ productId, currentPrice, siteName, dictionar
 
             <p className="text-xs text-ink-400">{dictionary.notInstantNote}</p>
 
+            {turnstileRequired && turnstileSiteKey !== null ? (
+              <TurnstileWidget
+                siteKey={turnstileSiteKey}
+                onToken={setTurnstileToken}
+                onExpire={() => setTurnstileToken("")}
+              />
+            ) : null}
+
             {state.status === "error" ? <p className="text-xs text-red-400">{state.message}</p> : null}
 
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="submit"
-                disabled={isPending}
+                disabled={isPending || (turnstileRequired && turnstileToken.length === 0)}
                 className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
               >
                 {isPending ? dictionary.submitPending : dictionary.submitButton}

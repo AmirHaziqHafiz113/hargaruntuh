@@ -34,6 +34,11 @@ export async function createPriceAlertAction(
   const productId = readString(formData, "productId");
   const triggerMode = readString(formData, "triggerMode") as PriceAlertTriggerMode;
   const targetPriceRaw = readString(formData, "targetPrice");
+  // Written by TurnstileWidget (src/components/security/TurnstileWidget.tsx)
+  // into a hidden input of this same name — see PriceAlertTrigger.tsx.
+  // Empty whenever the widget never rendered (Turnstile not configured),
+  // which is every environment today.
+  const turnstileToken = readString(formData, "turnstileToken");
 
   const targetPrice = triggerMode === "target_price" ? Number(targetPriceRaw) : undefined;
 
@@ -43,6 +48,7 @@ export async function createPriceAlertAction(
     listingId: null,
     triggerMode,
     targetPrice,
+    turnstileToken,
   });
 
   switch (result.status) {
@@ -54,6 +60,12 @@ export async function createPriceAlertAction(
       return { status: "error", message: "Product not found." };
     case "unavailable":
       return { status: "unavailable" };
+    case "verification_failed":
+      // Deliberately folded into the same generic "error" shape the UI
+      // already renders inline (see PriceAlertTrigger.tsx) — never a
+      // distinct FormState/UI variant, since "please complete the
+      // verification and try again" needs no dedicated screen.
+      return { status: "error", message: "Verification failed. Please try again." };
     case "error":
       return { status: "error", message: "Something went wrong. Please try again." };
   }

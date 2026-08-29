@@ -14,7 +14,26 @@
   "assets": {
     "directory": "dist/client",
     "not_found_handling": "none",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    // Without this, Cloudflare serves a matching static asset directly and
+    // NEVER invokes worker/index.ts's fetch() at all — which is exactly
+    // why the homepage ("/", statically/ISR-rendered) wasn't receiving
+    // security headers applied there (see src/security/headers.ts). "/**"
+    // routes every request through the Worker first (so
+    // applySecurityHeaders() always runs); "!/_next/static/**" and
+    // "!/brand/**" are negative exceptions that keep TRUE static,
+    // content-hashed/rarely-changing assets on Cloudflare's direct,
+    // Worker-free asset-serving fast path — unaffected by this change,
+    // same cost/caching as before. When routed here, vinext's own request
+    // pipeline (app-router-entry.ts) still resolves a static/ISR page via
+    // this same `env.ASSETS` binding internally, so nothing about how
+    // those responses are BUILT changes — only that every response,
+    // however it was built, passes through this Worker once before being
+    // returned. Rule syntax/semantics (leading "/", "!/" negation,
+    // gitignore-style glob matching via the `ignore` package) verified
+    // directly against node_modules/wrangler's own parseStaticRouting
+    // implementation before choosing this pattern set.
+    "run_worker_first": ["/**", "!/_next", "!/_next/static", "!/_next/static/**", "!/brand", "!/brand/**"]
   },
 
   "cache": {

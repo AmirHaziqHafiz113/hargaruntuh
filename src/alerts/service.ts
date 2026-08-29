@@ -13,20 +13,42 @@
  * an anonymous visitor's own subscription.
  *
  * -----------------------------------------------------------------------------
- * Rate limiting — documented boundary, not implemented here
+ * Rate limiting — now wired to the generic public-actions boundary
  * -----------------------------------------------------------------------------
- * This task explicitly asks for "a clean boundary now" rather than real
- * enforcement (actual Cloudflare rate limiting is future work). That
- * boundary is `checkAlertCreationRateLimit` below: every call to
- * `createOrRenewPriceAlert` goes through it first, and today it always
- * allows the request. Swapping in Cloudflare's Rate Limiting binding later
- * is a one-function change at that single call site — nothing else in this
- * module, or any caller of it, needs to change.
+ * `checkAlertCreationRateLimit` below is the SAME boundary/call-site name
+ * this module has always used, but its implementation now delegates to
+ * src/security/public-actions/ — the generic PublicActionRateLimiter
+ * interface plus the `price_alert_create` policy
+ * (src/security/public-actions/policies.ts), rather than a hardcoded
+ * always-true stub. The default implementation backing it
+ * (InMemoryRateLimiter) is NOT production-ready on Cloudflare Workers (see
+ * that class's own doc — every isolate has its own memory) — swapping in a
+ * real Cloudflare-backed implementation later is a one-line change to
+ * `defaultRateLimiter` below, nothing else in this module or any caller
+ * needs to change.
+ *
+ * -----------------------------------------------------------------------------
+ * Human verification (Turnstile) — foundation only, never live today
+ * -----------------------------------------------------------------------------
+ * `isTurnstileConfigured()` is checked immediately after the delivery gate,
+ * for the same reason: TURNSTILE_SITE_KEY/TURNSTILE_SECRET_KEY are
+ * deliberately never set anywhere in this codebase, so this always returns
+ * `unavailable` today too — Turnstile's absence must never accidentally
+ * enable alert creation once email delivery itself eventually IS
+ * configured; both gates must hold, exactly the same AND the public UI
+ * boundary uses to decide whether to even render the widget (see
+ * PriceAlertTrigger.tsx / src/app/(public)/products/[slug]/page.tsx).
  */
 
 import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { InMemoryRateLimiter } from "@/security/public-actions/in-memory-rate-limiter";
+import { RATE_LIMIT_POLICIES } from "@/security/public-actions/policies";
+import type { PublicActionRateLimiter } from "@/security/public-actions/rate-limiter";
+import type { HumanVerificationProvider } from "@/security/public-actions/human-verification";
+import { isTurnstileConfigured } from "@/security/turnstile/config";
+import { CloudflareTurnstileProvider } from "@/security/turnstile/provider";
 
 import { computeConfirmationExpiry } from "./confirmation";
 import { isTokenConfirmable, isUnsubscribeTokenValid, shouldTransitionToUnsubscribed } from "./confirmation-decision";
@@ -44,14 +66,20 @@ import { PRICE_ALERT_TRIGGER_MODES, type PriceAlertStatus, type PriceAlertTrigge
 
 export type RateLimitDecision = { allowed: true } | { allowed: false; reason: string };
 
-/**
- * Always allows today — a deliberate, explicit no-op, not an accidental
- * gap. `email`/`now` are already part of the signature so a real
- * implementation (Cloudflare's Rate Limiting binding, keyed by IP and/or
- * normalized email) can be dropped in without touching any call site.
- */
-export function checkAlertCreationRateLimit(_email: string, _now: Date = new Date()): RateLimitDecision {
-  return { allowed: true };
+const defaultRateLimiter: PublicActionRateLimiter = new InMemoryRateLimiter();
+
+/** Keyed by normalized email (see RATE_LIMIT_POLICIES.price_alert_create's own doc for why email, not IP). */
+export async function checkAlertCreationRateLimit(
+  email: string,
+  now: Date = new Date(),
+  limiter: PublicActionRateLimiter = defaultRateLimiter
+): Promise<RateLimitDecision> {
+  const result = await limiter.checkAndConsume(
+    { action: "price_alert_create", identifier: email, now },
+    RATE_LIMIT_POLICIES.price_alert_create
+  );
+
+  return result.allowed ? { allowed: true } : { allowed: false, reason: result.reason ?? "rate_limited" };
 }
 
 // -----------------------------------------------------------------------------
@@ -66,6 +94,14 @@ export interface CreatePriceAlertInput {
   triggerMode: PriceAlertTriggerMode;
   /** Required (and validated) when triggerMode is "target_price"; must be absent otherwise. */
   targetPrice?: number | null;
+  /**
+   * The raw Turnstile token from the client widget, if one was rendered
+   * (see PriceAlertTrigger.tsx — only rendered when delivery AND Turnstile
+   * are both configured, which is never true today). Never persisted
+   * anywhere by this module — verify() consumes it once and it is
+   * discarded.
+   */
+  turnstileToken?: string | null;
 }
 
 /**
@@ -83,8 +119,10 @@ export type CreatePriceAlertResult =
   | { status: "ok" }
   | { status: "invalid"; reason: string }
   | { status: "not_found" }
-  /** No real email provider is configured (src/alerts/delivery-config.ts) — this task's own "do not create unusable pending alerts" / "display a factual coming-soon state" requirement. Checked FIRST, before any database write. */
+  /** No real email provider is configured (src/alerts/delivery-config.ts), OR Turnstile is not configured (src/security/turnstile/config.ts) — this task's own "do not create unusable pending alerts" / "display a factual coming-soon state" requirement. Checked FIRST, before any database write. */
   | { status: "unavailable" }
+  /** The Turnstile challenge was missing, invalid, expired, or could not be verified — distinct from "unavailable" (the feature isn't live at all): here, the visitor attempted it and it did not pass. Reveals nothing about the submitted email/product. */
+  | { status: "verification_failed" }
   | { status: "error" };
 
 interface ProductAlertContext {
@@ -205,12 +243,20 @@ async function findExistingAlert(
 export async function createOrRenewPriceAlert(
   input: CreatePriceAlertInput,
   sender: NotificationSender = new DevNotificationSender(),
-  now: Date = new Date()
+  now: Date = new Date(),
+  verifier: HumanVerificationProvider = new CloudflareTurnstileProvider()
 ): Promise<CreatePriceAlertResult> {
   // Checked FIRST, before any validation or database write — an alert
   // nobody could ever confirm (no confirmation email could be sent) must
   // never be written at all. See src/alerts/delivery-config.ts's own doc.
   if (!isPriceAlertDeliveryConfigured()) {
+    return { status: "unavailable" };
+  }
+
+  // Same "checked before any validation or write" urgency as the delivery
+  // gate above — see this function's own module doc on why Turnstile's
+  // absence must never accidentally enable alert creation.
+  if (!isTurnstileConfigured()) {
     return { status: "unavailable" };
   }
 
@@ -238,7 +284,17 @@ export async function createOrRenewPriceAlert(
     return { status: "invalid", reason: "A target price is only valid for the target-price alert type." };
   }
 
-  const rateLimit = checkAlertCreationRateLimit(email, now);
+  // Turnstile verification occurs before the rate-limit check and before
+  // any database write (task's own ordering: verify Turnstile -> rate-limit
+  // check -> alert service). Reveals nothing about the submitted
+  // email/product either way.
+  const verification = await verifier.verify(input.turnstileToken, now);
+
+  if (!verification.allowed) {
+    return { status: "verification_failed" };
+  }
+
+  const rateLimit = await checkAlertCreationRateLimit(email, now);
 
   if (!rateLimit.allowed) {
     // Same generic "ok" as every other non-enumerable outcome — a
@@ -390,6 +446,52 @@ interface PendingConfirmationRow {
  * itself activate anything or consume the token. See confirmPriceAlert
  * below for the actual, POST-only mutation.
  */
+const GLOBAL_BUDGET_IDENTIFIER = "global";
+
+/**
+ * A global (not per-visitor — see RATE_LIMIT_POLICIES.alert_confirm_attempt
+ * /alert_unsubscribe_attempt's own doc for why: no visitor-identity signal
+ * is captured anywhere in this codebase today) budget on token LOOKUP
+ * attempts, checked BEFORE the real database lookup runs — every attempt
+ * consumes one unit regardless of whether the token turns out valid or
+ * invalid, the same standard "N requests per window" shape every rate
+ * limiter in this codebase's own admin/social areas already uses.
+ *
+ * This IS shared with legitimate confirm/unsubscribe traffic, deliberately:
+ * the alternative (consuming only on invalid attempts) can never actually
+ * DENY a sustained brute-force campaign, only count it — a limiter that
+ * never denies anything is not a rate limiter. The budget (30 attempts per
+ * 5 minutes, site-wide) is sized generously enough that realistic
+ * legitimate traffic on this site essentially never trips it — see
+ * policies.ts's own reasoning; task's own "unsubscribe must always remain
+ * accessible" is honored by that generosity, not by exempting valid
+ * attempts from the count.
+ *
+ * Fails OPEN on its own error (limiter unavailable/throws): a
+ * defense-in-depth check must never itself become the reason a legitimate
+ * visitor's confirm/unsubscribe fails. Defense-in-depth on top of the
+ * 256-bit token space (src/alerts/tokens.ts), not the primary defense —
+ * that space alone already makes brute force computationally infeasible.
+ */
+async function checkTokenAttemptBudget(
+  action: "alert_confirm_attempt" | "alert_unsubscribe_attempt",
+  now: Date,
+  limiter: PublicActionRateLimiter = defaultRateLimiter
+): Promise<boolean> {
+  try {
+    const result = await limiter.checkAndConsume(
+      { action, identifier: GLOBAL_BUDGET_IDENTIFIER, now },
+      RATE_LIMIT_POLICIES[action]
+    );
+
+    return result.allowed;
+  } catch (error) {
+    console.error(`[alerts-service] token-attempt budget check threw (${action}):`, error);
+
+    return true;
+  }
+}
+
 async function loadConfirmableAlert(rawToken: string, now: Date): Promise<PendingConfirmationRow | null> {
   const hash = await hashAlertToken(rawToken);
 
@@ -437,6 +539,13 @@ export async function checkConfirmationToken(rawToken: string, now: Date = new D
     return { status: "invalid" };
   }
 
+  if (!(await checkTokenAttemptBudget("alert_confirm_attempt", now))) {
+    // Same generic response as a genuinely unrecognized token — never
+    // distinguishable from "rate limited" (see checkTokenAttemptBudget's
+    // own doc).
+    return { status: "invalid" };
+  }
+
   try {
     const row = await loadConfirmableAlert(rawToken, now);
 
@@ -459,6 +568,10 @@ export async function checkConfirmationToken(rawToken: string, now: Date = new D
  */
 export async function confirmPriceAlert(rawToken: string, now: Date = new Date()): Promise<ConfirmPriceAlertResult> {
   if (rawToken.length === 0) {
+    return { status: "invalid" };
+  }
+
+  if (!(await checkTokenAttemptBudget("alert_confirm_attempt", now))) {
     return { status: "invalid" };
   }
 
@@ -527,6 +640,10 @@ interface UnsubscribeEventRow {
  */
 export async function unsubscribePriceAlert(rawToken: string, now: Date = new Date()): Promise<UnsubscribePriceAlertResult> {
   if (rawToken.length === 0) {
+    return { status: "invalid" };
+  }
+
+  if (!(await checkTokenAttemptBudget("alert_unsubscribe_attempt", now))) {
     return { status: "invalid" };
   }
 

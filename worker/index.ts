@@ -15,8 +15,22 @@
  * cannot resolve). Beyond that header injection, normal Next.js request
  * behavior is unchanged — the (possibly modified) Request is handed to
  * handler.fetch() exactly as before, which already wraps it in
- * `runWithExecutionContext()` internally (see app-router-entry.ts), so no
- * additional wrapping belongs here.
+ * `runWithExecutionContext()` internally (see app-router-entry.ts).
+ *
+ * The RESPONSE handler.fetch() produces is wrapped once more —
+ * applySecurityHeaders() (src/security/headers.ts) — before being
+ * returned, so every response this Worker ever sends (pages, Route
+ * Handlers like /go/[listingId], and — once routed here at all, see
+ * wrangler.jsonc's `assets.run_worker_first` — static-asset responses too)
+ * carries the same security headers, regardless of which internal vinext
+ * code path built it. This is now the SINGLE source of truth for these
+ * headers: next.config.ts no longer declares its own `headers()` (see
+ * src/security/headers.ts's own doc for why that config-based approach
+ * left real gaps — it never reached Route Handlers or Cloudflare
+ * Assets-served responses at all). applySecurityHeaders() only reads
+ * status/headers/body off the Response and constructs a new one — it never
+ * awaits or reads the body itself, so this cannot break streaming or
+ * buffer a large response in memory.
  *
  * scheduled() only calls runScheduledTick(), which is the tested boundary
  * around the existing Cheapskit scheduler (src/operations/scheduler/). No
@@ -27,16 +41,18 @@ import type { ExecutionContextLike } from "vinext/shims/request-context";
 
 import { withTrustedCountryHeader, type CloudflareRequestProperties } from "@/i18n/cloudflare-request";
 import { runScheduledTick } from "@/operations/scheduler/run-scheduled-tick";
+import { applySecurityHeaders } from "@/security/headers";
 
 /** Minimal structural type for the Workers-runtime-only `cf` property Cloudflare attaches to an incoming Request — @cloudflare/workers-types is not installed (same convention already used for ExecutionContextLike). */
 type IncomingRequest = Request & { cf?: CloudflareRequestProperties };
 type FetchArgs = Parameters<typeof handler.fetch>;
 
 const worker = {
-  fetch(request: IncomingRequest, env: FetchArgs[1], ctx: FetchArgs[2]) {
+  async fetch(request: IncomingRequest, env: FetchArgs[1], ctx: FetchArgs[2]) {
     const trustedRequest = withTrustedCountryHeader(request, request.cf);
+    const response = await handler.fetch(trustedRequest, env, ctx);
 
-    return handler.fetch(trustedRequest, env, ctx);
+    return applySecurityHeaders(response);
   },
 
   scheduled(_controller: unknown, _env: unknown, ctx: ExecutionContextLike) {

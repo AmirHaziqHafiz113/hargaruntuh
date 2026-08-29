@@ -29,6 +29,7 @@ import {
 import { selectPrimaryListing } from "@/lib/products/selection";
 import { selectLowestActiveListingPrice } from "@/alerts/lowest-price";
 import { isPriceAlertDeliveryConfigured } from "@/alerts/delivery-config";
+import { getTurnstileSiteKey } from "@/security/turnstile/config";
 import type { PublicProduct, PublicProductListing } from "@/lib/products/types";
 import { buildOpenGraph, buildTwitter, canonicalAlternates } from "@/lib/seo/metadata";
 import { buildBreadcrumbSchema, buildProductSchema, serializeJsonLd } from "@/lib/seo/schema";
@@ -324,6 +325,7 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
                   siteName={siteConfig.name}
                   dictionary={dictionary.priceAlert}
                   deliveryConfigured={isPriceAlertDeliveryConfigured()}
+                  turnstileSiteKey={getTurnstileSiteKey()}
                 />
               </div>
             ) : null}
