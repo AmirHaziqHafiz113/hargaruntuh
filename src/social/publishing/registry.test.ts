@@ -1,8 +1,34 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { socialPublisherRegistry, type SocialPublisher } from "@/social/publisher";
 
+const { isXPublisherConfiguredMock, createXPublisherMock, isThreadsPublisherConfiguredMock, createThreadsPublisherMock } = vi.hoisted(
+  () => ({
+    isXPublisherConfiguredMock: vi.fn(),
+    createXPublisherMock: vi.fn(),
+    isThreadsPublisherConfiguredMock: vi.fn(),
+    createThreadsPublisherMock: vi.fn(),
+  })
+);
+
+vi.mock("../providers/x", () => ({
+  isXPublisherConfigured: isXPublisherConfiguredMock,
+  createXPublisher: createXPublisherMock,
+}));
+
+vi.mock("../providers/threads", () => ({
+  isThreadsPublisherConfigured: isThreadsPublisherConfiguredMock,
+  createThreadsPublisher: createThreadsPublisherMock,
+}));
+
 import { getSocialPublisher } from "./registry";
+
+beforeEach(() => {
+  isXPublisherConfiguredMock.mockReturnValue(false);
+  createXPublisherMock.mockReset();
+  isThreadsPublisherConfiguredMock.mockReturnValue(false);
+  createThreadsPublisherMock.mockReset();
+});
 
 afterEach(() => {
   // socialPublisherRegistry is a shared module-level singleton — undo any
@@ -67,5 +93,51 @@ describe("getSocialPublisher — a real registered publisher takes priority over
     socialPublisherRegistry.register(fake);
 
     expect(getSocialPublisher("x")).toBe(fake);
+  });
+});
+
+describe("getSocialPublisher — chooses the real X publisher when configured", () => {
+  it("constructs a real XPublisher via createXPublisher() when isXPublisherConfigured() is true", () => {
+    const fakeXPublisher = { platform: "x" as const, publish: vi.fn() };
+    isXPublisherConfiguredMock.mockReturnValue(true);
+    createXPublisherMock.mockReturnValue(fakeXPublisher);
+
+    const publisher = getSocialPublisher("x");
+
+    expect(createXPublisherMock).toHaveBeenCalledTimes(1);
+    expect(publisher).toBe(fakeXPublisher);
+  });
+});
+
+describe("getSocialPublisher — chooses the real Threads publisher when configured", () => {
+  it("constructs a real ThreadsPublisher via createThreadsPublisher() when isThreadsPublisherConfigured() is true", () => {
+    const fakeThreadsPublisher = { platform: "threads" as const, publish: vi.fn() };
+    isThreadsPublisherConfiguredMock.mockReturnValue(true);
+    createThreadsPublisherMock.mockReturnValue(fakeThreadsPublisher);
+
+    const publisher = getSocialPublisher("threads");
+
+    expect(createThreadsPublisherMock).toHaveBeenCalledTimes(1);
+    expect(publisher).toBe(fakeThreadsPublisher);
+  });
+});
+
+describe("getSocialPublisher — falls back to unavailable when not configured", () => {
+  it("does not construct a real X publisher when isXPublisherConfigured() is false", () => {
+    isXPublisherConfiguredMock.mockReturnValue(false);
+
+    const publisher = getSocialPublisher("x");
+
+    expect(createXPublisherMock).not.toHaveBeenCalled();
+    expect(publisher?.platform).toBe("x");
+  });
+
+  it("does not construct a real Threads publisher when isThreadsPublisherConfigured() is false", () => {
+    isThreadsPublisherConfiguredMock.mockReturnValue(false);
+
+    const publisher = getSocialPublisher("threads");
+
+    expect(createThreadsPublisherMock).not.toHaveBeenCalled();
+    expect(publisher?.platform).toBe("threads");
   });
 });

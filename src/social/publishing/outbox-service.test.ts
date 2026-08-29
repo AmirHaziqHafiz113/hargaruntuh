@@ -74,6 +74,17 @@ describe("processDueSocialPosts — feature gate OFF", () => {
     expect(loadDueSocialPostCandidatesMock).not.toHaveBeenCalled();
     expect(claimSocialPostForPublishingMock).not.toHaveBeenCalled();
   });
+
+  it("never calls publish(), even when the registry would resolve a configured, working provider", async () => {
+    isSocialPublishingEnabledMock.mockReturnValue(false);
+    const configuredPublisher = { platform: "x", publish: vi.fn().mockResolvedValue({ success: true }) };
+    getSocialPublisherMock.mockReturnValue(configuredPublisher);
+    loadDueSocialPostCandidatesMock.mockResolvedValue([CANDIDATE]);
+
+    await processDueSocialPosts(NOW);
+
+    expect(configuredPublisher.publish).not.toHaveBeenCalled();
+  });
 });
 
 describe("processDueSocialPosts — successful publish transition", () => {

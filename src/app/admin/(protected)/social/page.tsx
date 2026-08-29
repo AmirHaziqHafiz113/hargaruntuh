@@ -3,10 +3,12 @@ import type { Metadata } from "next";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminSocialFilterForm } from "@/components/admin/social/AdminSocialFilterForm";
 import { AdminSocialTable } from "@/components/admin/social/AdminSocialTable";
+import { SocialProviderReadinessCard } from "@/components/admin/social/SocialProviderReadinessCard";
 import { DealPagination } from "@/components/deals/DealPagination";
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { parseAdminSocialFilters } from "@/lib/admin/social/filters";
 import { getAdminSocialPostsPage, getAdminSocialSummary } from "@/lib/admin/social/queries";
+import { getSocialProviderReadiness } from "@/social/publishing/readiness";
 
 export const metadata: Metadata = {
   title: "Admin Social Posts",
@@ -35,12 +37,14 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
   ]);
 
   const summary = summaryResult.status === "ok" ? summaryResult.summary : null;
+  const providerReadiness = getSocialProviderReadiness();
 
   const hasActiveFilters =
     filters.query.length > 0 ||
     filters.status !== "all" ||
     filters.platform !== "all" ||
     filters.generationSource !== "all" ||
+    filters.retry !== "all" ||
     filters.marketplaceSlug !== undefined ||
     filters.dealId !== undefined;
 
@@ -64,6 +68,8 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
           { label: "Gagal", metric: summary ? { status: "ok", value: summary.failed } : { status: "error" } },
         ]}
       />
+
+      <SocialProviderReadinessCard readiness={providerReadiness} />
 
       <AdminSocialFilterForm filters={filters} />
 
