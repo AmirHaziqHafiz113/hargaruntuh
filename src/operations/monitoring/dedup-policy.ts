@@ -61,6 +61,7 @@ export function dedupStrategyFor(eventType: OperationalEventType): DedupStrategy
     case "source_recovered":
     case "social_publish_failed":
     case "notification_delivery_failed":
+    case "social_publishing_recovered":
     default:
       return { kind: "always" };
   }

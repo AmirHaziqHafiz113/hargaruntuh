@@ -12,6 +12,7 @@ describe("parseAdminSocialFilters — defaults", () => {
       status: "all",
       platform: "all",
       generationSource: "all",
+      retry: "all",
       marketplaceSlug: undefined,
       dealId: undefined,
       sort: DEFAULT_ADMIN_SOCIAL_SORT,
@@ -86,6 +87,20 @@ describe("parseAdminSocialFilters — generation source filter (task: automatic 
   });
 });
 
+describe("parseAdminSocialFilters — retry filter (task: social publishing outbox)", () => {
+  it("accepts 'retry_pending'", () => {
+    expect(parseAdminSocialFilters({ retry: "retry_pending" }).retry).toBe("retry_pending");
+  });
+
+  it("falls back to 'all' for an unrecognized value", () => {
+    expect(parseAdminSocialFilters({ retry: "yes" }).retry).toBe("all");
+  });
+
+  it("defaults to 'all' when absent", () => {
+    expect(parseAdminSocialFilters({}).retry).toBe("all");
+  });
+});
+
 describe("parseAdminSocialFilters — search query", () => {
   it("trims and collapses whitespace", () => {
     expect(parseAdminSocialFilters({ q: "  gaming   monitor  " }).query).toBe("gaming monitor");
@@ -99,6 +114,7 @@ describe("parseAdminSocialFilters — params preserved together", () => {
       status: "approved",
       platform: "facebook",
       generationSource: "automated",
+      retry: "retry_pending",
       marketplace: "shopee",
       sort: "scheduled-soonest",
       page: "3",
@@ -110,6 +126,7 @@ describe("parseAdminSocialFilters — params preserved together", () => {
       status: "approved",
       platform: "facebook",
       generationSource: "automated",
+      retry: "retry_pending",
       marketplaceSlug: "shopee",
       dealId: undefined,
       sort: "scheduled-soonest",

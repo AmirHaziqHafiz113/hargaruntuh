@@ -32,6 +32,21 @@ export const ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS = ["all", "manual", "automat
 export type AdminSocialGenerationSourceFilter = (typeof ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS)[number];
 
 /**
+ * "failed" and "publishing" (task section 14's other two suggested
+ * filters) are already the existing `status` filter's own values — this
+ * is the one genuinely NEW filter dimension: a `failed` row with a
+ * publish_next_attempt_at set (an automatic retry is still scheduled) vs.
+ * one without (non-retryable, or its attempt cap was reached — see
+ * src/social/publishing/retry-policy.ts). Meaningless combined with a
+ * status other than "failed"; queries.ts applies it as a plain column
+ * filter regardless, since an admin who selects it without also filtering
+ * status="failed" simply gets zero rows outside "failed" anyway (nothing
+ * else ever has publish_next_attempt_at set).
+ */
+export const ADMIN_SOCIAL_RETRY_FILTERS = ["all", "retry_pending"] as const;
+export type AdminSocialRetryFilter = (typeof ADMIN_SOCIAL_RETRY_FILTERS)[number];
+
+/**
  * "product-name" is deliberately NOT offered: sorting the top-level
  * `social_posts` rows by a NESTED `product.name` column hits the same
  * PostgREST limitation src/lib/deals/public-deals.ts already documented and
@@ -53,6 +68,7 @@ export interface AdminSocialFilters {
   status: AdminSocialStatusFilter;
   platform: AdminSocialPlatformFilter;
   generationSource: AdminSocialGenerationSourceFilter;
+  retry: AdminSocialRetryFilter;
   marketplaceSlug?: string;
   /**
    * Not exposed in the filter form UI — set only via `?dealId=` from the
@@ -86,6 +102,20 @@ export interface AdminSocialPostRow {
   marketplaceSlug: string;
   dealScore: number;
   dealStatus: string;
+  /** Publish attempts made so far — src/social/publishing/*. Reuses `social_posts.attempt_count` (0002). */
+  attemptCount: number;
+  /** When an automatic retry is next due, if one is scheduled — null means no automatic retry is pending (non-retryable failure, or the attempt cap was reached). */
+  publishNextAttemptAt: string | null;
+  /** Non-null only while status is `publishing` — when this is older than src/social/publishing/config.ts's STALE_PUBLISHING_THRESHOLD_MINUTES, `isStalePublishing` below is true. */
+  publishingStartedAt: string | null;
+  /** True when this row's own `publishing` claim looks stuck (task section 14's "publishing/stuck indicator") — computed server-side in queries.ts against the query's own clock read, never derived client-side. */
+  isStalePublishing: boolean;
+  externalPostId: string | null;
+  externalPostUrl: string | null;
+  /** Short machine code — see src/social/publisher.ts's PublishErrorCode. Null unless the most recent attempt failed. */
+  publishErrorCode: string | null;
+  /** Safe, human summary of the most recent failure — reuses `social_posts.last_error` (0002). Null unless the most recent attempt failed. */
+  lastError: string | null;
 }
 
 export type AdminSocialPageResult =

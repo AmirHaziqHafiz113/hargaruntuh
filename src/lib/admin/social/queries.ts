@@ -27,6 +27,7 @@ import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { buildContainsPattern, splitSearchWords } from "@/lib/products/search-query";
+import { isStalePublishing } from "@/social/publishing/stale-detection";
 import type { SocialGenerationSource, SocialPostStatus } from "@/social/types";
 
 import {
@@ -165,6 +166,13 @@ function buildAdminSocialSelect(filterByMarketplace: boolean): string {
     published_at,
     content_version,
     generation_source,
+    attempt_count,
+    publish_next_attempt_at,
+    publishing_started_at,
+    external_post_id,
+    external_post_url,
+    publish_error_code,
+    last_error,
     created_at,
     updated_at,
     deal:deals!inner (
@@ -190,6 +198,13 @@ interface RawAdminSocialRow {
   published_at: string | null;
   content_version: number;
   generation_source: SocialGenerationSource;
+  attempt_count: number;
+  publish_next_attempt_at: string | null;
+  publishing_started_at: string | null;
+  external_post_id: string | null;
+  external_post_url: string | null;
+  publish_error_code: string | null;
+  last_error: string | null;
   created_at: string;
   updated_at: string;
   deal: {
@@ -202,7 +217,7 @@ interface RawAdminSocialRow {
   } | null;
 }
 
-function mapAdminSocialRow(row: RawAdminSocialRow): AdminSocialPostRow | null {
+function mapAdminSocialRow(row: RawAdminSocialRow, now: Date): AdminSocialPostRow | null {
   const listing = row.deal?.listing;
 
   if (!row.deal || !listing || !listing.marketplace || !listing.product) {
@@ -229,6 +244,14 @@ function mapAdminSocialRow(row: RawAdminSocialRow): AdminSocialPostRow | null {
     marketplaceSlug: listing.marketplace.slug,
     dealScore: toNumber(row.deal.score),
     dealStatus: row.deal.status,
+    attemptCount: row.attempt_count,
+    publishNextAttemptAt: row.publish_next_attempt_at,
+    publishingStartedAt: row.publishing_started_at,
+    isStalePublishing: isStalePublishing({ status: row.status, publishingStartedAt: row.publishing_started_at }, now),
+    externalPostId: row.external_post_id,
+    externalPostUrl: row.external_post_url,
+    publishErrorCode: row.publish_error_code,
+    lastError: row.last_error,
   };
 }
 
@@ -299,8 +322,9 @@ export async function getAdminSocialPostsPage(filters: AdminSocialFilters): Prom
       return { status: "error" };
     }
 
+    const now = new Date();
     const rows = (data ?? []) as unknown as RawAdminSocialRow[];
-    const posts = rows.map(mapAdminSocialRow).filter((row): row is AdminSocialPostRow => row !== null);
+    const posts = rows.map((row) => mapAdminSocialRow(row, now)).filter((row): row is AdminSocialPostRow => row !== null);
 
     return { status: "ok", posts, page, pageSize: filters.pageSize, total, totalPages };
   } catch (error) {
@@ -329,6 +353,9 @@ function applyFilters(query: any, filters: AdminSocialFilters, filterByMarketpla
   }
   if (filters.generationSource !== "all") {
     next = next.eq("generation_source", filters.generationSource);
+  }
+  if (filters.retry === "retry_pending") {
+    next = next.not("publish_next_attempt_at", "is", null);
   }
   if (filterByMarketplace) {
     next = next.eq("deal.listing.marketplace.slug", filters.marketplaceSlug);

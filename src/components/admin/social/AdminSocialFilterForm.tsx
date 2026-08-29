@@ -5,11 +5,13 @@ import {
   ADMIN_SOCIAL_GENERATION_SOURCE_FILTERS,
   ADMIN_SOCIAL_PAGE_SIZE_OPTIONS,
   ADMIN_SOCIAL_PLATFORM_FILTERS,
+  ADMIN_SOCIAL_RETRY_FILTERS,
   ADMIN_SOCIAL_SORT_MODES,
   ADMIN_SOCIAL_STATUS_FILTERS,
   type AdminSocialFilters,
   type AdminSocialGenerationSourceFilter,
   type AdminSocialPlatformFilter,
+  type AdminSocialRetryFilter,
   type AdminSocialSort,
   type AdminSocialStatusFilter,
 } from "@/lib/admin/social/types";
@@ -43,6 +45,11 @@ const GENERATION_SOURCE_LABELS: Record<AdminSocialGenerationSourceFilter, string
   automated: "Automatik",
 };
 
+const RETRY_LABELS: Record<AdminSocialRetryFilter, string> = {
+  all: "Semua",
+  retry_pending: "Cuba Semula Dijadualkan",
+};
+
 const SORT_LABELS: Record<AdminSocialSort, string> = {
   newest: "Terbaru",
   oldest: "Terlama",
@@ -66,7 +73,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
     <form
       method="get"
       action="/admin/social"
-      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:grid-cols-7 lg:items-end"
+      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:grid-cols-8 lg:items-end"
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-social-q" className="mb-1 block text-xs font-medium text-ink-500">
@@ -137,6 +144,24 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
       </div>
 
       <div>
+        <label htmlFor="admin-social-retry" className="mb-1 block text-xs font-medium text-ink-500">
+          Cuba Semula
+        </label>
+        <select
+          id="admin-social-retry"
+          name="retry"
+          defaultValue={filters.retry}
+          className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
+        >
+          {ADMIN_SOCIAL_RETRY_FILTERS.map((value) => (
+            <option key={value} value={value}>
+              {RETRY_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
         <label htmlFor="admin-social-marketplace" className="mb-1 block text-xs font-medium text-ink-500">
           Marketplace
         </label>
@@ -191,7 +216,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
         </select>
       </div>
 
-      <div className="col-span-2 flex items-center gap-3 sm:col-span-3 lg:col-span-7">
+      <div className="col-span-2 flex items-center gap-3 sm:col-span-3 lg:col-span-8">
         <button
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"

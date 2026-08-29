@@ -16,13 +16,26 @@
  *   scheduled --schedule--> scheduled                (change the time)
  *   scheduled --cancel-schedule--> approved
  *   draft/pending_review/approved/scheduled --cancel--> cancelled
- *   failed --retry--> draft
+ *   scheduled/failed --publishing--> published | failed   (outbox only, see below)
+ *   failed --retry--> scheduled | approved
  *
- * `publishing`/`published`/`failed` (as a PUBLISHER outcome, not the `retry`
- * entry point above) are reached only by a future publisher, never by an
- * admin action — no action in SOCIAL_ADMIN_ACTIONS produces them. Modelling
- * them in SocialPostStatus regardless keeps this the single source of truth
- * a future publisher can validate its own transitions against.
+ * `publishing`/`published` are reached only by the publishing outbox
+ * (src/social/publishing/outbox-service.ts), never by an admin action — no
+ * action in SOCIAL_ADMIN_ACTIONS produces either. `failed` is reached both
+ * by the outbox (a publish attempt that did not succeed) and, going
+ * forward, stays reachable only that way.
+ *
+ * `retry`'s `to` below (`TRANSITIONS.retry.to`) is a fixed fallback value
+ * only — the REAL admin retry action
+ * (src/lib/admin/social/actions.ts#retrySocialPost) does not call
+ * nextStatusForAction("retry") at all. It resolves the target dynamically
+ * (back to `scheduled` if the post still has a scheduled_at, otherwise
+ * `approved`) because a publish-failure retry should return a post to
+ * where it already was in the SCHEDULING sense, never all the way back to
+ * `draft` for a full re-review — the CONTENT was never the problem, only
+ * the publish attempt was. `from: ["failed"]` (still used by
+ * isSocialActionAllowed/getAvailableSocialActions) is the part of this
+ * entry that actually matters.
  */
 
 import type { SocialPostStatus } from "./types";

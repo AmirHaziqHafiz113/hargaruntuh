@@ -23,6 +23,7 @@ export const OPERATIONAL_EVENT_TYPES = [
   "social_publish_failed",
   "notification_delivery_failed",
   "social_candidate_generation_failed",
+  "social_publishing_recovered",
 ] as const;
 
 export type OperationalEventType = (typeof OPERATIONAL_EVENT_TYPES)[number];
@@ -67,6 +68,8 @@ export const DEFAULT_EVENT_SEVERITY: Record<OperationalEventType, OperationalEve
   notification_delivery_failed: "warning",
   /** Same tier as deal_evaluation_failed — a secondary automation failing (task's own framing) is worth an admin's attention, never the same severity as the core scheduler/import pipeline breaking outright. */
   social_candidate_generation_failed: "warning",
+  /** Same tier as source_recovered — a positive/neutral resolution event, not a problem report. */
+  social_publishing_recovered: "info",
 };
 
 /** A safe, JSON-serializable, already-sanitized value — see sanitize.ts for how metadata gets here. */

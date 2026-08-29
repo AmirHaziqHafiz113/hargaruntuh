@@ -48,6 +48,10 @@ describe("dedupStrategyFor", () => {
     expect(dedupStrategyFor("source_recovered")).toEqual({ kind: "always" });
   });
 
+  it("always records social_publishing_recovered — each recovery is its own event", () => {
+    expect(dedupStrategyFor("social_publishing_recovered")).toEqual({ kind: "always" });
+  });
+
   it("always records the future social/notification event types", () => {
     expect(dedupStrategyFor("social_publish_failed")).toEqual({ kind: "always" });
     expect(dedupStrategyFor("notification_delivery_failed")).toEqual({ kind: "always" });

@@ -74,6 +74,72 @@ interface AdminSocialTableProps {
 }
 
 /**
+ * Task section 14: "Show: publish attempts, next retry, external post URL
+ * when published, safe failure summary, publishing/stuck indicator." One
+ * consolidated column rather than five separate ones — same "one dedicated
+ * control/status column" precedent as
+ * src/components/admin/imports/AdminImportRunsTable.tsx's own
+ * ControlCell. `lastError`/`publishErrorCode` are already
+ * sanitized/safe-by-construction (src/social/publisher.ts's PublishResult
+ * — never a raw provider response), so this renders them as plain text,
+ * never dangerouslySetInnerHTML.
+ */
+function PublishingCell({ post }: { post: AdminSocialPostRow }) {
+  if (post.status === "published") {
+    return (
+      <div>
+        <p className="font-medium text-save-600">Diterbitkan</p>
+        {post.externalPostUrl ? (
+          <a
+            href={post.externalPostUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[11px] font-semibold text-brand-600 hover:underline"
+          >
+            Lihat pos ↗
+          </a>
+        ) : post.externalPostId ? (
+          <p className="text-[11px] text-ink-500">ID: {post.externalPostId}</p>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (post.status === "publishing") {
+    return (
+      <div>
+        <p className={cn("font-medium", post.isStalePublishing ? "text-red-600" : "text-brand-600")}>
+          {post.isStalePublishing ? "Mungkin tersekat" : "Sedang diterbitkan"}
+        </p>
+        {post.publishingStartedAt ? (
+          <p className="text-[11px] text-ink-500 tabular-nums">Mula: {formatDateTime(post.publishingStartedAt)}</p>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (post.status === "failed") {
+    return (
+      <div className="max-w-52">
+        <p className="font-medium text-red-600">Percubaan {post.attemptCount}</p>
+        {post.lastError ? (
+          <p className="truncate text-[11px] text-ink-500" title={post.lastError}>
+            {post.lastError}
+          </p>
+        ) : null}
+        {post.publishNextAttemptAt ? (
+          <p className="text-[11px] text-ink-500 tabular-nums">Cuba semula: {formatDateTime(post.publishNextAttemptAt)}</p>
+        ) : (
+          <p className="text-[11px] text-ink-400">Tiada cuba semula automatik</p>
+        )}
+      </div>
+    );
+  }
+
+  return <span className="text-ink-300">—</span>;
+}
+
+/**
  * The management table. Which action buttons render per row comes from the
  * exact same getAvailableSocialActions() the server actions
  * (src/lib/admin/social/actions.ts) re-check against fresh state before
@@ -86,7 +152,7 @@ interface AdminSocialTableProps {
 export function AdminSocialTable({ posts }: AdminSocialTableProps) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[1300px] text-left text-sm">
+      <table className="w-full min-w-[1500px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
             <th scope="col" className="py-2 pr-4 font-medium">Produk / Deal</th>
@@ -94,6 +160,7 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
             <th scope="col" className="py-2 pr-4 font-medium">Sumber</th>
             <th scope="col" className="py-2 pr-4 font-medium">Kapsyen</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Penerbitan</th>
             <th scope="col" className="py-2 pr-4 font-medium">Jadual</th>
             <th scope="col" className="py-2 pr-4 font-medium">Dicipta</th>
             <th scope="col" className="py-2 font-medium">Tindakan</th>
@@ -148,6 +215,10 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
 
                 <td className={cn("py-2.5 pr-4 font-medium", STATUS_TONE[post.status])}>
                   {STATUS_LABELS[post.status]}
+                </td>
+
+                <td className="py-2.5 pr-4 text-xs">
+                  <PublishingCell post={post} />
                 </td>
 
                 <td className="py-2.5 pr-4 text-xs text-ink-500">

@@ -132,7 +132,60 @@ export const rejectSocialPost = makeTransitionAction("reject");
 export const returnSocialPostToReview = makeTransitionAction("return-to-review");
 export const cancelSocialPostSchedule = makeTransitionAction("cancel-schedule");
 export const cancelSocialPost = makeTransitionAction("cancel");
-export const retrySocialPost = makeTransitionAction("retry");
+
+/**
+ * Manual retry for a FAILED publish attempt (task section 15 —
+ * distinct from src/social/lifecycle.ts's generic `TRANSITIONS.retry.to`
+ * fallback; see that module's own doc for why). Deliberately not
+ * makeTransitionAction: the target status depends on the post's own
+ * state, and the retryable fields a failed publish attempt left behind
+ * must be cleared, not just the status.
+ *
+ * - requireAdmin() + isValidUuid + fresh read: loadAndAuthorize, same as
+ *   every other action here.
+ * - Only valid from `failed` (isSocialActionAllowed/getAvailableSocialActions
+ *   still gate this — never published/cancelled/rejected/anything else).
+ * - Returns to `scheduled` (if the post still has a scheduled_at — the
+ *   admin's original schedule choice) or `approved` (if it never had
+ *   one, or is being retried from a state that predates scheduling) —
+ *   never `draft`: the CAPTION was never the problem, only the publish
+ *   attempt was, so no re-review is forced.
+ * - Clears publish_error_code/last_error/publish_next_attempt_at and
+ *   resets attempt_count to 0 — a deliberate human intervention gets a
+ *   full fresh automated-retry budget (src/social/publishing/retry-policy.ts),
+ *   not the remainder of the one the failed attempts already used up.
+ * - The conditional `.eq("status", "failed")` guard inside applyUpdate
+ *   still applies (same concurrency guard every other action here uses),
+ *   so this can never fire against a row that moved on since the read.
+ */
+export async function retrySocialPost(
+  id: string,
+  _prevState: SocialActionState,
+  _formData: FormData
+): Promise<SocialActionState> {
+  const loaded = await loadAndAuthorize(id);
+
+  if (!loaded.ok) {
+    return loaded.state;
+  }
+
+  const disallowed = checkAllowed(loaded.context, "retry");
+
+  if (disallowed) {
+    return disallowed;
+  }
+
+  const targetStatus = loaded.context.scheduledAt !== null ? "scheduled" : "approved";
+
+  return applyUpdate(loaded.context, {
+    status: targetStatus,
+    publish_error_code: null,
+    last_error: null,
+    publish_next_attempt_at: null,
+    attempt_count: 0,
+    updated_at: new Date().toISOString(),
+  });
+}
 
 /**
  * Schedules (or reschedules) an approved/already-scheduled post. Requires
