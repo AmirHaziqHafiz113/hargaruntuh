@@ -70,6 +70,17 @@ describe("XPublisher — successful publish", () => {
 
     expect(createXPostMock).toHaveBeenCalledWith("hello world", "the-token");
   });
+
+  it("a manual post with destinationUrl: null still publishes — the caption sent is unchanged, and only the caption is ever sent", async () => {
+    createXPostMock.mockResolvedValue({ ok: true, id: "1" });
+    const publisher = new XPublisher(fakeTokenProvider("the-token"));
+
+    const result = await publisher.publish({ ...SAMPLE_POST, caption: "Cheapskit is getting ready.", destinationUrl: null });
+
+    expect(result.success).toBe(true);
+    expect(createXPostMock).toHaveBeenCalledWith("Cheapskit is getting ready.", "the-token");
+    expect(createXPostMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("XPublisher — failed publish", () => {

@@ -273,6 +273,74 @@ describe("processDueSocialPosts — resilience", () => {
   });
 });
 
+describe("processDueSocialPosts — manual post with no destination_url", () => {
+  it("publishes a manual text-only post (destinationUrl: null) — regression test for the production skip", async () => {
+    const publisher = { platform: "x", publish: vi.fn().mockResolvedValue({
+      success: true,
+      externalPostId: "ext-manual",
+      externalPostUrl: "https://x.com/foo/status/2",
+      retryable: false,
+      providerErrorCode: null,
+      safeErrorSummary: null,
+    }) };
+    getSocialPublisherMock.mockReturnValue(publisher);
+    const manualCandidate = { ...CANDIDATE, id: "manual-post-1", destinationUrl: null, caption: "Cheapskit is getting ready." };
+    loadDueSocialPostCandidatesMock.mockResolvedValue([manualCandidate]);
+
+    await processDueSocialPosts(NOW);
+
+    expect(publisher.publish).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "manual-post-1", caption: "Cheapskit is getting ready.", destinationUrl: null })
+    );
+    expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ status: "published", external_post_id: "ext-manual" }));
+  });
+
+  it("claims the row exactly once, with the expected attempt count unchanged by the prior (now-removed) skip", async () => {
+    const publisher = { platform: "x", publish: vi.fn().mockResolvedValue({
+      success: true,
+      externalPostId: "ext-1",
+      externalPostUrl: null,
+      retryable: false,
+      providerErrorCode: null,
+      safeErrorSummary: null,
+    }) };
+    getSocialPublisherMock.mockReturnValue(publisher);
+    const manualCandidate = { ...CANDIDATE, destinationUrl: null };
+    loadDueSocialPostCandidatesMock.mockResolvedValue([manualCandidate]);
+
+    await processDueSocialPosts(NOW);
+
+    expect(claimSocialPostForPublishingMock).toHaveBeenCalledTimes(1);
+    expect(claimSocialPostForPublishingMock).toHaveBeenCalledWith({
+      id: "post-1",
+      expectedStatus: "scheduled",
+      expectedAttemptCount: 0,
+      now: NOW,
+    });
+  });
+});
+
+describe("processDueSocialPosts — deal-generated post behavior preserved", () => {
+  it("still passes the deal-generated destination_url through to the publisher unchanged", async () => {
+    const publisher = { platform: "x", publish: vi.fn().mockResolvedValue({
+      success: true,
+      externalPostId: "ext-deal",
+      externalPostUrl: null,
+      retryable: false,
+      providerErrorCode: null,
+      safeErrorSummary: null,
+    }) };
+    getSocialPublisherMock.mockReturnValue(publisher);
+    loadDueSocialPostCandidatesMock.mockResolvedValue([CANDIDATE]);
+
+    await processDueSocialPosts(NOW);
+
+    expect(publisher.publish).toHaveBeenCalledWith(
+      expect.objectContaining({ destinationUrl: "https://cheapskit.com/products/p" })
+    );
+  });
+});
+
 describe("processDueSocialPosts — batch bound", () => {
   it("passes the configured batch size to loadDueSocialPostCandidates", async () => {
     await processDueSocialPosts(NOW);

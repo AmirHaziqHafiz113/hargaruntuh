@@ -101,6 +101,19 @@ describe("ThreadsPublisher — successful publish", () => {
 
     expect(publishThreadsPostMock).toHaveBeenCalledWith("17841400000000000", "the-token", "hello world");
   });
+
+  it("a manual post with destinationUrl: null still publishes — the caption sent is unchanged, and only the caption is ever sent", async () => {
+    isThreadsPublisherConfiguredMock.mockReturnValue(true);
+    getThreadsUserIdMock.mockReturnValue("17841400000000000");
+    publishThreadsPostMock.mockResolvedValue({ ok: true, id: "1" });
+    const publisher = new ThreadsPublisher(fakeTokenProvider("the-token"));
+
+    const result = await publisher.publish({ ...SAMPLE_POST, caption: "Cheapskit is getting ready.", destinationUrl: null });
+
+    expect(result.success).toBe(true);
+    expect(publishThreadsPostMock).toHaveBeenCalledWith("17841400000000000", "the-token", "Cheapskit is getting ready.");
+    expect(publishThreadsPostMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("ThreadsPublisher — failed publish", () => {

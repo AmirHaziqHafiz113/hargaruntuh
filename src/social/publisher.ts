@@ -19,12 +19,29 @@
 
 import type { SocialPlatform } from "./types";
 
-/** What a real publish call needs — no more than that. `imageUrl` is optional since not every post has one. `idempotencyKey` is stable per (post, content_version, platform) — see src/social/publishing/idempotency.ts — so a real provider that supports client-supplied idempotency can use it to dedupe a retried submission on ITS side, closing the one edge case Cheapskit's own claim/status guarantees cannot close alone (see src/social/publishing/outbox-service.ts's own doc on the crash-after-external-success case). */
+/**
+ * What a real publish call needs — no more than that. `imageUrl` is optional
+ * since not every post has one. `destinationUrl` is ALSO optional: it exists
+ * for Cheapskit-generated deal posts (link generation/metadata/analytics/
+ * preview — src/social/destination.ts), but a manual, admin-authored
+ * text-only post legitimately has none (`destination_url` has been a
+ * nullable column since supabase/migrations/0013_social_post_queue.sql —
+ * "Null is allowed" — and every current SocialPublisher implementation
+ * (X, Threads) only ever sends `caption`; neither reads this field at all).
+ * A publisher must never require it, invent one from `caption`, or refuse to
+ * publish a valid post for lacking one. `idempotencyKey` is stable per
+ * (post, content_version, platform) — see src/social/publishing/idempotency.ts
+ * — so a real provider that supports client-supplied idempotency can use it
+ * to dedupe a retried submission on ITS side, closing the one edge case
+ * Cheapskit's own claim/status guarantees cannot close alone (see
+ * src/social/publishing/outbox-service.ts's own doc on the crash-after-
+ * external-success case).
+ */
 export interface SocialPublishInput {
   id: string;
   platform: SocialPlatform;
   caption: string;
-  destinationUrl: string;
+  destinationUrl: string | null;
   imageUrl: string | null;
   idempotencyKey: string;
 }

@@ -18,7 +18,8 @@ export interface DueSocialPostCandidate {
   platform: SocialPlatform;
   status: "scheduled" | "failed";
   caption: string;
-  destinationUrl: string;
+  /** Null for a manual, admin-authored text post (deal_id is also null for those) — see mapRow's doc comment. */
+  destinationUrl: string | null;
   imageUrl: string | null;
   contentVersion: number;
   attemptCount: number;
@@ -43,14 +44,26 @@ interface RawDuePostRow {
 }
 
 /**
- * `destination_url` is NOT NULL for every row this application itself
- * writes (src/social/service.ts always sets it) — a row somehow missing
- * it is skipped rather than handed to a publisher with an empty
- * destination, which the publish would have no safe way to use.
+ * `destination_url` has been a NULLABLE column since
+ * supabase/migrations/0013_social_post_queue.sql ("Null is allowed" — see
+ * that migration's own comment on `social_posts_destination_is_cheapskit`):
+ * deal-generated posts always set it (needed to build their caption — see
+ * src/social/service.ts), but a manual, admin-authored text post
+ * (src/lib/admin/social/actions.ts#createManualSocialPostAction) always sets
+ * it to null BY DESIGN — the caption is already the admin's final approved
+ * text, with no separate link to attach. Neither publisher implementation
+ * (X, Threads — see src/social/providers/*\/publisher.ts) reads
+ * destinationUrl at all, so a null value here must never block publishing.
+ *
+ * The one thing that genuinely can't be published is a blank caption —
+ * `social_posts_caption_not_blank` (migration 0013) already makes that
+ * unreachable in practice, but this stays a defensive belt-and-suspenders
+ * check (never trust a DB constraint as the only line of defense) rather
+ * than handing a publisher empty content.
  */
 function mapRow(row: RawDuePostRow, status: "scheduled" | "failed"): DueSocialPostCandidate | null {
-  if (row.destination_url === null) {
-    console.error(`[social-publishing] due post ${row.id} has no destination_url — skipped.`);
+  if (row.caption.trim().length === 0) {
+    console.error(`[social-publishing] due post ${row.id} skipped:`, { reason: "missing_caption" });
 
     return null;
   }
