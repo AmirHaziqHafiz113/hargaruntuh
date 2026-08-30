@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { AdminCard } from "@/components/admin/ui/AdminCard";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { RecentDealActivityTable } from "@/components/admin/RecentDealActivityTable";
 import { RecentImportRunsTable } from "@/components/admin/RecentImportRunsTable";
@@ -11,6 +13,13 @@ export const metadata: Metadata = {
   title: "Admin Overview",
   robots: { index: false, follow: false },
 };
+
+const QUICK_LINKS = [
+  { href: "/admin/deals", label: "Review Deals" },
+  { href: "/admin/imports", label: "Check Imports" },
+  { href: "/admin/social", label: "Social Queue" },
+  { href: "/admin/operations", label: "Operational Health" },
+];
 
 /**
  * The first real operations dashboard — read-only. Authorization is already
@@ -23,11 +32,21 @@ export default async function AdminOverviewPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Gambaran Keseluruhan</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Data terus dari pangkalan data Cheapskit — muat semula halaman untuk kemas kini terkini.
-        </p>
+      <AdminPageHeader
+        title="Overview"
+        description="Live data straight from the Cheapskit database — reload the page for the latest figures."
+      />
+
+      <div className="flex flex-wrap gap-2">
+        {QUICK_LINKS.map((link) => (
+          <Link
+            key={link.href}
+            href={link.href}
+            className="inline-flex h-9 items-center justify-center rounded-lg border border-line bg-surface px-3 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
+          >
+            {link.label}
+          </Link>
+        ))}
       </div>
 
       <SystemStatusPanel
@@ -36,47 +55,47 @@ export default async function AdminOverviewPage() {
       />
 
       <MetricCardGroup
-        title="Katalog"
+        title="Catalog"
         metrics={[
-          { label: "Produk", metric: overview.catalog.totalProducts },
-          { label: "Penyenaraian Aktif", metric: overview.catalog.activeListings },
-          { label: "Peniaga", metric: overview.catalog.merchants },
-          { label: "Marketplace Aktif", metric: overview.catalog.marketplaces },
-          { label: "Sumber Data Aktif", metric: overview.imports.activeSources },
+          { label: "Products", metric: overview.catalog.totalProducts },
+          { label: "Active Listings", metric: overview.catalog.activeListings },
+          { label: "Merchants", metric: overview.catalog.merchants },
+          { label: "Active Marketplaces", metric: overview.catalog.marketplaces },
+          { label: "Active Sources", metric: overview.imports.activeSources },
         ]}
       />
 
       <MetricCardGroup
-        title="Deal"
+        title="Deals"
         metrics={[
-          { label: "Aktif", metric: overview.deals.active },
-          { label: "Calon", metric: overview.deals.candidates },
-          { label: "Tamat Tempoh", metric: overview.deals.expired },
+          { label: "Active", metric: overview.deals.active },
+          { label: "Candidates", metric: overview.deals.candidates },
+          { label: "Expired", metric: overview.deals.expired },
         ]}
       />
 
       <MetricCardGroup
-        title="24 Jam Lepas"
+        title="Last 24 Hours"
         metrics={[
-          { label: "Larian Import", metric: overview.imports.runsLast24h },
-          { label: "Import Gagal", metric: overview.imports.failedRunsLast24h },
-          { label: "Ralat Import", metric: overview.imports.errorsLast24h },
+          { label: "Import Runs", metric: overview.imports.runsLast24h },
+          { label: "Failed Imports", metric: overview.imports.failedRunsLast24h },
+          { label: "Import Errors", metric: overview.imports.errorsLast24h },
         ]}
       />
 
       <MetricCardGroup
-        title="Penjadualan"
+        title="Scheduling"
         metrics={[
-          { label: "Sumber Berjadual Aktif", metric: overview.imports.scheduledSourcesEnabled },
-          { label: "Sumber Tertunggak", metric: overview.imports.sourcesOverdue },
+          { label: "Active Scheduled Sources", metric: overview.imports.scheduledSourcesEnabled },
+          { label: "Overdue Sources", metric: overview.imports.sourcesOverdue },
         ]}
       />
 
       <MetricCardGroup
-        title="Trafik Affiliate"
+        title="Affiliate Traffic"
         metrics={[
-          { label: "Klik Hari Ini (MYT)", metric: overview.clicks.today },
-          { label: "Klik 7 Hari Lepas", metric: overview.clicks.last7Days },
+          { label: "Clicks Today (MYT)", metric: overview.clicks.today },
+          { label: "Clicks Last 7 Days", metric: overview.clicks.last7Days },
         ]}
       />
 
@@ -84,18 +103,16 @@ export default async function AdminOverviewPage() {
         href="/admin/analytics"
         className="block rounded-xl border border-line bg-surface p-4 text-sm font-semibold text-brand-600 hover:border-brand-300 hover:text-brand-700"
       >
-        Lihat Analitik Penuh (produk teratas, deal teratas, trend klik, klik terkini) →
+        View Full Analytics (top products, top deals, click trends, recent clicks) →
       </Link>
 
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">Larian Import Terkini</h2>
+      <AdminCard title="Recent Import Runs">
         <RecentImportRunsTable result={overview.recentImportRuns} />
-      </div>
+      </AdminCard>
 
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">Aktiviti Deal Terkini</h2>
+      <AdminCard title="Recent Deal Activity">
         <RecentDealActivityTable result={overview.recentDealActivity} />
-      </div>
+      </AdminCard>
     </div>
   );
 }

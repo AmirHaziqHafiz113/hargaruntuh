@@ -62,7 +62,7 @@ export function ManageSourceScheduleControls({
         action={intervalFormAction}
         className="flex items-center gap-1.5"
         onSubmit={(event) => {
-          if (!scheduleEnabled && !window.confirm(`Aktifkan penjadualan untuk "${sourceName}"?`)) {
+          if (!scheduleEnabled && !window.confirm(`Enable scheduling for "${sourceName}"?`)) {
             event.preventDefault();
           }
         }}
@@ -83,12 +83,12 @@ export function ManageSourceScheduleControls({
           disabled={isIntervalPending}
           className="inline-flex h-8 items-center justify-center rounded-lg border border-brand-300 px-3 text-xs font-semibold whitespace-nowrap text-brand-700 hover:bg-brand-50 disabled:opacity-50"
         >
-          {isIntervalPending ? "Menyimpan..." : scheduleEnabled ? "Change Interval" : "Enable Schedule"}
+          {isIntervalPending ? "Saving..." : scheduleEnabled ? "Change Interval" : "Enable Schedule"}
         </button>
       </form>
 
       {intervalState.status !== "idle" ? (
-        <p className={`max-w-56 text-[11px] ${intervalState.status === "ok" ? "text-save-700" : "text-red-600"}`}>
+        <p className={`max-w-56 text-[11px] ${intervalState.status === "ok" ? "text-save-700" : "text-danger-600"}`}>
           {intervalState.message}
         </p>
       ) : null}
@@ -97,7 +97,7 @@ export function ManageSourceScheduleControls({
         <form
           action={disableFormAction}
           onSubmit={(event) => {
-            if (!window.confirm(`Matikan penjadualan untuk "${sourceName}"?`)) {
+            if (!window.confirm(`Disable scheduling for "${sourceName}"?`)) {
               event.preventDefault();
             }
           }}
@@ -105,15 +105,15 @@ export function ManageSourceScheduleControls({
           <button
             type="submit"
             disabled={isDisablePending}
-            className="inline-flex h-8 items-center justify-center rounded-lg border border-red-300 px-3 text-xs font-semibold whitespace-nowrap text-red-700 hover:bg-red-50 disabled:opacity-50"
+            className="inline-flex h-8 items-center justify-center rounded-lg border border-danger-600/30 px-3 text-xs font-semibold whitespace-nowrap text-danger-700 hover:bg-danger-50 disabled:opacity-50"
           >
-            {isDisablePending ? "Menyahaktifkan..." : "Disable Schedule"}
+            {isDisablePending ? "Disabling..." : "Disable Schedule"}
           </button>
         </form>
       ) : null}
 
       {disableState.status !== "idle" ? (
-        <p className={`max-w-56 text-[11px] ${disableState.status === "ok" ? "text-save-700" : "text-red-600"}`}>
+        <p className={`max-w-56 text-[11px] ${disableState.status === "ok" ? "text-save-700" : "text-danger-600"}`}>
           {disableState.message}
         </p>
       ) : null}

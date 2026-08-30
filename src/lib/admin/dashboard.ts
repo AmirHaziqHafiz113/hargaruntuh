@@ -396,7 +396,7 @@ export async function getRecentDealActivity(
       .map((row) => ({
         dealId: row.id,
         listingTitle: row.listing.title,
-        marketplaceName: row.listing.marketplace?.name ?? "Tidak diketahui",
+        marketplaceName: row.listing.marketplace?.name ?? "Unknown",
         currentPrice: toNumber(row.current_price),
         referencePrice: toNullableNumber(row.reference_price),
         discountPercent: toNullableNumber(row.discount_percent),

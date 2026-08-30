@@ -5,17 +5,19 @@ import { RunSourceButton } from "@/components/admin/imports/RunSourceButton";
 import { Badge } from "@/components/ui/Badge";
 import { getSourceSchedulingCapability, type SourceSchedulingCapabilityReason } from "@/ingestion/registry";
 import { SOURCE_HEALTH_LABELS } from "@/lib/admin/imports/health";
+import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminSourceHealth, AdminSourceRow } from "@/lib/admin/imports/types";
 import { formatDateTime } from "@/lib/format";
 import { checkSourcePreconditions, type SourcePreconditionFailure } from "@/operations/imports/preconditions";
 
-const HEALTH_BADGE: Record<AdminSourceHealth, { tone: "save" | "warn" | "neutral" | "custom"; className?: string }> = {
-  healthy: { tone: "save" },
-  warning: { tone: "warn" },
-  attention: { tone: "custom", className: "bg-red-50 text-red-700 ring-red-200" },
-  inactive: { tone: "neutral" },
-  "never-run": { tone: "neutral" },
-  running: { tone: "custom", className: "bg-blue-50 text-blue-700 ring-blue-200" },
+/** Maps the 6-value admin source-health vocabulary onto the shared status-badge tones (src/lib/admin/status-badge.ts). */
+const HEALTH_STATUS_KEY: Record<AdminSourceHealth, string> = {
+  healthy: "healthy",
+  warning: "attention",
+  attention: "failed",
+  inactive: "inactive",
+  "never-run": "inactive",
+  running: "running",
 };
 
 /**
@@ -25,10 +27,10 @@ const HEALTH_BADGE: Record<AdminSourceHealth, { tone: "save" | "warn" | "neutral
  * allow. Never a second, independently-maintained copy of this logic.
  */
 const CAPABILITY_LABEL: Record<SourcePreconditionFailure, string> = {
-  source_inactive: "Tiada eksekusi — tidak aktif",
-  source_not_registered: "Tiada adapter berdaftar",
-  source_environment_blocked: "Pembangunan sahaja",
-  source_not_configured: "Konfigurasi belum lengkap",
+  source_inactive: "Cannot run — inactive",
+  source_not_registered: "No registered adapter",
+  source_environment_blocked: "Development only",
+  source_not_configured: "Configuration incomplete",
 };
 
 /**
@@ -59,13 +61,13 @@ interface AdminSourcesTableProps {
  * this as a hard rule for the whole admin Sources area, since it may later
  * hold credentials.
  *
- * Scheduling columns (Penjadualan / Selang / Larian Berjadual Seterusnya /
- * Tuntutan Terakhir) are READ-ONLY DISPLAY for every admin, sourced from
- * supabase/migrations/0010_source_scheduling.sql. "Tuntutan Terakhir" is the
+ * Scheduling columns (Scheduling / Interval / Next Scheduled Run / Last
+ * Claimed) are READ-ONLY DISPLAY for every admin, sourced from
+ * supabase/migrations/0010_source_scheduling.sql. "Last Claimed" is the
  * scheduler's own CLAIM time (src/operations/scheduler/claim.ts), not when
  * the resulting import itself started or finished.
  *
- * "Urus Jadual" is the one MUTABLE column: it shows
+ * "Manage Schedule" is the one MUTABLE column: it shows
  * <ManageSourceScheduleControls> only for a `super_admin` viewing a source
  * the registry confirms is schedulable, a plain capability label
  * (SCHEDULING_CAPABILITY_LABEL) for a source that can never be scheduled at
@@ -79,25 +81,24 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
       <table className="w-full min-w-[1900px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
-            <th scope="col" className="py-2 pr-4 font-medium">Sumber</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Source</th>
             <th scope="col" className="py-2 pr-4 font-medium">Marketplace</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Kesihatan</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Larian Terakhir</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Berjaya Terakhir</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Jumlah Larian</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Larian Gagal</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Penjadualan</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Selang</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Larian Berjadual Seterusnya</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Tuntutan Terakhir</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Urus Jadual</th>
-            <th scope="col" className="py-2 font-medium">Tindakan</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Health</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Last Run</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Last Success</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Total Runs</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Failed Runs</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Scheduling</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Interval</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Next Scheduled Run</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Last Claimed</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Manage Schedule</th>
+            <th scope="col" className="py-2 font-medium">Actions</th>
           </tr>
         </thead>
         <tbody>
           {sources.map((source) => {
-            const badge = HEALTH_BADGE[source.health];
             const capabilityFailure = checkSourcePreconditions({
               isActive: source.isActive,
               slug: source.slug,
@@ -105,7 +106,7 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
             const schedulingCapability = getSourceSchedulingCapability(source.slug);
 
             return (
-              <tr key={source.sourceId} className="border-b border-line/60 align-top last:border-0">
+              <tr key={source.sourceId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
                 <td className="py-2.5 pr-4">
                   <Link
                     href={`/admin/imports?source=${encodeURIComponent(source.slug)}`}
@@ -118,11 +119,11 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
                 <td className="py-2.5 pr-4 text-ink-500">{source.marketplaceName ?? "—"}</td>
                 <td className="py-2.5 pr-4">
                   <span className={source.isActive ? "font-medium text-save-600" : "font-medium text-ink-400"}>
-                    {source.isActive ? "Aktif" : "Tidak Aktif"}
+                    {source.isActive ? "Active" : "Inactive"}
                   </span>
                 </td>
                 <td className="py-2.5 pr-4">
-                  <Badge tone={badge.tone} className={badge.className}>
+                  <Badge tone={statusBadgeTone(HEALTH_STATUS_KEY[source.health])}>
                     {SOURCE_HEALTH_LABELS[source.health]}
                   </Badge>
                 </td>
@@ -149,7 +150,7 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
                         : "font-medium text-ink-400"
                     }
                   >
-                    {source.scheduling.scheduleEnabled ? "Diaktifkan" : "Dimatikan"}
+                    {source.scheduling.scheduleEnabled ? "Enabled" : "Disabled"}
                   </span>
                 </td>
                 <td className="py-2.5 pr-4 text-right tabular-nums text-ink-500">

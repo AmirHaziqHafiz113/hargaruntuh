@@ -17,20 +17,20 @@ import {
 } from "@/lib/admin/social/types";
 
 const STATUS_LABELS: Record<AdminSocialStatusFilter, string> = {
-  all: "Semua Status",
-  draft: "Draf",
-  pending_review: "Menunggu Semakan",
-  approved: "Diluluskan",
-  scheduled: "Dijadualkan",
-  publishing: "Sedang Diterbitkan",
-  published: "Diterbitkan",
-  rejected: "Ditolak",
-  cancelled: "Dibatalkan",
-  failed: "Gagal",
+  all: "All Statuses",
+  draft: "Draft",
+  pending_review: "Pending Review",
+  approved: "Approved",
+  scheduled: "Scheduled",
+  publishing: "Publishing",
+  published: "Published",
+  rejected: "Rejected",
+  cancelled: "Cancelled",
+  failed: "Failed",
 };
 
 const PLATFORM_LABELS: Record<AdminSocialPlatformFilter, string> = {
-  all: "Semua Platform",
+  all: "All Platforms",
   facebook: "Facebook",
   instagram: "Instagram",
   tiktok: "TikTok",
@@ -40,20 +40,20 @@ const PLATFORM_LABELS: Record<AdminSocialPlatformFilter, string> = {
 };
 
 const GENERATION_SOURCE_LABELS: Record<AdminSocialGenerationSourceFilter, string> = {
-  all: "Semua Sumber Penjanaan",
+  all: "All Sources",
   manual: "Manual",
-  automated: "Automatik",
+  automated: "Automated",
 };
 
 const RETRY_LABELS: Record<AdminSocialRetryFilter, string> = {
-  all: "Semua",
-  retry_pending: "Cuba Semula Dijadualkan",
+  all: "All",
+  retry_pending: "Retry Pending",
 };
 
 const SORT_LABELS: Record<AdminSocialSort, string> = {
-  newest: "Terbaru",
-  oldest: "Terlama",
-  "scheduled-soonest": "Jadual Terdekat",
+  newest: "Newest",
+  oldest: "Oldest",
+  "scheduled-soonest": "Soonest Scheduled",
   status: "Status",
 };
 
@@ -77,14 +77,14 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-social-q" className="mb-1 block text-xs font-medium text-ink-500">
-          Cari
+          Search
         </label>
         <input
           id="admin-social-q"
           name="q"
           type="search"
           defaultValue={filters.query}
-          placeholder="Tajuk produk, kapsyen, marketplace…"
+          placeholder="Product title, caption, marketplace…"
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
         />
       </div>
@@ -127,7 +127,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
 
       <div>
         <label htmlFor="admin-social-generation-source" className="mb-1 block text-xs font-medium text-ink-500">
-          Sumber Penjanaan
+          Generation Source
         </label>
         <select
           id="admin-social-generation-source"
@@ -145,7 +145,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
 
       <div>
         <label htmlFor="admin-social-retry" className="mb-1 block text-xs font-medium text-ink-500">
-          Cuba Semula
+          Retry
         </label>
         <select
           id="admin-social-retry"
@@ -171,7 +171,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">All Marketplaces</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -182,7 +182,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
 
       <div>
         <label htmlFor="admin-social-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          Sort By
         </label>
         <select
           id="admin-social-sort"
@@ -200,7 +200,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
 
       <div>
         <label htmlFor="admin-social-page-size" className="mb-1 block text-xs font-medium text-ink-500">
-          Saiz Halaman
+          Page Size
         </label>
         <select
           id="admin-social-page-size"
@@ -210,7 +210,7 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
         >
           {ADMIN_SOCIAL_PAGE_SIZE_OPTIONS.map((size) => (
             <option key={size} value={size}>
-              {size} / halaman
+              {size} / page
             </option>
           ))}
         </select>
@@ -221,10 +221,10 @@ export function AdminSocialFilterForm({ filters }: AdminSocialFilterFormProps) {
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          Apply Filters
         </button>
         <Link href="/admin/social" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          Kosongkan Filter
+          Clear Filters
         </Link>
       </div>
     </form>

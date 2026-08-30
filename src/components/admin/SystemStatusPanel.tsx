@@ -1,56 +1,45 @@
-import { cn } from "@/lib/utils";
+import { AdminCard } from "@/components/admin/ui/AdminCard";
+import { Badge } from "@/components/ui/Badge";
+import { statusBadgeTone } from "@/lib/admin/status-badge";
 import { formatDateTime } from "@/lib/format";
 import type { RecentImportRunsResult, SystemStatus } from "@/lib/admin/types";
 
 const INGESTION_LABELS: Record<SystemStatus["ingestion"], string> = {
-  healthy: "Sihat",
-  "needs-attention": "Perlu Perhatian",
-  "in-progress": "Sedang Berjalan",
-  "no-runs-yet": "Belum Ada Import",
-  unavailable: "Tidak Tersedia",
+  healthy: "Healthy",
+  "needs-attention": "Needs Attention",
+  "in-progress": "In Progress",
+  "no-runs-yet": "No Imports Yet",
+  unavailable: "Unavailable",
 };
 
 const DEALS_LABELS: Record<SystemStatus["deals"], string> = {
-  active: "Aktif",
-  "no-active-deals": "Tiada Deal Aktif",
-  unavailable: "Tidak Tersedia",
+  active: "Active",
+  "no-active-deals": "No Active Deals",
+  unavailable: "Unavailable",
 };
 
 const CLICK_LABELS: Record<SystemStatus["clickTracking"], string> = {
-  operational: "Beroperasi",
-  unavailable: "Tidak Tersedia",
+  operational: "Operational",
+  unavailable: "Unavailable",
 };
 
-const GOOD_TONE = "text-save-600";
-const WARN_TONE = "text-amber-700";
-const NEUTRAL_TONE = "text-ink-500";
-const UNAVAILABLE_TONE = "text-ink-300";
-
-const INGESTION_TONE: Record<SystemStatus["ingestion"], string> = {
-  healthy: GOOD_TONE,
-  "needs-attention": WARN_TONE,
-  "in-progress": WARN_TONE,
-  "no-runs-yet": NEUTRAL_TONE,
-  unavailable: UNAVAILABLE_TONE,
+const INGESTION_STATUS_KEY: Record<SystemStatus["ingestion"], string> = {
+  healthy: "healthy",
+  "needs-attention": "attention",
+  "in-progress": "running",
+  "no-runs-yet": "inactive",
+  unavailable: "not_configured",
 };
 
-const DEALS_TONE: Record<SystemStatus["deals"], string> = {
-  active: GOOD_TONE,
-  "no-active-deals": NEUTRAL_TONE,
-  unavailable: UNAVAILABLE_TONE,
+const DEALS_STATUS_KEY: Record<SystemStatus["deals"], string> = {
+  active: "active",
+  "no-active-deals": "inactive",
+  unavailable: "not_configured",
 };
 
-const CLICK_TONE: Record<SystemStatus["clickTracking"], string> = {
-  operational: GOOD_TONE,
-  unavailable: UNAVAILABLE_TONE,
-};
-
-const RUN_STATUS_TONE: Record<string, string> = {
-  succeeded: GOOD_TONE,
-  failed: "text-red-600",
-  cancelled: NEUTRAL_TONE,
-  running: WARN_TONE,
-  queued: NEUTRAL_TONE,
+const CLICK_STATUS_KEY: Record<SystemStatus["clickTracking"], string> = {
+  operational: "active",
+  unavailable: "not_configured",
 };
 
 interface SystemStatusPanelProps {
@@ -71,50 +60,50 @@ export function SystemStatusPanel({ status, recentImportRuns }: SystemStatusPane
     recentImportRuns.status === "ok" ? (recentImportRuns.runs[0] ?? null) : null;
 
   return (
-    <div className="rounded-xl border border-line bg-surface p-4">
-      <h2 className="mb-3 text-sm font-semibold text-ink-900">Status Sistem</h2>
-
+    <AdminCard title="System Status">
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
           <dt className="text-xs text-ink-500">Ingestion</dt>
-          <dd className={cn("font-semibold", INGESTION_TONE[status.ingestion])}>
-            {INGESTION_LABELS[status.ingestion]}
+          <dd className="mt-1">
+            <Badge tone={statusBadgeTone(INGESTION_STATUS_KEY[status.ingestion])}>
+              {INGESTION_LABELS[status.ingestion]}
+            </Badge>
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-ink-500">Deal</dt>
-          <dd className={cn("font-semibold", DEALS_TONE[status.deals])}>
-            {DEALS_LABELS[status.deals]}
+          <dt className="text-xs text-ink-500">Deals</dt>
+          <dd className="mt-1">
+            <Badge tone={statusBadgeTone(DEALS_STATUS_KEY[status.deals])}>{DEALS_LABELS[status.deals]}</Badge>
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-ink-500">Penjejakan Klik</dt>
-          <dd className={cn("font-semibold", CLICK_TONE[status.clickTracking])}>
-            {CLICK_LABELS[status.clickTracking]}
+          <dt className="text-xs text-ink-500">Click Tracking</dt>
+          <dd className="mt-1">
+            <Badge tone={statusBadgeTone(CLICK_STATUS_KEY[status.clickTracking])}>
+              {CLICK_LABELS[status.clickTracking]}
+            </Badge>
           </dd>
         </div>
       </dl>
 
       <div className="mt-4 border-t border-line pt-3">
-        <p className="text-xs text-ink-500">Import Terkini</p>
+        <p className="text-xs text-ink-500">Latest Import</p>
 
         {recentImportRuns.status === "error" ? (
-          <p className="mt-1 text-sm text-ink-300">Tidak tersedia</p>
+          <p className="mt-1 text-sm text-ink-300">Unavailable</p>
         ) : latestRun ? (
-          <p className="mt-1 text-sm text-ink-900">
-            {latestRun.sourceName ?? "Sumber tidak diketahui"}{" — "}
-            <span className={cn("font-medium", RUN_STATUS_TONE[latestRun.status] ?? "text-ink-700")}>
-              {latestRun.status}
-            </span>{" "}
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-900">
+            {latestRun.sourceName ?? "Unknown source"}
+            <Badge tone={statusBadgeTone(latestRun.status)}>{latestRun.status}</Badge>
             <span className="text-ink-500">
               ({formatDateTime(latestRun.startedAt)}
               {latestRun.completedAt ? ` – ${formatDateTime(latestRun.completedAt)}` : ""})
             </span>
           </p>
         ) : (
-          <p className="mt-1 text-sm text-ink-500">Belum ada import dijalankan.</p>
+          <p className="mt-1 text-sm text-ink-500">No imports have run yet.</p>
         )}
       </div>
-    </div>
+    </AdminCard>
   );
 }

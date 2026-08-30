@@ -13,26 +13,26 @@ import {
 } from "@/lib/admin/alerts/types";
 
 const STATUS_LABELS: Record<AdminAlertStatusFilter, string> = {
-  all: "Semua Status",
-  pending_confirmation: "Menunggu Pengesahan",
-  active: "Aktif",
-  triggered: "Telah Dicetuskan",
-  paused: "Dijeda",
-  unsubscribed: "Berhenti Langgan",
+  all: "All Statuses",
+  pending_confirmation: "Pending Confirmation",
+  active: "Active",
+  triggered: "Triggered",
+  paused: "Paused",
+  unsubscribed: "Unsubscribed",
 };
 
 const TRIGGER_MODE_LABELS: Record<AdminAlertTriggerModeFilter, string> = {
-  all: "Semua Jenis",
-  target_price: "Harga Sasaran",
-  any_price_drop: "Sebarang Penurunan",
-  new_all_time_low: "Harga Terendah Baharu",
+  all: "All Types",
+  target_price: "Target Price",
+  any_price_drop: "Any Drop",
+  new_all_time_low: "New All-Time Low",
 };
 
 const SORT_LABELS: Record<AdminAlertSort, string> = {
-  newest: "Terbaru",
-  oldest: "Terlama",
-  "recently-triggered": "Baru Dicetuskan",
-  "target-price": "Harga Sasaran",
+  newest: "Newest",
+  oldest: "Oldest",
+  "recently-triggered": "Recently Triggered",
+  "target-price": "Target Price",
 };
 
 interface AdminAlertFilterFormProps {
@@ -49,14 +49,14 @@ export function AdminAlertFilterForm({ filters }: AdminAlertFilterFormProps) {
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-alerts-q" className="mb-1 block text-xs font-medium text-ink-500">
-          Cari
+          Search
         </label>
         <input
           id="admin-alerts-q"
           name="q"
           type="search"
           defaultValue={filters.query}
-          placeholder="Nama produk atau e-mel…"
+          placeholder="Product name or email…"
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
         />
       </div>
@@ -81,7 +81,7 @@ export function AdminAlertFilterForm({ filters }: AdminAlertFilterFormProps) {
 
       <div>
         <label htmlFor="admin-alerts-trigger-mode" className="mb-1 block text-xs font-medium text-ink-500">
-          Jenis Makluman
+          Alert Type
         </label>
         <select
           id="admin-alerts-trigger-mode"
@@ -107,7 +107,7 @@ export function AdminAlertFilterForm({ filters }: AdminAlertFilterFormProps) {
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">All Marketplaces</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -118,7 +118,7 @@ export function AdminAlertFilterForm({ filters }: AdminAlertFilterFormProps) {
 
       <div>
         <label htmlFor="admin-alerts-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          Sort By
         </label>
         <select
           id="admin-alerts-sort"
@@ -136,7 +136,7 @@ export function AdminAlertFilterForm({ filters }: AdminAlertFilterFormProps) {
 
       <div>
         <label htmlFor="admin-alerts-page-size" className="mb-1 block text-xs font-medium text-ink-500">
-          Saiz Halaman
+          Page Size
         </label>
         <select
           id="admin-alerts-page-size"
@@ -146,7 +146,7 @@ export function AdminAlertFilterForm({ filters }: AdminAlertFilterFormProps) {
         >
           {ADMIN_ALERT_PAGE_SIZE_OPTIONS.map((size) => (
             <option key={size} value={size}>
-              {size} / halaman
+              {size} / page
             </option>
           ))}
         </select>
@@ -157,10 +157,10 @@ export function AdminAlertFilterForm({ filters }: AdminAlertFilterFormProps) {
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          Apply Filters
         </button>
         <Link href="/admin/alerts" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          Kosongkan Filter
+          Clear Filters
         </Link>
       </div>
     </form>

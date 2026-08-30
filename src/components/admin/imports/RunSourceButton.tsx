@@ -33,7 +33,7 @@ export function RunSourceButton({ sourceId, sourceName }: RunSourceButtonProps) 
       <form
         action={formAction}
         onSubmit={(event) => {
-          if (!window.confirm(`Jalankan import untuk "${sourceName}" sekarang?`)) {
+          if (!window.confirm(`Run the import for "${sourceName}" now?`)) {
             event.preventDefault();
           }
         }}
@@ -43,18 +43,18 @@ export function RunSourceButton({ sourceId, sourceName }: RunSourceButtonProps) 
           disabled={isPending}
           className="inline-flex h-8 items-center justify-center rounded-lg border border-brand-300 px-3 text-xs font-semibold whitespace-nowrap text-brand-700 hover:bg-brand-50 disabled:opacity-50"
         >
-          {isPending ? "Menjalankan..." : "Run Now"}
+          {isPending ? "Running..." : "Run Now"}
         </button>
       </form>
 
       {state.status === "error" ? (
-        <p className="mt-1 max-w-48 text-[11px] text-red-600">
+        <p className="mt-1 max-w-48 text-[11px] text-danger-600">
           {state.message}
           {state.inFlightRunId ? (
             <>
               {" "}
               <Link href={`/admin/imports/${state.inFlightRunId}`} className="underline">
-                Lihat larian
+                View run
               </Link>
             </>
           ) : null}
@@ -65,14 +65,14 @@ export function RunSourceButton({ sourceId, sourceName }: RunSourceButtonProps) 
         <div className="mt-1 max-w-48 text-[11px] space-y-0.5">
           <p className="text-save-700">{state.message}</p>
           {state.dealEvaluationWarning ? (
-            <p className="text-amber-700">{state.dealEvaluationWarning}</p>
+            <p className="text-warn-700">{state.dealEvaluationWarning}</p>
           ) : null}
           {state.importRunId ? (
             <Link
               href={`/admin/imports/${state.importRunId}`}
               className="block font-semibold text-brand-600 underline"
             >
-              Lihat butiran larian →
+              View run details →
             </Link>
           ) : null}
         </div>

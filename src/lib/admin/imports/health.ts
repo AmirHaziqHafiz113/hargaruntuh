@@ -72,10 +72,10 @@ export function deriveSourceHealth(input: SourceHealthInput, now: Date = new Dat
 }
 
 export const SOURCE_HEALTH_LABELS: Record<AdminSourceHealth, string> = {
-  healthy: "Sihat",
-  warning: "Amaran",
-  attention: "Perlu Perhatian",
-  inactive: "Tidak Aktif",
-  "never-run": "Belum Pernah Dijalankan",
-  running: "Sedang Berjalan",
+  healthy: "Healthy",
+  warning: "Warning",
+  attention: "Needs Attention",
+  inactive: "Inactive",
+  "never-run": "Never Run",
+  running: "Running",
 };

@@ -3,8 +3,9 @@ import type { Metadata } from "next";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminProductFilterForm } from "@/components/admin/catalog/AdminProductFilterForm";
 import { AdminProductsTable } from "@/components/admin/catalog/AdminProductsTable";
-import { DealPagination } from "@/components/deals/DealPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
+import { AdminPagination } from "@/components/admin/ui/AdminPagination";
 import { parseAdminProductFilters } from "@/lib/admin/catalog/product-filters";
 import { getAdminProductMetrics, getAdminProductsPage } from "@/lib/admin/catalog/products";
 
@@ -36,47 +37,45 @@ export default async function AdminProductsPage(props: PageProps<"/admin/product
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Produk</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Setiap produk kanonik yang dijejak — termasuk yang tiada penyenaraian aktif.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Products"
+        description="Every canonical product tracked — including those with no active listing."
+      />
 
       <MetricCardGroup
-        title="Ringkasan"
+        title="Summary"
         metrics={[
-          { label: "Jumlah Produk", metric: metrics.totalProducts },
-          { label: "Ada Penyenaraian Aktif", metric: metrics.productsWithActiveListing },
-          { label: "Ada Deal Aktif", metric: metrics.productsWithActiveDeal },
-          { label: "Tiada Penyenaraian Aktif", metric: metrics.productsWithNoActiveListing },
+          { label: "Total Products", metric: metrics.totalProducts },
+          { label: "Has Active Listing", metric: metrics.productsWithActiveListing },
+          { label: "Has Active Deal", metric: metrics.productsWithActiveDeal },
+          { label: "No Active Listing", metric: metrics.productsWithNoActiveListing },
         ]}
       />
 
       <AdminProductFilterForm filters={filters} />
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Products are unavailable right now." />
       ) : result.products.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
           message={
             hasActiveFilters
-              ? "Tiada produk yang sepadan dengan filter ini."
-              : "Belum ada produk direkodkan."
+              ? "No products match these filters."
+              : "No products recorded yet."
           }
           clearFiltersHref="/admin/products"
         />
       ) : (
         <>
           <p className="text-sm text-ink-500 tabular-nums">
-            Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-            {Math.min(result.page * result.pageSize, result.total)} daripada {result.total} produk
+            Showing {(result.page - 1) * result.pageSize + 1}–
+            {Math.min(result.page * result.pageSize, result.total)} of {result.total} products
           </p>
 
           <AdminProductsTable products={result.products} />
 
-          <DealPagination
+          <AdminPagination
             page={result.page}
             totalPages={result.totalPages}
             searchParams={rawSearchParams}

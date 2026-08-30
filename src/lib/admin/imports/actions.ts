@@ -30,28 +30,28 @@ import { loadImportRunForRetry } from "@/operations/imports/retry";
 import { runRegisteredSource } from "@/operations/imports/run-source";
 import type { RunSourceRejectionReason, RunSourceResult } from "@/operations/imports/types";
 
-const NOT_FOUND: ImportOperationActionState = { status: "error", message: "Sumber tidak dijumpai." };
+const NOT_FOUND: ImportOperationActionState = { status: "error", message: "Source not found." };
 const RUN_NOT_FOUND: ImportOperationActionState = {
   status: "error",
-  message: "Larian import tidak dijumpai.",
+  message: "Import run not found.",
 };
 const NOT_RETRYABLE: ImportOperationActionState = {
   status: "error",
-  message: "Run ini tidak lagi boleh dicuba semula.",
+  message: "This run can no longer be retried.",
 };
 const LOOKUP_FAILED: ImportOperationActionState = {
   status: "error",
-  message: "Operasi gagal. Sila cuba lagi.",
+  message: "Operation failed. Please try again.",
 };
 
 const REJECTION_MESSAGES: Record<RunSourceRejectionReason, string> = {
-  source_not_found: "Sumber tidak dijumpai.",
-  source_inactive: "Sumber ini tidak aktif.",
-  source_not_registered: "Sumber ini tidak didaftarkan untuk dijalankan.",
-  source_environment_blocked: "Sumber ini hanya untuk pembangunan dan tidak boleh dijalankan di sini.",
-  source_not_configured: "Konfigurasi sumber ini belum lengkap.",
-  source_busy: "Sumber ini sedang diproses.",
-  internal_error: "Operasi gagal. Sila cuba lagi.",
+  source_not_found: "Source not found.",
+  source_inactive: "This source is not active.",
+  source_not_registered: "This source is not registered to run.",
+  source_environment_blocked: "This source is development-only and cannot run here.",
+  source_not_configured: "This source's configuration is incomplete.",
+  source_busy: "This source is currently being processed.",
+  internal_error: "Operation failed. Please try again.",
 };
 
 /** Maps the orchestration service's typed result to safe display text — never a raw Supabase/Postgres error. */
@@ -66,7 +66,7 @@ function toActionState(result: RunSourceResult): ImportOperationActionState {
 
   const display = describeRunStatus(result.importStatus, result.rejected);
   const dealEvaluationWarning =
-    result.dealEvaluation.status === "failed" ? "Import selesai, tetapi penilaian deal gagal." : null;
+    result.dealEvaluation.status === "failed" ? "Import completed, but deal evaluation failed." : null;
 
   return {
     status: "ok",
@@ -179,25 +179,25 @@ export async function retryImportRunAction(
 // Cooperative cancellation / stuck-run recovery
 // -----------------------------------------------------------------------------
 
-const CONTROL_RUN_NOT_FOUND: ImportControlActionState = { status: "error", message: "Run ini tidak dijumpai." };
-const CONTROL_ALREADY_TERMINAL: ImportControlActionState = { status: "error", message: "Run ini sudah tamat." };
-const CONTROL_ALREADY_REQUESTED: ImportControlActionState = { status: "ok", message: "Pembatalan telah diminta." };
+const CONTROL_RUN_NOT_FOUND: ImportControlActionState = { status: "error", message: "This run was not found." };
+const CONTROL_ALREADY_TERMINAL: ImportControlActionState = { status: "error", message: "This run has already finished." };
+const CONTROL_ALREADY_REQUESTED: ImportControlActionState = { status: "ok", message: "Cancellation was already requested." };
 const CONTROL_CANCELLATION_REQUESTED: ImportControlActionState = {
   status: "ok",
-  message: "Permintaan pembatalan telah direkodkan.",
+  message: "Cancellation request recorded.",
 };
-const CONTROL_LOOKUP_FAILED: ImportControlActionState = { status: "error", message: "Perubahan gagal disimpan." };
+const CONTROL_LOOKUP_FAILED: ImportControlActionState = { status: "error", message: "Changes could not be saved." };
 const CONTROL_NO_LONGER_STALE: ImportControlActionState = {
   status: "error",
-  message: "Run ini tidak lagi dianggap terbengkalai.",
+  message: "This run is no longer considered stuck.",
 };
 const CONTROL_SUPER_ADMIN_REQUIRED: ImportControlActionState = {
   status: "error",
-  message: "Hanya super admin boleh memulihkan run terbengkalai.",
+  message: "Only a super admin can recover a stuck run.",
 };
 const CONTROL_RECOVERED: ImportControlActionState = {
   status: "ok",
-  message: "Run telah dipulihkan dan ditanda sebagai dibatalkan.",
+  message: "Run recovered and marked as cancelled.",
 };
 
 /** Every completed control operation touches these same admin surfaces — see the module-level revalidation doc on revalidateAfterOperation for why public paths are NOT included here (recovery/cancellation never changes product/deal data itself). */

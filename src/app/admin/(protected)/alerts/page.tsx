@@ -3,8 +3,9 @@ import type { Metadata } from "next";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminAlertFilterForm } from "@/components/admin/alerts/AdminAlertFilterForm";
 import { AdminAlertTable } from "@/components/admin/alerts/AdminAlertTable";
-import { DealPagination } from "@/components/deals/DealPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
+import { AdminPagination } from "@/components/admin/ui/AdminPagination";
 import { parseAdminAlertFilters } from "@/lib/admin/alerts/filters";
 import { getAdminAlertSummary, getAdminAlertsPage } from "@/lib/admin/alerts/queries";
 
@@ -36,48 +37,46 @@ export default async function AdminAlertsPage(props: PageProps<"/admin/alerts">)
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Makluman Harga</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Langganan makluman harga berasaskan e-mel — tiada e-mel sebenar dihantar dalam fasa ini.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Price Alerts"
+        description="Email-based price alert subscriptions — no real email is sent in this phase."
+      />
 
       <MetricCardGroup
-        title="Ringkasan"
+        title="Summary"
         metrics={[
-          { label: "Menunggu Pengesahan", metric: summary ? { status: "ok", value: summary.pendingConfirmation } : { status: "error" } },
-          { label: "Aktif", metric: summary ? { status: "ok", value: summary.active } : { status: "error" } },
-          { label: "Peristiwa Dicetuskan", metric: summary ? { status: "ok", value: summary.triggeredEvents } : { status: "error" } },
-          { label: "Berhenti Langgan", metric: summary ? { status: "ok", value: summary.unsubscribed } : { status: "error" } },
-          { label: "Notifikasi Belum Dihantar", metric: summary ? { status: "ok", value: summary.pendingNotifications } : { status: "error" } },
+          { label: "Pending Confirmation", metric: summary ? { status: "ok", value: summary.pendingConfirmation } : { status: "error" } },
+          { label: "Active", metric: summary ? { status: "ok", value: summary.active } : { status: "error" } },
+          { label: "Triggered Events", metric: summary ? { status: "ok", value: summary.triggeredEvents } : { status: "error" } },
+          { label: "Unsubscribed", metric: summary ? { status: "ok", value: summary.unsubscribed } : { status: "error" } },
+          { label: "Pending Notifications", metric: summary ? { status: "ok", value: summary.pendingNotifications } : { status: "error" } },
         ]}
       />
 
       <AdminAlertFilterForm filters={filters} />
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Alerts are unavailable right now." />
       ) : result.alerts.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
           message={
             hasActiveFilters
-              ? "Tiada makluman yang sepadan dengan filter ini."
-              : "Belum ada makluman harga dicipta."
+              ? "No alerts match these filters."
+              : "No price alerts created yet."
           }
           clearFiltersHref="/admin/alerts"
         />
       ) : (
         <>
           <p className="text-sm text-ink-500 tabular-nums">
-            Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-            {Math.min(result.page * result.pageSize, result.total)} daripada {result.total} makluman
+            Showing {(result.page - 1) * result.pageSize + 1}–
+            {Math.min(result.page * result.pageSize, result.total)} of {result.total} alerts
           </p>
 
           <AdminAlertTable alerts={result.alerts} />
 
-          <DealPagination
+          <AdminPagination
             page={result.page}
             totalPages={result.totalPages}
             searchParams={rawSearchParams}

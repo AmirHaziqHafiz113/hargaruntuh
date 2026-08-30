@@ -21,10 +21,10 @@ export function AcknowledgeEventButton({ eventId }: AcknowledgeEventButtonProps)
         disabled={isPending}
         className="inline-flex h-8 items-center justify-center rounded-lg border border-line px-2.5 text-xs font-semibold whitespace-nowrap text-ink-700 hover:border-brand-300 hover:text-brand-600 disabled:opacity-50"
       >
-        {isPending ? "..." : "Akui"}
+        {isPending ? "..." : "Acknowledge"}
       </button>
 
-      {state.status === "error" ? <p className="mt-1 max-w-36 text-[11px] text-red-600">{state.message}</p> : null}
+      {state.status === "error" ? <p className="mt-1 max-w-36 text-[11px] text-danger-600">{state.message}</p> : null}
     </form>
   );
 }

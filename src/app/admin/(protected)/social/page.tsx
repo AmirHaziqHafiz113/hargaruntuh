@@ -3,10 +3,12 @@ import type { Metadata } from "next";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminSocialFilterForm } from "@/components/admin/social/AdminSocialFilterForm";
 import { AdminSocialTable } from "@/components/admin/social/AdminSocialTable";
+import { CreateManualSocialPostButton } from "@/components/admin/social/CreateManualSocialPostButton";
 import { SocialProviderReadinessCard } from "@/components/admin/social/SocialProviderReadinessCard";
-import { XConnectionPanel } from "@/components/admin/social/XConnectionPanel";
-import { DealPagination } from "@/components/deals/DealPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminAlert } from "@/components/admin/ui/AdminAlert";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
+import { AdminPagination } from "@/components/admin/ui/AdminPagination";
 import { parseAdminSocialFilters } from "@/lib/admin/social/filters";
 import { getAdminSocialPostsPage, getAdminSocialSummary } from "@/lib/admin/social/queries";
 import { isSocialTokenEncryptionConfigured } from "@/security/crypto/config";
@@ -19,12 +21,12 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-const X_CONNECT_OUTCOME_MESSAGE: Record<string, { tone: "ok" | "error"; message: string }> = {
-  connected: { tone: "ok", message: "X berjaya disambungkan." },
-  denied: { tone: "error", message: "Kebenaran ditolak di X. Sambungan tidak dibuat." },
-  expired: { tone: "error", message: "Transaksi sambungan telah tamat tempoh. Sila cuba lagi." },
-  not_configured: { tone: "error", message: "X belum dikonfigurasi sepenuhnya untuk sambungan OAuth." },
-  error: { tone: "error", message: "Sambungan X gagal. Sila cuba lagi." },
+const X_CONNECT_OUTCOME_MESSAGE: Record<string, { tone: "success" | "error"; message: string }> = {
+  connected: { tone: "success", message: "X connected successfully." },
+  denied: { tone: "error", message: "Permission was denied on X. The connection was not made." },
+  expired: { tone: "error", message: "The connection transaction expired. Please try again." },
+  not_configured: { tone: "error", message: "X is not fully configured for OAuth connection yet." },
+  error: { tone: "error", message: "The X connection failed. Please try again." },
 };
 
 function firstSearchParamValue(value: string | string[] | undefined): string | null {
@@ -37,9 +39,14 @@ function firstSearchParamValue(value: string | string[] | undefined): string | n
 
 /**
  * The admin review queue for the deal -> social candidate -> admin review ->
- * approved/scheduled pipeline. Read-only display + the moderation actions in
- * src/lib/admin/social/actions.ts — this page never publishes anything
- * externally itself; it only ever reads/writes `social_posts`.
+ * approved/scheduled pipeline, plus the free-form "Create Manual Post"
+ * composer (task's own added feature — a manual post has no deal at all,
+ * see src/lib/admin/social/actions.ts#createManualSocialPostAction). Both
+ * paths converge on the exact same lifecycle: every new row starts
+ * `pending_review`, moves through the same approve/reject/schedule actions,
+ * and is picked up by the exact same publishing outbox — this page never
+ * publishes anything externally itself; it only ever reads/writes
+ * `social_posts`.
  *
  * Protection is inherited from the (protected) route group's layout; every
  * action independently re-checks authorization too. No explicit
@@ -75,65 +82,55 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Pos Sosial</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Barisan semakan pos sosial — deal → calon sosial → semakan admin → giliran lulus/jadual. Tiada
-          penerbitan luaran berlaku di sini.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Social Posts"
+        description="Deal → social candidate → admin review → approve/schedule queue. No external publishing happens here."
+        actions={<CreateManualSocialPostButton />}
+      />
 
       <MetricCardGroup
-        title="Ringkasan"
+        title="Summary"
         metrics={[
-          { label: "Menunggu Semakan", metric: summary ? { status: "ok", value: summary.pendingReview } : { status: "error" } },
-          { label: "Diluluskan", metric: summary ? { status: "ok", value: summary.approved } : { status: "error" } },
-          { label: "Dijadualkan", metric: summary ? { status: "ok", value: summary.scheduled } : { status: "error" } },
-          { label: "Diterbitkan", metric: summary ? { status: "ok", value: summary.published } : { status: "error" } },
-          { label: "Gagal", metric: summary ? { status: "ok", value: summary.failed } : { status: "error" } },
+          { label: "Pending Review", metric: summary ? { status: "ok", value: summary.pendingReview } : { status: "error" } },
+          { label: "Approved", metric: summary ? { status: "ok", value: summary.approved } : { status: "error" } },
+          { label: "Scheduled", metric: summary ? { status: "ok", value: summary.scheduled } : { status: "error" } },
+          { label: "Published", metric: summary ? { status: "ok", value: summary.published } : { status: "error" } },
+          { label: "Failed", metric: summary ? { status: "ok", value: summary.failed } : { status: "error" } },
         ]}
       />
 
-      {connectOutcome ? (
-        <p
-          className={
-            connectOutcome.tone === "ok"
-              ? "rounded-lg bg-save-50 p-3 text-sm text-save-700"
-              : "rounded-lg bg-red-50 p-3 text-sm text-red-700"
-          }
-        >
-          {connectOutcome.message}
-        </p>
-      ) : null}
+      {connectOutcome ? <AdminAlert tone={connectOutcome.tone}>{connectOutcome.message}</AdminAlert> : null}
 
-      <SocialProviderReadinessCard readiness={providerReadiness} />
-
-      <XConnectionPanel summary={xConnectionSummary} readyToConnect={xReadyToConnect} />
+      <SocialProviderReadinessCard
+        readiness={providerReadiness}
+        xConnection={xConnectionSummary}
+        xReadyToConnect={xReadyToConnect}
+      />
 
       <AdminSocialFilterForm filters={filters} />
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Social posts are unavailable right now." />
       ) : result.posts.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
           message={
             hasActiveFilters
-              ? "Tiada pos sosial yang sepadan dengan filter ini."
-              : "Belum ada pos sosial dicipta."
+              ? "No social posts match these filters."
+              : "No social posts have been created yet."
           }
           clearFiltersHref="/admin/social"
         />
       ) : (
         <>
           <p className="text-sm text-ink-500 tabular-nums">
-            Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-            {Math.min(result.page * result.pageSize, result.total)} daripada {result.total} pos
+            Showing {(result.page - 1) * result.pageSize + 1}–
+            {Math.min(result.page * result.pageSize, result.total)} of {result.total} posts
           </p>
 
           <AdminSocialTable posts={result.posts} />
 
-          <DealPagination
+          <AdminPagination
             page={result.page}
             totalPages={result.totalPages}
             searchParams={rawSearchParams}

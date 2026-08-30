@@ -3,8 +3,9 @@ import type { Metadata } from "next";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminImportFilterForm } from "@/components/admin/imports/AdminImportFilterForm";
 import { AdminImportRunsTable } from "@/components/admin/imports/AdminImportRunsTable";
-import { DealPagination } from "@/components/deals/DealPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
+import { AdminPagination } from "@/components/admin/ui/AdminPagination";
 import { parseAdminImportFilters } from "@/lib/admin/imports/filters";
 import { getAdminImportMetrics, getAdminImportRunsPage } from "@/lib/admin/imports/queries";
 import { getAdminSources } from "@/lib/admin/imports/sources";
@@ -35,6 +36,7 @@ export default async function AdminImportsPage(props: PageProps<"/admin/imports"
       : [];
 
   const hasActiveFilters =
+    filters.query.length > 0 ||
     filters.sourceSlug !== undefined ||
     filters.status !== "all" ||
     filters.marketplaceSlug !== undefined ||
@@ -42,48 +44,43 @@ export default async function AdminImportsPage(props: PageProps<"/admin/imports"
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Import</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Sejarah larian ingestion daripada setiap sumber data yang dijejak.
-        </p>
-      </div>
+      <AdminPageHeader title="Imports" description="Ingestion run history from every tracked data source." />
 
       <MetricCardGroup
-        title="24 Jam Lepas"
+        title="Last 24 Hours"
         metrics={[
-          { label: "Jumlah Larian", metric: metrics.runsLast24h },
-          { label: "Berjaya", metric: metrics.successfulRunsLast24h },
-          { label: "Gagal", metric: metrics.failedRunsLast24h },
-          { label: "Ralat Direkodkan", metric: metrics.importErrorsLast24h },
-          { label: "Rekod Diproses", metric: metrics.recordsProcessedLast24h },
+          { label: "Total Runs", metric: metrics.runsLast24h },
+          { label: "Succeeded", metric: metrics.successfulRunsLast24h },
+          { label: "Failed", metric: metrics.failedRunsLast24h },
+          { label: "Errors Recorded", metric: metrics.importErrorsLast24h },
+          { label: "Records Processed", metric: metrics.recordsProcessedLast24h },
         ]}
       />
 
       <AdminImportFilterForm filters={filters} sources={sourceOptions} />
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Import runs are unavailable right now." />
       ) : result.runs.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
           message={
             hasActiveFilters
-              ? "Tiada larian import yang sepadan dengan filter ini."
-              : "Belum ada larian import direkodkan."
+              ? "No import runs match these filters."
+              : "No import runs recorded yet."
           }
           clearFiltersHref="/admin/imports"
         />
       ) : (
         <>
           <p className="text-sm text-ink-500 tabular-nums">
-            Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-            {Math.min(result.page * result.pageSize, result.total)} daripada {result.total} larian
+            Showing {(result.page - 1) * result.pageSize + 1}–
+            {Math.min(result.page * result.pageSize, result.total)} of {result.total} runs
           </p>
 
           <AdminImportRunsTable runs={result.runs} />
 
-          <DealPagination
+          <AdminPagination
             page={result.page}
             totalPages={result.totalPages}
             searchParams={rawSearchParams}

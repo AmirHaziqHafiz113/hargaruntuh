@@ -15,20 +15,20 @@ export function AdminListingsTable({ listings }: AdminListingsTableProps) {
       <table className="w-full min-w-[1300px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
-            <th scope="col" className="py-2 pr-4 font-medium">Penyenaraian</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Produk</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Marketplace / Peniaga</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Harga</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Stok / Penilaian</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Listing</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Product</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Marketplace / Merchant</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Price</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Stock / Rating</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
             <th scope="col" className="py-2 pr-4 font-medium">Deal</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Kesihatan Harga</th>
-            <th scope="col" className="py-2 font-medium">Kemas Kini</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Price Health</th>
+            <th scope="col" className="py-2 font-medium">Updated</th>
           </tr>
         </thead>
         <tbody>
           {listings.map((listing) => (
-            <tr key={listing.listingId} className="border-b border-line/60 align-top last:border-0">
+            <tr key={listing.listingId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
               <td className="py-2.5 pr-4">
                 <p className="max-w-52 truncate font-semibold text-ink-900">{listing.listingTitle}</p>
                 {listing.variantLabel ? (
@@ -80,7 +80,7 @@ export function AdminListingsTable({ listings }: AdminListingsTableProps) {
 
               <td className="py-2.5 pr-4">
                 <span className={cn("font-medium", listing.isActive ? "text-save-600" : "text-ink-400")}>
-                  {listing.isActive ? "Aktif" : "Tidak Aktif"}
+                  {listing.isActive ? "Active" : "Inactive"}
                 </span>
               </td>
 
@@ -90,40 +90,40 @@ export function AdminListingsTable({ listings }: AdminListingsTableProps) {
                     <Badge tone="save">
                       {listing.activeDealDiscountPercent !== null
                         ? `-${listing.activeDealDiscountPercent.toFixed(2)}%`
-                        : "Aktif"}
+                        : "Active"}
                     </Badge>
                     {listing.activeDealScore !== null ? (
                       <span className="text-[11px] text-ink-500">
-                        Skor {listing.activeDealScore.toFixed(2)}
+                        Score {listing.activeDealScore.toFixed(2)}
                       </span>
                     ) : null}
                   </div>
                 ) : (
-                  <span className="text-xs text-ink-400">Tiada</span>
+                  <span className="text-xs text-ink-400">None</span>
                 )}
               </td>
 
               <td className="py-2.5 pr-4 text-xs">
                 <p className="text-ink-500">
-                  {listing.priceHealth.observationCount} pemerhatian
+                  {listing.priceHealth.observationCount} observation(s)
                 </p>
                 <p className="text-ink-500">
-                  Perubahan terakhir:{" "}
+                  Last change:{" "}
                   {listing.priceHealth.lastPriceChangeAt
                     ? formatDateTime(listing.priceHealth.lastPriceChangeAt)
                     : "—"}
                 </p>
                 {listing.priceHealth.observationCount === 0 ? (
                   <Badge tone="neutral" className="mt-1">
-                    Tiada Sejarah
+                    No History
                   </Badge>
                 ) : (
                   <div className="mt-1 flex flex-wrap gap-1">
                     {listing.priceHealth.isStale ? (
-                      <Badge tone="warn">Pemerhatian Lapuk</Badge>
+                      <Badge tone="warn">Stale Observations</Badge>
                     ) : null}
                     {!listing.priceHealth.historyMatchesCurrent ? (
-                      <Badge tone="warn">Tidak Sepadan Sejarah</Badge>
+                      <Badge tone="warn">History Mismatch</Badge>
                     ) : null}
                   </div>
                 )}

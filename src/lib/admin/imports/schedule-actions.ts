@@ -56,33 +56,33 @@ import type { ScheduleActionState } from "./types";
 
 const NOT_AUTHORIZED: ScheduleActionState = {
   status: "error",
-  message: "Hanya super admin boleh menguruskan penjadualan.",
+  message: "Only a super admin can manage scheduling.",
 };
-const NOT_FOUND: ScheduleActionState = { status: "error", message: "Sumber tidak dijumpai." };
-const LOOKUP_FAILED: ScheduleActionState = { status: "error", message: "Operasi gagal. Sila cuba lagi." };
+const NOT_FOUND: ScheduleActionState = { status: "error", message: "Source not found." };
+const LOOKUP_FAILED: ScheduleActionState = { status: "error", message: "Operation failed. Please try again." };
 /** Covers every conditional-update loss: another admin/process changed this source's scheduling state between this request's reload and its write. */
 const STALE: ScheduleActionState = {
   status: "error",
-  message: "Penjadualan sumber ini telah berubah. Sila muat semula halaman.",
+  message: "This source's scheduling has changed. Please reload the page.",
 };
-const INVALID_INTERVAL: ScheduleActionState = { status: "error", message: "Selang masa tidak sah." };
+const INVALID_INTERVAL: ScheduleActionState = { status: "error", message: "Invalid interval." };
 
 const ENABLE_FAILURE_MESSAGES: Record<EnableScheduleFailureReason, string> = {
-  source_inactive: "Sumber ini tidak aktif.",
-  source_not_registered: "Sumber ini tidak didaftarkan untuk dijalankan.",
-  source_environment_blocked: "Sumber ini hanya untuk pembangunan dan tidak boleh dijadualkan di sini.",
-  source_not_configured: "Konfigurasi sumber ini belum lengkap.",
-  source_not_schedulable: "Sumber ini tidak boleh dijadualkan.",
-  already_enabled: "Penjadualan untuk sumber ini sudah diaktifkan. Sila muat semula halaman.",
+  source_inactive: "This source is not active.",
+  source_not_registered: "This source is not registered to run.",
+  source_environment_blocked: "This source is development-only and cannot be scheduled here.",
+  source_not_configured: "This source's configuration is incomplete.",
+  source_not_schedulable: "This source cannot be scheduled.",
+  already_enabled: "Scheduling for this source is already enabled. Please reload the page.",
 };
 
 const UPDATE_INTERVAL_FAILURE_MESSAGES: Record<UpdateIntervalFailureReason, string> = {
-  source_inactive: "Sumber ini tidak aktif.",
-  source_not_registered: "Sumber ini tidak didaftarkan untuk dijalankan.",
-  source_environment_blocked: "Sumber ini hanya untuk pembangunan dan tidak boleh dijadualkan di sini.",
-  source_not_configured: "Konfigurasi sumber ini belum lengkap.",
-  source_not_schedulable: "Sumber ini tidak boleh dijadualkan.",
-  not_enabled: "Penjadualan untuk sumber ini telah dimatikan. Sila muat semula halaman.",
+  source_inactive: "This source is not active.",
+  source_not_registered: "This source is not registered to run.",
+  source_environment_blocked: "This source is development-only and cannot be scheduled here.",
+  source_not_configured: "This source's configuration is incomplete.",
+  source_not_schedulable: "This source cannot be scheduled.",
+  not_enabled: "Scheduling for this source has been turned off. Please reload the page.",
 };
 
 /** No public paths: schedule configuration itself never modifies product/deal data — only /admin surfaces that display scheduling need refreshing. */
@@ -159,7 +159,7 @@ export async function enableSourceScheduleAction(
   if (outcome === "applied") {
     revalidateScheduleSurfaces();
 
-    return { status: "ok", message: "Penjadualan diaktifkan." };
+    return { status: "ok", message: "Scheduling enabled." };
   }
 
   return outcome === "stale" ? STALE : LOOKUP_FAILED;
@@ -217,7 +217,7 @@ export async function updateSourceScheduleIntervalAction(
   if (outcome === "applied") {
     revalidateScheduleSurfaces();
 
-    return { status: "ok", message: "Selang penjadualan dikemas kini. Kitaran baharu bermula dari sekarang." };
+    return { status: "ok", message: "Schedule interval updated. The new cycle starts from now." };
   }
 
   return outcome === "stale" ? STALE : LOOKUP_FAILED;
@@ -264,7 +264,7 @@ export async function disableSourceScheduleAction(
   if (outcome === "applied") {
     revalidateScheduleSurfaces();
 
-    return { status: "ok", message: "Penjadualan dimatikan." };
+    return { status: "ok", message: "Scheduling disabled." };
   }
 
   return outcome === "stale" ? STALE : LOOKUP_FAILED;

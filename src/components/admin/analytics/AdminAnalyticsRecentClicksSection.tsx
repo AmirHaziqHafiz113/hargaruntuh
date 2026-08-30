@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 import { AdminAnalyticsPagination } from "@/components/admin/analytics/AdminAnalyticsPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
 import type { AdminAnalyticsRecentClicksFilters, AdminAnalyticsRecentClicksResult } from "@/lib/admin/analytics/types";
 import type { RawSearchParams } from "@/lib/admin/query";
 import { formatDateTime } from "@/lib/format";
@@ -26,7 +26,7 @@ export function AdminAnalyticsRecentClicksSection({ result, filters, searchParam
 
   return (
     <div className="rounded-xl border border-line bg-surface p-4">
-      <h2 className="mb-3 text-sm font-semibold text-ink-900">Klik Terkini</h2>
+      <h2 className="mb-3 text-sm font-semibold text-ink-900">Recent Clicks</h2>
 
       <form method="get" action="/admin/analytics" className="mb-3 flex flex-wrap items-end gap-3">
         {Object.entries(searchParams)
@@ -42,21 +42,21 @@ export function AdminAnalyticsRecentClicksSection({ result, filters, searchParam
 
         <div>
           <label htmlFor="clicks-q" className="mb-1 block text-xs font-medium text-ink-500">
-            Cari
+            Search
           </label>
           <input
             id="clicks-q"
             name="clicksQ"
             type="search"
             defaultValue={filters.query}
-            placeholder="Produk, listing, peniaga…"
+            placeholder="Product, listing, merchant…"
             className="h-9 w-56 rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
           />
         </div>
 
         <div>
           <label htmlFor="clicks-order" className="mb-1 block text-xs font-medium text-ink-500">
-            Susunan Masa
+            Time Order
           </label>
           <select
             id="clicks-order"
@@ -64,8 +64,8 @@ export function AdminAnalyticsRecentClicksSection({ result, filters, searchParam
             defaultValue={filters.order}
             className="h-9 rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
           >
-            <option value="desc">Terkini Dahulu</option>
-            <option value="asc">Terlama Dahulu</option>
+            <option value="desc">Newest First</option>
+            <option value="asc">Oldest First</option>
           </select>
         </div>
 
@@ -73,16 +73,16 @@ export function AdminAnalyticsRecentClicksSection({ result, filters, searchParam
           type="submit"
           className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600"
         >
-          Guna
+          Apply
         </button>
       </form>
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Recent clicks are unavailable right now." />
       ) : result.clicks.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
-          message={hasActiveFilters ? "Tiada klik yang sepadan dengan carian ini." : "Tiada klik direkodkan untuk julat ini."}
+          message={hasActiveFilters ? "No clicks match this search." : "No clicks recorded for this range."}
           clearFiltersHref="/admin/analytics"
         />
       ) : (
@@ -91,18 +91,18 @@ export function AdminAnalyticsRecentClicksSection({ result, filters, searchParam
             <table className="w-full min-w-[880px] text-left text-sm">
               <thead>
                 <tr className="border-b border-line text-xs text-ink-500">
-                  <th scope="col" className="py-2 pr-4 font-medium">Masa</th>
-                  <th scope="col" className="py-2 pr-4 font-medium">Produk / Listing</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Time</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Product / Listing</th>
                   <th scope="col" className="py-2 pr-4 font-medium">Marketplace</th>
                   <th scope="col" className="py-2 pr-4 font-medium">Placement</th>
-                  <th scope="col" className="py-2 pr-4 font-medium">Kempen</th>
-                  <th scope="col" className="py-2 pr-4 font-medium">Rujukan</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Campaign</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Referrer</th>
                   <th scope="col" className="py-2 font-medium">Deal</th>
                 </tr>
               </thead>
               <tbody>
                 {result.clicks.map((click) => (
-                  <tr key={click.id} className="border-b border-line/60 align-top last:border-0">
+                  <tr key={click.id} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
                     <td className="py-2.5 pr-4 text-xs text-ink-500">{formatDateTime(click.clickedAt)}</td>
                     <td className="py-2.5 pr-4">
                       {click.productSlug ? (
@@ -120,8 +120,8 @@ export function AdminAnalyticsRecentClicksSection({ result, filters, searchParam
                       <p className="truncate text-xs text-ink-500">{click.listingTitle}</p>
                     </td>
                     <td className="py-2.5 pr-4 text-ink-700">{click.marketplaceName}</td>
-                    <td className="py-2.5 pr-4 text-ink-700">{click.placement ?? <span className="text-ink-400">Tidak Diatribusi</span>}</td>
-                    <td className="py-2.5 pr-4 text-ink-700">{click.campaign ?? <span className="text-ink-400">Tidak Diatribusi</span>}</td>
+                    <td className="py-2.5 pr-4 text-ink-700">{click.placement ?? <span className="text-ink-400">Unattributed</span>}</td>
+                    <td className="py-2.5 pr-4 text-ink-700">{click.campaign ?? <span className="text-ink-400">Unattributed</span>}</td>
                     <td className="py-2.5 pr-4 text-ink-700">{click.referrer ?? <span className="text-ink-400">—</span>}</td>
                     <td className="py-2.5 text-ink-700">
                       {click.dealId ? (click.dealStatus ?? "—") : <span className="text-ink-400">—</span>}

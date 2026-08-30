@@ -13,7 +13,7 @@ export function DisconnectXButton() {
     <form
       action={formAction}
       onSubmit={(event) => {
-        if (!window.confirm("Putuskan sambungan X? Penerbitan ke X akan berhenti dengan serta-merta.")) {
+        if (!window.confirm("Disconnect X? Publishing to X will stop immediately.")) {
           event.preventDefault();
         }
       }}
@@ -21,12 +21,12 @@ export function DisconnectXButton() {
       <button
         type="submit"
         disabled={isPending}
-        className="inline-flex h-8 items-center justify-center rounded-lg border border-red-200 px-3 text-xs font-semibold whitespace-nowrap text-red-600 hover:bg-red-50 disabled:opacity-50"
+        className="inline-flex h-8 items-center justify-center rounded-lg border border-danger-600/20 px-3 text-xs font-semibold whitespace-nowrap text-danger-600 hover:bg-danger-50 disabled:opacity-50"
       >
-        {isPending ? "..." : "Putuskan Sambungan"}
+        {isPending ? "..." : "Disconnect"}
       </button>
 
-      {state.status === "error" ? <p className="mt-1 text-[11px] text-red-600">{state.message}</p> : null}
+      {state.status === "error" ? <p className="mt-1 text-[11px] text-danger-600">{state.message}</p> : null}
     </form>
   );
 }

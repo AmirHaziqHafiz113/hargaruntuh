@@ -16,30 +16,30 @@ import {
 import { EVENT_TYPE_LABELS } from "@/lib/admin/operations/status-display";
 
 const SEVERITY_LABELS: Record<AdminOperationalSeverityFilter, string> = {
-  all: "Semua Keterukan",
+  all: "All Severities",
   info: "Info",
-  warning: "Amaran",
-  error: "Ralat",
-  critical: "Kritikal",
+  warning: "Warning",
+  error: "Error",
+  critical: "Critical",
 };
 
 const ACK_LABELS: Record<AdminOperationalAckFilter, string> = {
-  all: "Semua",
-  unacknowledged: "Belum Diakui",
-  acknowledged: "Telah Diakui",
+  all: "All",
+  unacknowledged: "Unacknowledged",
+  acknowledged: "Acknowledged",
 };
 
 const TIME_RANGE_LABELS: Record<AdminOperationalTimeRangeFilter, string> = {
-  all: "Sepanjang Masa",
-  "24h": "24 Jam Lepas",
-  "7d": "7 Hari Lepas",
-  "30d": "30 Hari Lepas",
+  all: "All Time",
+  "24h": "Last 24 Hours",
+  "7d": "Last 7 Days",
+  "30d": "Last 30 Days",
 };
 
 const SORT_LABELS: Record<AdminOperationalSort, string> = {
-  newest: "Terbaru",
-  oldest: "Terlama",
-  severity: "Keterukan",
+  newest: "Newest",
+  oldest: "Oldest",
+  severity: "Severity",
 };
 
 interface OperationalEventsFilterFormProps {
@@ -58,21 +58,21 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-ops-q" className="mb-1 block text-xs font-medium text-ink-500">
-          Cari
+          Search
         </label>
         <input
           id="admin-ops-q"
           name="q"
           type="search"
           defaultValue={filters.query}
-          placeholder="Ringkasan, nama sumber…"
+          placeholder="Summary, source name…"
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
         />
       </div>
 
       <div>
         <label htmlFor="admin-ops-severity" className="mb-1 block text-xs font-medium text-ink-500">
-          Keterukan
+          Severity
         </label>
         <select
           id="admin-ops-severity"
@@ -90,7 +90,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
 
       <div>
         <label htmlFor="admin-ops-event-type" className="mb-1 block text-xs font-medium text-ink-500">
-          Jenis Peristiwa
+          Event Type
         </label>
         <select
           id="admin-ops-event-type"
@@ -100,7 +100,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
         >
           {ADMIN_OPERATIONAL_EVENT_TYPE_FILTERS.map((value) => (
             <option key={value} value={value}>
-              {value === "all" ? "Semua Jenis" : EVENT_TYPE_LABELS[value]}
+              {value === "all" ? "All Types" : EVENT_TYPE_LABELS[value]}
             </option>
           ))}
         </select>
@@ -108,7 +108,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
 
       <div>
         <label htmlFor="admin-ops-source" className="mb-1 block text-xs font-medium text-ink-500">
-          Sumber
+          Source
         </label>
         <select
           id="admin-ops-source"
@@ -116,7 +116,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
           defaultValue={filters.sourceId ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Sumber</option>
+          <option value="">All Sources</option>
           {sources.map((source) => (
             <option key={source.id} value={source.id}>
               {source.name}
@@ -127,7 +127,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
 
       <div>
         <label htmlFor="admin-ops-acknowledged" className="mb-1 block text-xs font-medium text-ink-500">
-          Pengakuan
+          Acknowledgment
         </label>
         <select
           id="admin-ops-acknowledged"
@@ -145,7 +145,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
 
       <div>
         <label htmlFor="admin-ops-time-range" className="mb-1 block text-xs font-medium text-ink-500">
-          Tempoh
+          Time Range
         </label>
         <select
           id="admin-ops-time-range"
@@ -163,7 +163,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
 
       <div>
         <label htmlFor="admin-ops-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          Sort By
         </label>
         <select
           id="admin-ops-sort"
@@ -181,7 +181,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
 
       <div>
         <label htmlFor="admin-ops-page-size" className="mb-1 block text-xs font-medium text-ink-500">
-          Saiz Halaman
+          Page Size
         </label>
         <select
           id="admin-ops-page-size"
@@ -191,7 +191,7 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
         >
           {ADMIN_OPERATIONAL_PAGE_SIZE_OPTIONS.map((size) => (
             <option key={size} value={size}>
-              {size} / halaman
+              {size} / page
             </option>
           ))}
         </select>
@@ -202,10 +202,10 @@ export function OperationalEventsFilterForm({ filters, sources }: OperationalEve
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          Apply Filters
         </button>
         <Link href="/admin/operations" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          Kosongkan
+          Reset
         </Link>
       </div>
     </form>

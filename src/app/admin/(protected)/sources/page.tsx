@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminSourcesTable } from "@/components/admin/imports/AdminSourcesTable";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
 import { requireAdmin } from "@/lib/auth/admin";
 import { getAdminSourceMetrics, getAdminSources } from "@/lib/admin/imports/sources";
 
@@ -29,27 +30,22 @@ export default async function AdminSourcesPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Sumber Data</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Kesihatan dan sejarah ringkas setiap sumber ingestion yang dijejak.
-        </p>
-      </div>
+      <AdminPageHeader title="Sources" description="Health and a short history for every tracked ingestion source." />
 
       <MetricCardGroup
-        title="Ringkasan"
+        title="Summary"
         metrics={[
-          { label: "Jumlah Sumber", metric: metrics.totalSources },
-          { label: "Aktif", metric: metrics.activeSources },
-          { label: "Perlu Perhatian", metric: metrics.sourcesNeedingAttention },
-          { label: "Belum Pernah Dijalankan", metric: metrics.sourcesNeverRun },
+          { label: "Total Sources", metric: metrics.totalSources },
+          { label: "Active", metric: metrics.activeSources },
+          { label: "Needs Attention", metric: metrics.sourcesNeedingAttention },
+          { label: "Never Run", metric: metrics.sourcesNeverRun },
         ]}
       />
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Sources are unavailable right now." />
       ) : result.sources.length === 0 ? (
-        <DealsStateMessage tone="empty" message="Belum ada sumber data direkodkan." />
+        <AdminEmptyState tone="empty" message="No data sources recorded yet." />
       ) : (
         <AdminSourcesTable sources={result.sources} isSuperAdmin={admin.role === "super_admin"} />
       )}

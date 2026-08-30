@@ -23,18 +23,18 @@ import { isSocialActionAllowed, nextStatusForAction, type SocialAdminAction } fr
 import { parseScheduleInput } from "@/social/scheduling";
 import { createSocialCandidatesForDeal } from "@/social/service";
 import { isSocialPlatform } from "@/social/types";
-import { isValidUuid, validateCaptionEdit } from "@/social/validation";
+import { isManualPostPlatform, isValidUuid, validateCaptionEdit, validateManualPostText } from "@/social/validation";
 
 import { loadSocialPostForModeration, type SocialPostModerationContext } from "./queries";
 import type { SocialActionState } from "./types";
 
-const NOT_FOUND: SocialActionState = { status: "error", message: "Social post tidak dijumpai." };
-const NOT_ALLOWED: SocialActionState = { status: "error", message: "Tindakan tidak dibenarkan untuk status semasa." };
+const NOT_FOUND: SocialActionState = { status: "error", message: "Social post not found." };
+const NOT_ALLOWED: SocialActionState = { status: "error", message: "This action is not allowed for the current status." };
 const CONFLICT: SocialActionState = {
   status: "error",
-  message: "Rekod telah berubah sejak halaman dimuatkan. Sila muat semula.",
+  message: "This record has changed since the page loaded. Please reload.",
 };
-const SAVE_FAILED: SocialActionState = { status: "error", message: "Perubahan gagal disimpan." };
+const SAVE_FAILED: SocialActionState = { status: "error", message: "Changes could not be saved." };
 const OK: SocialActionState = { status: "ok" };
 
 type Loaded = { ok: true; context: SocialPostModerationContext } | { ok: false; state: SocialActionState };
@@ -297,7 +297,7 @@ export async function generateSocialPostForDeal(
   const platform = typeof rawPlatform === "string" ? rawPlatform : "";
 
   if (!isSocialPlatform(platform)) {
-    return { status: "error", message: "Platform tidak sah." };
+    return { status: "error", message: "Invalid platform." };
   }
 
   const result = await createSocialCandidatesForDeal(dealId, { platforms: [platform] });
@@ -314,4 +314,88 @@ export async function generateSocialPostForDeal(
     case "error":
       return { status: "error", message: result.message };
   }
+}
+
+/**
+ * "Create Manual Post" — the admin-authored, free-form composer
+ * (/admin/social). Unlike generateSocialPostForDeal above, this creates a
+ * post with NO deal reference at all (`deal_id: null`, made legal by
+ * supabase/migrations/0019_manual_social_posts.sql) and no generated
+ * caption — the admin's own typed text, verbatim.
+ *
+ * TEXT ONLY (no image_url) and X/Threads ONLY
+ * (isManualPostPlatform/validateManualPostText, src/social/validation.ts) —
+ * this task's own explicit first-version scope; nothing here prevents a
+ * later task from widening either.
+ *
+ * Always inserts `status: "pending_review"`, `generation_source: "manual"`,
+ * `content_version: 1` — never publishes, never skips review, exactly like
+ * every other social-post creation path in this codebase. The optional
+ * `scheduledAt` field (parsed the same way SocialScheduleForm's own input
+ * is — src/social/scheduling.ts) is stored on `scheduled_at` immediately IF
+ * given, purely so the admin does not have to re-type it later — it has NO
+ * effect on `status`, which stays `pending_review` regardless: reaching
+ * `scheduled` still requires the normal approve -> schedule transitions
+ * (src/social/lifecycle.ts), so a filled-in schedule time can never be used
+ * to bypass review.
+ *
+ * `social_posts_dedupe_idx (deal_id, platform, content_version)` never
+ * blocks this: PostgreSQL treats every NULL as distinct from every other
+ * NULL for uniqueness, so any number of manual posts for the same platform
+ * can coexist.
+ */
+export async function createManualSocialPostAction(
+  _prevState: SocialActionState,
+  formData: FormData
+): Promise<SocialActionState> {
+  await requireAdmin();
+
+  const rawPlatform = formData.get("platform");
+  const platform = typeof rawPlatform === "string" ? rawPlatform : "";
+
+  if (!isManualPostPlatform(platform)) {
+    return { status: "error", message: "Select a valid platform (X or Threads)." };
+  }
+
+  const rawText = formData.get("text");
+  const textResult = validateManualPostText(platform, typeof rawText === "string" ? rawText : "");
+
+  if (!textResult.ok) {
+    return { status: "error", message: textResult.reason };
+  }
+
+  const rawScheduledAt = formData.get("scheduledAt");
+  let scheduledIso: string | null = null;
+
+  if (typeof rawScheduledAt === "string" && rawScheduledAt.trim().length > 0) {
+    const parsed = parseScheduleInput(rawScheduledAt);
+
+    if (!parsed.ok) {
+      return { status: "error", message: parsed.reason };
+    }
+
+    scheduledIso = parsed.iso;
+  }
+
+  const { error } = await supabaseAdmin.from("social_posts").insert({
+    deal_id: null,
+    platform,
+    status: "pending_review",
+    caption: textResult.text,
+    destination_url: null,
+    image_url: null,
+    content_version: 1,
+    generation_source: "manual",
+    scheduled_at: scheduledIso,
+  });
+
+  if (error) {
+    console.error("[admin-social] manual post insert failed:", error.message);
+
+    return SAVE_FAILED;
+  }
+
+  revalidateSocialSurfaces();
+
+  return OK;
 }

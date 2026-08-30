@@ -14,24 +14,24 @@ import {
 } from "@/lib/admin/catalog/types";
 
 const DEAL_LABELS: Record<AdminProductDealFilter, string> = {
-  all: "Semua Produk",
-  active: "Ada Deal Aktif",
-  none: "Tiada Deal Aktif",
+  all: "All Products",
+  active: "Has Active Deal",
+  none: "No Active Deal",
 };
 
 const AVAILABILITY_LABELS: Record<AdminProductAvailabilityFilter, string> = {
-  all: "Semua",
-  "active-listings": "Ada Penyenaraian Aktif",
-  "no-active-listings": "Tiada Penyenaraian Aktif",
+  all: "All",
+  "active-listings": "Has Active Listing",
+  "no-active-listings": "No Active Listing",
 };
 
 const SORT_LABELS: Record<AdminProductSort, string> = {
-  newest: "Terbaru",
-  name: "Nama A-Z",
-  "most-listings": "Paling Banyak Penyenaraian",
-  "lowest-price": "Harga Terendah",
-  "highest-price": "Harga Tertinggi",
-  "best-deal": "Deal Terbaik",
+  newest: "Newest",
+  name: "Name A-Z",
+  "most-listings": "Most Listings",
+  "lowest-price": "Lowest Price",
+  "highest-price": "Highest Price",
+  "best-deal": "Best Deal",
 };
 
 interface AdminProductFilterFormProps {
@@ -48,21 +48,21 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-products-q" className="mb-1 block text-xs font-medium text-ink-500">
-          Cari
+          Search
         </label>
         <input
           id="admin-products-q"
           name="q"
           type="search"
           defaultValue={filters.query}
-          placeholder="Nama, jenama, tajuk, peniaga…"
+          placeholder="Name, brand, title, merchant…"
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
         />
       </div>
 
       <div>
         <label htmlFor="admin-products-category" className="mb-1 block text-xs font-medium text-ink-500">
-          Kategori
+          Category
         </label>
         <select
           id="admin-products-category"
@@ -70,7 +70,7 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
           defaultValue={filters.categorySlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Kategori</option>
+          <option value="">All Categories</option>
           {categories.map((category) => (
             <option key={category.slug} value={category.slug}>
               {category.name}
@@ -89,7 +89,7 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">All Marketplaces</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -118,7 +118,7 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
 
       <div>
         <label htmlFor="admin-products-availability" className="mb-1 block text-xs font-medium text-ink-500">
-          Ketersediaan
+          Availability
         </label>
         <select
           id="admin-products-availability"
@@ -136,7 +136,7 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
 
       <div>
         <label htmlFor="admin-products-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          Sort By
         </label>
         <select
           id="admin-products-sort"
@@ -154,7 +154,7 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
 
       <div>
         <label htmlFor="admin-products-page-size" className="mb-1 block text-xs font-medium text-ink-500">
-          Saiz Halaman
+          Page Size
         </label>
         <select
           id="admin-products-page-size"
@@ -164,7 +164,7 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
         >
           {ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS.map((size) => (
             <option key={size} value={size}>
-              {size} / halaman
+              {size} / page
             </option>
           ))}
         </select>
@@ -175,10 +175,10 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          Apply Filters
         </button>
         <Link href="/admin/products" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          Kosongkan Filter
+          Clear Filters
         </Link>
       </div>
     </form>

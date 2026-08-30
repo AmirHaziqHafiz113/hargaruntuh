@@ -84,7 +84,8 @@ export interface AdminSocialFilters {
 
 export interface AdminSocialPostRow {
   id: string;
-  dealId: string;
+  /** Null for an admin-authored manual post with no deal reference (task's own "Create Manual Post" feature). */
+  dealId: string | null;
   platform: string;
   status: SocialPostStatus;
   caption: string;
@@ -96,12 +97,13 @@ export interface AdminSocialPostRow {
   generationSource: SocialGenerationSource;
   createdAt: string;
   updatedAt: string;
+  /** All four of these are null together for a manual post (no deal to derive them from) — see dealId's own doc. */
   productSlug: string | null;
-  productName: string;
-  marketplaceName: string;
-  marketplaceSlug: string;
-  dealScore: number;
-  dealStatus: string;
+  productName: string | null;
+  marketplaceName: string | null;
+  marketplaceSlug: string | null;
+  dealScore: number | null;
+  dealStatus: string | null;
   /** Publish attempts made so far — src/social/publishing/*. Reuses `social_posts.attempt_count` (0002). */
   attemptCount: number;
   /** When an automatic retry is next due, if one is scheduled — null means no automatic retry is pending (non-retryable failure, or the attempt cap was reached). */

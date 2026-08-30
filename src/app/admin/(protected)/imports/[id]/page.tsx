@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 
 import { AdminImportErrorsTable } from "@/components/admin/imports/AdminImportErrorsTable";
 import { AdminImportRunSummary } from "@/components/admin/imports/AdminImportRunSummary";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
 import { buildErrorPageHref, readErrorPage } from "@/lib/admin/imports/filters";
 import { getAdminImportErrorsPage, getAdminImportRunDetail } from "@/lib/admin/imports/queries";
 import { requireAdmin } from "@/lib/auth/admin";
@@ -40,9 +40,9 @@ export default async function AdminImportRunDetailPage(props: PageProps<"/admin/
     return (
       <div className="space-y-6">
         <Link href="/admin/imports" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          ← Kembali ke Import
+          ← Back to Imports
         </Link>
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="This import run is unavailable right now." />
       </div>
     );
   }
@@ -54,25 +54,25 @@ export default async function AdminImportRunDetailPage(props: PageProps<"/admin/
     <div className="space-y-6">
       <div>
         <Link href="/admin/imports" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          ← Kembali ke Import
+          ← Back to Imports
         </Link>
-        <h1 className="mt-2 text-xl font-bold text-ink-900">Butiran Larian Import</h1>
+        <h1 className="mt-2 text-xl font-bold text-ink-900">Import Run Details</h1>
       </div>
 
       <AdminImportRunSummary run={runResult.run} adminRole={admin.role} />
 
       <div>
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">Ralat Direkodkan</h2>
+        <h2 className="mb-3 text-sm font-semibold text-ink-900">Recorded Errors</h2>
 
         {errorsResult.status === "error" ? (
-          <DealsStateMessage tone="error" message="Senarai ralat tidak dapat dimuatkan buat masa ini." />
+          <AdminEmptyState tone="error" message="The error list could not be loaded right now." />
         ) : (
           <>
             {errorsResult.total > 0 ? (
               <p className="mb-3 text-sm text-ink-500 tabular-nums">
-                Menunjukkan {(errorsResult.page - 1) * errorsResult.pageSize + 1}–
-                {Math.min(errorsResult.page * errorsResult.pageSize, errorsResult.total)} daripada{" "}
-                {errorsResult.total} ralat
+                Showing {(errorsResult.page - 1) * errorsResult.pageSize + 1}–
+                {Math.min(errorsResult.page * errorsResult.pageSize, errorsResult.total)} of{" "}
+                {errorsResult.total} errors
               </p>
             ) : null}
 
@@ -80,7 +80,7 @@ export default async function AdminImportRunDetailPage(props: PageProps<"/admin/
 
             {errorsResult.totalPages > 1 ? (
               <nav
-                aria-label="Halaman ralat"
+                aria-label="Error pages"
                 className="mt-4 flex items-center justify-center gap-4"
               >
                 {errorsResult.page > 1 ? (
@@ -88,16 +88,16 @@ export default async function AdminImportRunDetailPage(props: PageProps<"/admin/
                     href={buildErrorPageHref(rawSearchParams, errorsResult.page - 1, id)}
                     className="inline-flex h-10 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
                   >
-                    Sebelum
+                    Previous
                   </Link>
                 ) : (
                   <span className="inline-flex h-10 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-300" aria-disabled="true">
-                    Sebelum
+                    Previous
                   </span>
                 )}
 
                 <span className="text-sm text-ink-500 tabular-nums">
-                  Halaman {errorsResult.page} daripada {errorsResult.totalPages}
+                  Page {errorsResult.page} of {errorsResult.totalPages}
                 </span>
 
                 {errorsResult.page < errorsResult.totalPages ? (
@@ -105,11 +105,11 @@ export default async function AdminImportRunDetailPage(props: PageProps<"/admin/
                     href={buildErrorPageHref(rawSearchParams, errorsResult.page + 1, id)}
                     className="inline-flex h-10 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
                   >
-                    Seterusnya
+                    Next
                   </Link>
                 ) : (
                   <span className="inline-flex h-10 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-300" aria-disabled="true">
-                    Seterusnya
+                    Next
                   </span>
                 )}
               </nav>

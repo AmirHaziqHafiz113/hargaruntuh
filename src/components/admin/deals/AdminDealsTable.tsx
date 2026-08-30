@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { DealActionButton } from "@/components/admin/deals/DealActionButton";
 import { GenerateSocialPostButton } from "@/components/admin/social/GenerateSocialPostButton";
+import { Badge } from "@/components/ui/Badge";
 import {
   activateDeal,
   expireDeal,
@@ -9,29 +10,21 @@ import {
   rejectDeal,
   returnDealToAutomation,
 } from "@/lib/admin/deals/actions";
+import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminDealAction, AdminDealRow } from "@/lib/admin/deals/types";
 import { getAvailableDealActions } from "@/lib/admin/deals/validation";
 import { formatDateTime, formatPrice } from "@/lib/format";
-import { cn } from "@/lib/utils";
 
 const STATUS_LABELS: Record<AdminDealRow["status"], string> = {
-  active: "Aktif",
-  candidate: "Calon",
-  expired: "Tamat Tempoh",
-  rejected: "Ditolak",
-  hidden: "Disembunyikan",
-};
-
-const STATUS_TONE: Record<AdminDealRow["status"], string> = {
-  active: "text-save-600",
-  candidate: "text-amber-700",
-  expired: "text-ink-500",
-  rejected: "text-red-600",
-  hidden: "text-ink-400",
+  active: "Active",
+  candidate: "Candidate",
+  expired: "Expired",
+  rejected: "Rejected",
+  hidden: "Hidden",
 };
 
 const MANAGEMENT_LABELS: Record<AdminDealRow["managementSource"], string> = {
-  automated: "Automatik",
+  automated: "Automated",
   manual: "Manual",
 };
 
@@ -44,25 +37,25 @@ const ACTION_CONFIG: Record<
     tone?: "default" | "danger";
   }
 > = {
-  activate: { label: "Aktifkan", action: activateDeal },
+  activate: { label: "Activate", action: activateDeal },
   hide: {
-    label: "Sembunyi",
+    label: "Hide",
     action: hideDeal,
-    confirmMessage: "Sembunyikan deal ini daripada paparan awam?",
+    confirmMessage: "Hide this deal from public display?",
   },
   reject: {
-    label: "Tolak",
+    label: "Reject",
     action: rejectDeal,
-    confirmMessage: "Tolak deal ini?",
+    confirmMessage: "Reject this deal?",
     tone: "danger",
   },
   expire: {
-    label: "Tamatkan",
+    label: "Expire",
     action: expireDeal,
-    confirmMessage: "Tamatkan deal ini sekarang?",
+    confirmMessage: "Expire this deal now?",
   },
   "return-to-automation": {
-    label: "Pulang ke Automasi",
+    label: "Return to Automation",
     action: returnDealToAutomation,
   },
 };
@@ -83,18 +76,18 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
       <table className="w-full min-w-[1100px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
-            <th scope="col" className="py-2 pr-4 font-medium">Produk / Listing</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Product / Listing</th>
             <th scope="col" className="py-2 pr-4 font-medium">Marketplace</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Harga</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Rujukan</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Jimat</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Diskaun</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Skor</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Price</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Reference</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Savings</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Discount</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Score</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Sumber</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Masa</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Sosial</th>
-            <th scope="col" className="py-2 font-medium">Tindakan</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Source</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Timing</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Social</th>
+            <th scope="col" className="py-2 font-medium">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -103,7 +96,7 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
             const actions = getAvailableDealActions(deal.status, deal.managementSource);
 
             return (
-              <tr key={deal.dealId} className="border-b border-line/60 align-top last:border-0">
+              <tr key={deal.dealId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
                 <td className="py-2.5 pr-4">
                   {deal.productSlug ? (
                     <Link
@@ -111,11 +104,12 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                       target="_blank"
                       rel="noopener noreferrer"
                       className="block max-w-52 truncate font-semibold text-ink-900 hover:text-brand-600"
+                      title={deal.listingTitle}
                     >
                       {deal.listingTitle}
                     </Link>
                   ) : (
-                    <p className="max-w-52 truncate font-semibold text-ink-900">
+                    <p className="max-w-52 truncate font-semibold text-ink-900" title={deal.listingTitle}>
                       {deal.listingTitle}
                     </p>
                   )}
@@ -129,7 +123,7 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                 <td className="py-2.5 pr-4 text-right tabular-nums">
                   <p className="font-semibold text-ink-900">{formatPrice(deal.dealCurrentPrice)}</p>
                   {priceMismatch ? (
-                    <p className="text-[11px] text-amber-700" title="Harga listing semasa berbeza daripada rekod deal">
+                    <p className="text-[11px] text-warn-700" title="Current listing price differs from the deal record">
                       Listing: {formatPrice(deal.listingCurrentPrice)}
                     </p>
                   ) : null}
@@ -151,8 +145,8 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                   {deal.score.toFixed(2)}
                 </td>
 
-                <td className={cn("py-2.5 pr-4 font-medium", STATUS_TONE[deal.status])}>
-                  {STATUS_LABELS[deal.status]}
+                <td className="py-2.5 pr-4">
+                  <Badge tone={statusBadgeTone(deal.status)}>{STATUS_LABELS[deal.status]}</Badge>
                 </td>
 
                 <td className="py-2.5 pr-4 text-ink-700">
@@ -160,9 +154,9 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                 </td>
 
                 <td className="py-2.5 pr-4 text-xs text-ink-500">
-                  <p>Kesan: {formatDateTime(deal.detectedAt)}</p>
-                  <p>Mula: {formatDateTime(deal.startsAt)}</p>
-                  <p>Tamat: {deal.expiresAt ? formatDateTime(deal.expiresAt) : "—"}</p>
+                  <p>Detected: {formatDateTime(deal.detectedAt)}</p>
+                  <p>Starts: {formatDateTime(deal.startsAt)}</p>
+                  <p>Expires: {deal.expiresAt ? formatDateTime(deal.expiresAt) : "—"}</p>
                 </td>
 
                 <td className="py-2.5 pr-4">
@@ -171,7 +165,7 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                       href={`/admin/social?dealId=${deal.dealId}`}
                       className="text-xs font-semibold text-brand-600 hover:text-brand-700"
                     >
-                      Lihat Pos Sosial
+                      View Social Post
                     </Link>
                   ) : deal.status === "active" ? (
                     <GenerateSocialPostButton dealId={deal.dealId} />
@@ -197,7 +191,7 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                       );
                     })}
                     {actions.length === 0 ? (
-                      <span className="text-xs text-ink-400">Tiada tindakan</span>
+                      <span className="text-xs text-ink-400">No actions</span>
                     ) : null}
                   </div>
                 </td>

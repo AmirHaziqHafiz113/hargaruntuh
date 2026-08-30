@@ -1,3 +1,4 @@
+import { AdminCard } from "@/components/admin/ui/AdminCard";
 import { cn } from "@/lib/utils";
 import type { MetricValue } from "@/lib/admin/types";
 
@@ -21,10 +22,10 @@ function MetricCard({ label, metric }: MetricCardProps) {
           metric.status === "ok" ? "text-ink-900" : "text-ink-300"
         )}
       >
-        {metric.status === "ok" ? metric.value.toLocaleString("ms-MY") : "—"}
+        {metric.status === "ok" ? metric.value.toLocaleString("en-US") : "—"}
       </p>
       {metric.status === "error" ? (
-        <p className="text-xs text-amber-700">Tidak tersedia</p>
+        <p className="text-xs text-warn-600">Unavailable</p>
       ) : null}
     </div>
   );
@@ -37,13 +38,12 @@ interface MetricCardGroupProps {
 
 export function MetricCardGroup({ title, metrics }: MetricCardGroupProps) {
   return (
-    <div className="rounded-xl border border-line bg-surface p-4">
-      <h2 className="mb-3 text-sm font-semibold text-ink-900">{title}</h2>
+    <AdminCard title={title}>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         {metrics.map(({ label, metric }) => (
           <MetricCard key={label} label={label} metric={metric} />
         ))}
       </div>
-    </div>
+    </AdminCard>
   );
 }

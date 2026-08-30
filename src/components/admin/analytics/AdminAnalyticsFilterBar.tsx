@@ -5,11 +5,11 @@ import { ANALYTICS_RANGE_PRESETS, type AnalyticsRangePreset } from "@/lib/admin/
 import { UNATTRIBUTED_FILTER_VALUE, type AdminAnalyticsSharedFilters } from "@/lib/admin/analytics/types";
 
 const RANGE_LABELS: Record<AnalyticsRangePreset, string> = {
-  today: "Hari Ini",
-  "7d": "7 Hari",
-  "30d": "30 Hari",
-  "90d": "90 Hari",
-  custom: "Julat Tersuai",
+  today: "Today",
+  "7d": "7 Days",
+  "30d": "30 Days",
+  "90d": "90 Days",
+  custom: "Custom Range",
 };
 
 interface AdminAnalyticsFilterBarProps {
@@ -40,7 +40,7 @@ export function AdminAnalyticsFilterBar({ filters, availablePlacements, availabl
     >
       <div>
         <label htmlFor="analytics-range" className="mb-1 block text-xs font-medium text-ink-500">
-          Julat Masa
+          Time Range
         </label>
         <select
           id="analytics-range"
@@ -58,7 +58,7 @@ export function AdminAnalyticsFilterBar({ filters, availablePlacements, availabl
 
       <div>
         <label htmlFor="analytics-from" className="mb-1 block text-xs font-medium text-ink-500">
-          Dari (tersuai)
+          From (custom)
         </label>
         <input
           id="analytics-from"
@@ -71,7 +71,7 @@ export function AdminAnalyticsFilterBar({ filters, availablePlacements, availabl
 
       <div>
         <label htmlFor="analytics-to" className="mb-1 block text-xs font-medium text-ink-500">
-          Hingga (tersuai)
+          To (custom)
         </label>
         <input
           id="analytics-to"
@@ -92,7 +92,7 @@ export function AdminAnalyticsFilterBar({ filters, availablePlacements, availabl
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">All Marketplaces</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -111,8 +111,8 @@ export function AdminAnalyticsFilterBar({ filters, availablePlacements, availabl
           defaultValue={filters.placement ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Placement</option>
-          <option value={UNATTRIBUTED_FILTER_VALUE}>Tidak Diatribusi</option>
+          <option value="">All Placements</option>
+          <option value={UNATTRIBUTED_FILTER_VALUE}>Unattributed</option>
           {availablePlacements.map((placement) => (
             <option key={placement} value={placement}>
               {placement}
@@ -123,7 +123,7 @@ export function AdminAnalyticsFilterBar({ filters, availablePlacements, availabl
 
       <div>
         <label htmlFor="analytics-campaign" className="mb-1 block text-xs font-medium text-ink-500">
-          Kempen
+          Campaign
         </label>
         <select
           id="analytics-campaign"
@@ -131,8 +131,8 @@ export function AdminAnalyticsFilterBar({ filters, availablePlacements, availabl
           defaultValue={filters.campaign ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Kempen</option>
-          <option value={UNATTRIBUTED_FILTER_VALUE}>Tidak Diatribusi</option>
+          <option value="">All Campaigns</option>
+          <option value={UNATTRIBUTED_FILTER_VALUE}>Unattributed</option>
           {availableCampaigns.map((campaign) => (
             <option key={campaign} value={campaign}>
               {campaign}
@@ -146,10 +146,10 @@ export function AdminAnalyticsFilterBar({ filters, availablePlacements, availabl
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          Apply Filters
         </button>
         <Link href="/admin/analytics" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          Kosongkan Filter
+          Clear Filters
         </Link>
       </div>
     </form>

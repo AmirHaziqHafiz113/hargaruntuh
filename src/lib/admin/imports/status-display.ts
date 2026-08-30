@@ -7,30 +7,29 @@
  * Only `status === 'failed'` (or `'cancelled'`) is ever labeled as failed.
  */
 
+import type { BadgeTone } from "@/components/ui/Badge";
 import type { ImportRunStatus } from "@/ingestion/types";
-
-export type RunStatusTone = "success" | "success-warn" | "failure" | "neutral" | "in-progress";
 
 export interface RunStatusDisplay {
   label: string;
-  tone: RunStatusTone;
+  tone: BadgeTone;
 }
 
 export function describeRunStatus(status: ImportRunStatus, itemsRejected: number): RunStatusDisplay {
   switch (status) {
     case "succeeded":
       return itemsRejected > 0
-        ? { label: "Berjaya (dengan rekod ditolak)", tone: "success-warn" }
-        : { label: "Berjaya", tone: "success" };
+        ? { label: "Succeeded (with rejected records)", tone: "warn" }
+        : { label: "Succeeded", tone: "save" };
     case "failed":
-      return { label: "Gagal", tone: "failure" };
+      return { label: "Failed", tone: "danger" };
     case "cancelled":
-      return { label: "Dibatalkan", tone: "neutral" };
+      return { label: "Cancelled", tone: "neutral" };
     case "running":
-      return { label: "Sedang Berjalan", tone: "in-progress" };
+      return { label: "Running", tone: "info" };
     case "queued":
     default:
-      return { label: "Dalam Giliran", tone: "neutral" };
+      return { label: "Queued", tone: "neutral" };
   }
 }
 

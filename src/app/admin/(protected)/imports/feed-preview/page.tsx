@@ -29,7 +29,7 @@ export default function AdminFeedPreviewPage() {
       <div>
         <h1 className="text-xl font-bold text-ink-900">Feed Preview (Shopee)</h1>
         <p className="mt-1 text-sm text-ink-500">
-          Muat naik contoh fail feed Shopee untuk pratonton sahaja — tiada data ditulis ke pangkalan data.
+          Upload a sample Shopee feed file for preview only — no data is written to the database.
         </p>
       </div>
 

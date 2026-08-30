@@ -26,13 +26,13 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadAlertEmailForDetail, loadAlertForModeration, type AlertModerationContext } from "./queries";
 import type { AlertActionState, RevealEmailState } from "./types";
 
-const NOT_FOUND: AlertActionState = { status: "error", message: "Makluman tidak dijumpai." };
-const NOT_ALLOWED: AlertActionState = { status: "error", message: "Tindakan tidak dibenarkan untuk status semasa." };
+const NOT_FOUND: AlertActionState = { status: "error", message: "Alert not found." };
+const NOT_ALLOWED: AlertActionState = { status: "error", message: "This action is not allowed for the current status." };
 const CONFLICT: AlertActionState = {
   status: "error",
-  message: "Rekod telah berubah sejak halaman dimuatkan. Sila muat semula.",
+  message: "This record has changed since the page loaded. Please reload.",
 };
-const SAVE_FAILED: AlertActionState = { status: "error", message: "Perubahan gagal disimpan." };
+const SAVE_FAILED: AlertActionState = { status: "error", message: "Changes could not be saved." };
 const OK: AlertActionState = { status: "ok" };
 
 type Loaded = { ok: true; context: AlertModerationContext } | { ok: false; state: AlertActionState };
@@ -114,13 +114,13 @@ export async function revealAlertEmail(
   await requireAdmin();
 
   if (!isValidUuid(id)) {
-    return { status: "error", message: "Makluman tidak dijumpai." };
+    return { status: "error", message: "Alert not found." };
   }
 
   const email = await loadAlertEmailForDetail(id);
 
   if (email === null) {
-    return { status: "error", message: "Makluman tidak dijumpai." };
+    return { status: "error", message: "Alert not found." };
   }
 
   return { status: "ok", email };

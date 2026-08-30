@@ -33,9 +33,9 @@ export function RevealEmailButton({ id, maskedEmail }: RevealEmailButtonProps) {
         disabled={isPending}
         className="text-[11px] font-semibold text-brand-600 hover:text-brand-700 disabled:opacity-50"
       >
-        {isPending ? "..." : "Papar"}
+        {isPending ? "..." : "Reveal"}
       </button>
-      {state.status === "error" ? <span className="text-[11px] text-red-600">{state.message}</span> : null}
+      {state.status === "error" ? <span className="text-[11px] text-danger-600">{state.message}</span> : null}
     </form>
   );
 }

@@ -21,9 +21,9 @@ import { detectFeedHeaders, runFeedPreview } from "@/operations/imports/feed-pre
 
 import type { FeedHeadersActionState, FeedPreviewActionState } from "./feed-preview-types";
 
-const NO_FILE_HEADERS_STATE: FeedHeadersActionState = { status: "error", message: "Sila pilih fail untuk dimuat naik." };
-const NO_FILE_PREVIEW_STATE: FeedPreviewActionState = { status: "error", message: "Sila pilih fail untuk dimuat naik." };
-const INVALID_MAPPING_STATE: FeedPreviewActionState = { status: "error", message: "Pemetaan lajur tidak sah." };
+const NO_FILE_HEADERS_STATE: FeedHeadersActionState = { status: "error", message: "Please select a file to upload." };
+const NO_FILE_PREVIEW_STATE: FeedPreviewActionState = { status: "error", message: "Please select a file to upload." };
+const INVALID_MAPPING_STATE: FeedPreviewActionState = { status: "error", message: "Invalid column mapping." };
 
 const LOGICAL_FIELD_SET = new Set<string>(SHOPEE_FEED_LOGICAL_FIELDS);
 

@@ -19,7 +19,7 @@ const BAR_MIN_HEIGHT = 2;
  */
 export function AdminAnalyticsTrendChart({ buckets, granularity }: AdminAnalyticsTrendChartProps) {
   if (buckets.length === 0) {
-    return <p className="text-sm text-ink-500">Tiada data klik untuk julat ini.</p>;
+    return <p className="text-sm text-ink-500">No click data for this range.</p>;
   }
 
   const maxCount = Math.max(1, ...buckets.map((bucket) => bucket.count));
@@ -27,14 +27,14 @@ export function AdminAnalyticsTrendChart({ buckets, granularity }: AdminAnalytic
 
   const labelFor = (bucket: TrendBucket) =>
     granularity === "hour"
-      ? new Date(bucket.bucketStart).toLocaleTimeString("ms-MY", { hour: "2-digit", timeZone: "Asia/Kuala_Lumpur" })
+      ? new Date(bucket.bucketStart).toLocaleTimeString("en-US", { hour: "2-digit", timeZone: "Asia/Kuala_Lumpur" })
       : formatShortDate(bucket.bucketStart);
 
   return (
     <div>
       <svg
         role="img"
-        aria-label="Trend klik"
+        aria-label="Click trend"
         viewBox={`0 0 100 ${CHART_HEIGHT}`}
         preserveAspectRatio="none"
         className="h-32 w-full"
@@ -52,7 +52,7 @@ export function AdminAnalyticsTrendChart({ buckets, granularity }: AdminAnalytic
               className="fill-brand-500"
             >
               <title>
-                {formatDateTime(bucket.bucketStart)}: {bucket.count} klik
+                {formatDateTime(bucket.bucketStart)}: {bucket.count} clicks
               </title>
             </rect>
           );

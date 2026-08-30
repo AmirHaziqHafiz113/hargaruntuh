@@ -41,17 +41,17 @@ export default async function AdminLoginPage(
     <section className="flex min-h-[60vh] items-center justify-center px-4 py-16">
       <div className="w-full max-w-sm rounded-xl border border-line bg-surface p-6">
         <h1 className="text-xl font-bold text-ink-900">Cheapskit Admin</h1>
-        <p className="mt-1 text-sm text-ink-500">Log masuk untuk teruskan.</p>
+        <p className="mt-1 text-sm text-ink-500">Sign in to continue.</p>
 
         {isDenied ? (
           <div className="mt-4 rounded-lg border border-line bg-canvas/60 p-3 text-sm text-ink-700">
-            <p>Akaun log masuk ini tidak mempunyai akses admin.</p>
+            <p>This account does not have admin access.</p>
             <form action={signOutAction} className="mt-2">
               <button
                 type="submit"
                 className="text-sm font-semibold text-brand-600 hover:text-brand-700"
               >
-                Log Keluar
+                Sign Out
               </button>
             </form>
           </div>
@@ -59,7 +59,7 @@ export default async function AdminLoginPage(
 
         {hasError ? (
           <p className="mt-4 rounded-lg border border-line bg-canvas/60 p-3 text-sm text-ink-700">
-            Emel atau kata laluan tidak sah.
+            Invalid email or password.
           </p>
         ) : null}
 
@@ -69,7 +69,7 @@ export default async function AdminLoginPage(
               htmlFor="admin-login-email"
               className="mb-1 block text-xs font-medium text-ink-500"
             >
-              Emel
+              Email
             </label>
             <input
               id="admin-login-email"
@@ -86,7 +86,7 @@ export default async function AdminLoginPage(
               htmlFor="admin-login-password"
               className="mb-1 block text-xs font-medium text-ink-500"
             >
-              Kata Laluan
+              Password
             </label>
             <input
               id="admin-login-password"
@@ -102,7 +102,7 @@ export default async function AdminLoginPage(
             type="submit"
             className="h-10 w-full rounded-lg bg-brand-500 text-sm font-semibold text-white hover:bg-brand-600"
           >
-            Log Masuk
+            Sign In
           </button>
         </form>
       </div>

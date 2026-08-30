@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 import { AdminAnalyticsPagination } from "@/components/admin/analytics/AdminAnalyticsPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
 import {
   ADMIN_ANALYTICS_PRODUCT_SORT_MODES,
   type AdminAnalyticsProductFilters,
@@ -12,10 +12,10 @@ import type { RawSearchParams } from "@/lib/admin/query";
 import { formatDateTime, formatPrice } from "@/lib/format";
 
 const SORT_LABELS: Record<AdminAnalyticsProductSort, string> = {
-  clicks: "Klik Terbanyak",
-  latest: "Klik Terkini",
-  name: "Nama",
-  price: "Harga",
+  clicks: "Most Clicks",
+  latest: "Most Recent Click",
+  name: "Name",
+  price: "Price",
 };
 
 interface AdminAnalyticsProductsSectionProps {
@@ -36,7 +36,7 @@ export function AdminAnalyticsProductsSection({ result, filters, searchParams }:
 
   return (
     <div className="rounded-xl border border-line bg-surface p-4">
-      <h2 className="mb-3 text-sm font-semibold text-ink-900">Produk Teratas (Klik)</h2>
+      <h2 className="mb-3 text-sm font-semibold text-ink-900">Top Products (Clicks)</h2>
 
       <form method="get" action="/admin/analytics" className="mb-3 flex flex-wrap items-end gap-3">
         {Object.entries(searchParams)
@@ -52,21 +52,21 @@ export function AdminAnalyticsProductsSection({ result, filters, searchParams }:
 
         <div>
           <label htmlFor="products-q" className="mb-1 block text-xs font-medium text-ink-500">
-            Cari
+            Search
           </label>
           <input
             id="products-q"
             name="productsQ"
             type="search"
             defaultValue={filters.query}
-            placeholder="Produk, listing, peniaga…"
+            placeholder="Product, listing, merchant…"
             className="h-9 w-56 rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
           />
         </div>
 
         <div>
           <label htmlFor="products-sort" className="mb-1 block text-xs font-medium text-ink-500">
-            Susun Ikut
+            Sort By
           </label>
           <select
             id="products-sort"
@@ -86,16 +86,16 @@ export function AdminAnalyticsProductsSection({ result, filters, searchParams }:
           type="submit"
           className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600"
         >
-          Guna
+          Apply
         </button>
       </form>
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Top products are unavailable right now." />
       ) : result.products.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
-          message={hasActiveFilters ? "Tiada produk yang sepadan dengan carian ini." : "Tiada klik direkodkan untuk julat ini."}
+          message={hasActiveFilters ? "No products match this search." : "No clicks recorded for this range."}
           clearFiltersHref="/admin/analytics"
         />
       ) : (
@@ -104,16 +104,16 @@ export function AdminAnalyticsProductsSection({ result, filters, searchParams }:
             <table className="w-full min-w-[720px] text-left text-sm">
               <thead>
                 <tr className="border-b border-line text-xs text-ink-500">
-                  <th scope="col" className="py-2 pr-4 font-medium">Produk / Listing</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Product / Listing</th>
                   <th scope="col" className="py-2 pr-4 font-medium">Marketplace</th>
-                  <th scope="col" className="py-2 pr-4 text-right font-medium">Harga</th>
-                  <th scope="col" className="py-2 pr-4 text-right font-medium">Klik</th>
-                  <th scope="col" className="py-2 font-medium">Klik Terkini</th>
+                  <th scope="col" className="py-2 pr-4 text-right font-medium">Price</th>
+                  <th scope="col" className="py-2 pr-4 text-right font-medium">Clicks</th>
+                  <th scope="col" className="py-2 font-medium">Most Recent Click</th>
                 </tr>
               </thead>
               <tbody>
                 {result.products.map((product) => (
-                  <tr key={product.listingId} className="border-b border-line/60 align-top last:border-0">
+                  <tr key={product.listingId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
                     <td className="py-2.5 pr-4">
                       {product.productSlug ? (
                         <Link

@@ -15,32 +15,32 @@ import {
 } from "@/lib/admin/catalog/types";
 
 const ACTIVE_LABELS: Record<AdminListingActiveFilter, string> = {
-  all: "Semua",
-  active: "Aktif",
-  inactive: "Tidak Aktif",
+  all: "All",
+  active: "Active",
+  inactive: "Inactive",
 };
 
 const DEAL_LABELS: Record<AdminListingDealFilter, string> = {
-  all: "Semua",
-  active: "Ada Deal Aktif",
-  none: "Tiada Deal Aktif",
+  all: "All",
+  active: "Has Active Deal",
+  none: "No Active Deal",
 };
 
 const PRICE_HEALTH_LABELS: Record<AdminPriceHealthFilter, string> = {
-  all: "Semua",
-  "has-history": "Ada Sejarah Harga",
-  "no-history": "Tiada Sejarah Harga",
-  stale: "Pemerhatian Lapuk",
+  all: "All",
+  "has-history": "Has Price History",
+  "no-history": "No Price History",
+  stale: "Stale Observations",
 };
 
 const SORT_LABELS: Record<AdminListingSort, string> = {
-  newest: "Terbaru Dijejak",
-  oldest: "Terlama Dijejak",
-  "lowest-price": "Harga Terendah",
-  "highest-price": "Harga Tertinggi",
-  "most-reviewed": "Paling Banyak Ulasan",
-  "recently-observed": "Baru Diperhati",
-  "stale-first": "Paling Lapuk Dahulu",
+  newest: "Newest Tracked",
+  oldest: "Oldest Tracked",
+  "lowest-price": "Lowest Price",
+  "highest-price": "Highest Price",
+  "most-reviewed": "Most Reviewed",
+  "recently-observed": "Recently Observed",
+  "stale-first": "Stalest First",
 };
 
 interface AdminListingFilterFormProps {
@@ -57,14 +57,14 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-listings-q" className="mb-1 block text-xs font-medium text-ink-500">
-          Cari
+          Search
         </label>
         <input
           id="admin-listings-q"
           name="q"
           type="search"
           defaultValue={filters.query}
-          placeholder="Tajuk, produk, jenama…"
+          placeholder="Title, product, brand…"
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
         />
       </div>
@@ -79,7 +79,7 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">All Marketplaces</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -90,14 +90,14 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
 
       <div>
         <label htmlFor="admin-listings-merchant" className="mb-1 block text-xs font-medium text-ink-500">
-          Peniaga
+          Merchant
         </label>
         <input
           id="admin-listings-merchant"
           name="merchant"
           type="text"
           defaultValue={filters.merchantQuery ?? ""}
-          placeholder="Nama peniaga…"
+          placeholder="Merchant name…"
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
         />
       </div>
@@ -140,7 +140,7 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
 
       <div>
         <label htmlFor="admin-listings-price-health" className="mb-1 block text-xs font-medium text-ink-500">
-          Kesihatan Harga
+          Price Health
         </label>
         <select
           id="admin-listings-price-health"
@@ -158,7 +158,7 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
 
       <div>
         <label htmlFor="admin-listings-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          Sort By
         </label>
         <select
           id="admin-listings-sort"
@@ -176,7 +176,7 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
 
       <div>
         <label htmlFor="admin-listings-page-size" className="mb-1 block text-xs font-medium text-ink-500">
-          Saiz Halaman
+          Page Size
         </label>
         <select
           id="admin-listings-page-size"
@@ -186,7 +186,7 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
         >
           {ADMIN_LISTINGS_PAGE_SIZE_OPTIONS.map((size) => (
             <option key={size} value={size}>
-              {size} / halaman
+              {size} / page
             </option>
           ))}
         </select>
@@ -197,10 +197,10 @@ export function AdminListingFilterForm({ filters }: AdminListingFilterFormProps)
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          Apply Filters
         </button>
         <Link href="/admin/listings" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          Kosongkan Filter
+          Clear Filters
         </Link>
       </div>
     </form>

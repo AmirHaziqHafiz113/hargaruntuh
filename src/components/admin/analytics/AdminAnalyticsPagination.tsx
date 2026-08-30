@@ -43,32 +43,32 @@ export function AdminAnalyticsPagination({
   return (
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
       <p className="text-xs text-ink-500 tabular-nums">
-        Menunjukkan {from}–{to} daripada {total}
+        Showing {from}–{to} of {total}
       </p>
 
       {totalPages > 1 ? (
         <div className="flex items-center gap-2">
           {page > 1 ? (
             <Link href={buildAdminQueryHref(basePath, searchParams, { [pageParam]: page - 1 })} className={linkClass}>
-              Sebelum
+              Previous
             </Link>
           ) : (
             <span className={disabledClass} aria-disabled="true">
-              Sebelum
+              Previous
             </span>
           )}
 
           <span className="text-xs text-ink-500 tabular-nums">
-            Halaman {page} / {totalPages}
+            Page {page} of {totalPages}
           </span>
 
           {page < totalPages ? (
             <Link href={buildAdminQueryHref(basePath, searchParams, { [pageParam]: page + 1 })} className={linkClass}>
-              Seterusnya
+              Next
             </Link>
           ) : (
             <span className={disabledClass} aria-disabled="true">
-              Seterusnya
+              Next
             </span>
           )}
         </div>

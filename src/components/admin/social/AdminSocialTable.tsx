@@ -10,6 +10,7 @@ import {
   returnSocialPostToReview,
   submitSocialPostForReview,
 } from "@/lib/admin/social/actions";
+import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminSocialPostRow } from "@/lib/admin/social/types";
 import { formatDateTime } from "@/lib/format";
 import { getAvailableSocialActions, isCaptionEditable, type SocialAdminAction } from "@/social/lifecycle";
@@ -20,12 +21,7 @@ import { Badge } from "@/components/ui/Badge";
 /** Task section 8: "make it clear whether a post was manually created or automatically generated." */
 const GENERATION_SOURCE_LABELS: Record<SocialGenerationSource, string> = {
   manual: "Manual",
-  automated: "Automatik",
-};
-
-const GENERATION_SOURCE_TONE: Record<SocialGenerationSource, "neutral" | "custom"> = {
-  manual: "neutral",
-  automated: "custom",
+  automated: "Automated",
 };
 
 import { SocialActionButton } from "./SocialActionButton";
@@ -33,40 +29,28 @@ import { SocialCaptionEditor } from "./SocialCaptionEditor";
 import { SocialScheduleForm } from "./SocialScheduleForm";
 
 const STATUS_LABELS: Record<AdminSocialPostRow["status"], string> = {
-  draft: "Draf",
-  pending_review: "Menunggu Semakan",
-  approved: "Diluluskan",
-  scheduled: "Dijadualkan",
-  publishing: "Sedang Diterbitkan",
-  published: "Diterbitkan",
-  rejected: "Ditolak",
-  cancelled: "Dibatalkan",
-  failed: "Gagal",
-};
-
-const STATUS_TONE: Record<AdminSocialPostRow["status"], string> = {
-  draft: "text-ink-500",
-  pending_review: "text-amber-700",
-  approved: "text-brand-600",
-  scheduled: "text-brand-600",
-  publishing: "text-amber-700",
-  published: "text-save-600",
-  rejected: "text-red-600",
-  cancelled: "text-ink-400",
-  failed: "text-red-600",
+  draft: "Draft",
+  pending_review: "Pending Review",
+  approved: "Approved",
+  scheduled: "Scheduled",
+  publishing: "Publishing",
+  published: "Published",
+  rejected: "Rejected",
+  cancelled: "Cancelled",
+  failed: "Failed",
 };
 
 const SIMPLE_ACTION_CONFIG: Partial<
   Record<SocialAdminAction, { label: string; action: typeof approveSocialPost; confirmMessage?: string; tone?: "default" | "danger" }>
 > = {
-  "submit-for-review": { label: "Hantar Semakan", action: submitSocialPostForReview },
-  "return-to-draft": { label: "Kembali ke Draf", action: returnSocialPostToDraft },
-  approve: { label: "Luluskan", action: approveSocialPost },
-  reject: { label: "Tolak", action: rejectSocialPost, confirmMessage: "Tolak pos sosial ini?", tone: "danger" },
-  "return-to-review": { label: "Kembali Semak", action: returnSocialPostToReview },
-  "cancel-schedule": { label: "Batal Jadual", action: cancelSocialPostSchedule },
-  cancel: { label: "Batalkan", action: cancelSocialPost, confirmMessage: "Batalkan pos sosial ini?", tone: "danger" },
-  retry: { label: "Cuba Semula", action: retrySocialPost },
+  "submit-for-review": { label: "Submit for Review", action: submitSocialPostForReview },
+  "return-to-draft": { label: "Return to Draft", action: returnSocialPostToDraft },
+  approve: { label: "Approve", action: approveSocialPost },
+  reject: { label: "Reject", action: rejectSocialPost, confirmMessage: "Reject this social post?", tone: "danger" },
+  "return-to-review": { label: "Return to Review", action: returnSocialPostToReview },
+  "cancel-schedule": { label: "Cancel Schedule", action: cancelSocialPostSchedule },
+  cancel: { label: "Cancel", action: cancelSocialPost, confirmMessage: "Cancel this social post?", tone: "danger" },
+  retry: { label: "Retry", action: retrySocialPost },
 };
 
 interface AdminSocialTableProps {
@@ -88,7 +72,7 @@ function PublishingCell({ post }: { post: AdminSocialPostRow }) {
   if (post.status === "published") {
     return (
       <div>
-        <p className="font-medium text-save-600">Diterbitkan</p>
+        <p className="font-medium text-save-600">Published</p>
         {post.externalPostUrl ? (
           <a
             href={post.externalPostUrl}
@@ -96,7 +80,7 @@ function PublishingCell({ post }: { post: AdminSocialPostRow }) {
             rel="noopener noreferrer"
             className="text-[11px] font-semibold text-brand-600 hover:underline"
           >
-            Lihat pos ↗
+            View post ↗
           </a>
         ) : post.externalPostId ? (
           <p className="text-[11px] text-ink-500">ID: {post.externalPostId}</p>
@@ -108,11 +92,11 @@ function PublishingCell({ post }: { post: AdminSocialPostRow }) {
   if (post.status === "publishing") {
     return (
       <div>
-        <p className={cn("font-medium", post.isStalePublishing ? "text-red-600" : "text-brand-600")}>
-          {post.isStalePublishing ? "Mungkin tersekat" : "Sedang diterbitkan"}
+        <p className={cn("font-medium", post.isStalePublishing ? "text-danger-600" : "text-brand-600")}>
+          {post.isStalePublishing ? "Possibly stuck" : "Publishing"}
         </p>
         {post.publishingStartedAt ? (
-          <p className="text-[11px] text-ink-500 tabular-nums">Mula: {formatDateTime(post.publishingStartedAt)}</p>
+          <p className="text-[11px] text-ink-500 tabular-nums">Started: {formatDateTime(post.publishingStartedAt)}</p>
         ) : null}
       </div>
     );
@@ -121,16 +105,16 @@ function PublishingCell({ post }: { post: AdminSocialPostRow }) {
   if (post.status === "failed") {
     return (
       <div className="max-w-52">
-        <p className="font-medium text-red-600">Percubaan {post.attemptCount}</p>
+        <p className="font-medium text-danger-600">Attempt {post.attemptCount}</p>
         {post.lastError ? (
           <p className="truncate text-[11px] text-ink-500" title={post.lastError}>
             {post.lastError}
           </p>
         ) : null}
         {post.publishNextAttemptAt ? (
-          <p className="text-[11px] text-ink-500 tabular-nums">Cuba semula: {formatDateTime(post.publishNextAttemptAt)}</p>
+          <p className="text-[11px] text-ink-500 tabular-nums">Retry: {formatDateTime(post.publishNextAttemptAt)}</p>
         ) : (
-          <p className="text-[11px] text-ink-400">Tiada cuba semula automatik</p>
+          <p className="text-[11px] text-ink-400">No automatic retry</p>
         )}
       </div>
     );
@@ -148,6 +132,11 @@ function PublishingCell({ post }: { post: AdminSocialPostRow }) {
  *
  * "schedule" is rendered via SocialScheduleForm (needs a datetime input,
  * not a plain confirm button) rather than through SIMPLE_ACTION_CONFIG.
+ *
+ * A manual post (task's own "Create Manual Post" feature) has no linked
+ * deal — `productName`/`marketplaceName`/`dealScore` are all null for it
+ * (src/lib/admin/social/queries.ts), shown here as "Manual Post" / "No
+ * linked deal" rather than blank cells.
  */
 export function AdminSocialTable({ posts }: AdminSocialTableProps) {
   return (
@@ -155,15 +144,15 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
       <table className="w-full min-w-[1500px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
-            <th scope="col" className="py-2 pr-4 font-medium">Produk / Deal</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Product / Deal</th>
             <th scope="col" className="py-2 pr-4 font-medium">Platform</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Sumber</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Kapsyen</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Source</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Caption</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Penerbitan</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Jadual</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Dicipta</th>
-            <th scope="col" className="py-2 font-medium">Tindakan</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Publishing</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Schedule</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Created</th>
+            <th scope="col" className="py-2 font-medium">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -173,7 +162,7 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
             const canEditCaption = isCaptionEditable(post.status);
 
             return (
-              <tr key={post.id} className="border-b border-line/60 align-top last:border-0">
+              <tr key={post.id} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
                 <td className="py-2.5 pr-4">
                   {post.productSlug ? (
                     <Link
@@ -185,20 +174,19 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
                       {post.productName}
                     </Link>
                   ) : (
-                    <p className="max-w-48 truncate font-semibold text-ink-900">{post.productName}</p>
+                    <p className="max-w-48 truncate font-semibold text-ink-900">{post.productName ?? "Manual Post"}</p>
                   )}
                   <p className="truncate text-xs text-ink-500">
-                    {post.marketplaceName} · Skor {post.dealScore.toFixed(0)}
+                    {post.marketplaceName
+                      ? `${post.marketplaceName}${post.dealScore !== null ? ` · Score ${post.dealScore.toFixed(0)}` : ""}`
+                      : "No linked deal"}
                   </p>
                 </td>
 
                 <td className="py-2.5 pr-4 text-ink-700 capitalize">{post.platform}</td>
 
                 <td className="py-2.5 pr-4">
-                  <Badge
-                    tone={GENERATION_SOURCE_TONE[post.generationSource]}
-                    className={post.generationSource === "automated" ? "bg-brand-50 text-brand-700 ring-brand-200" : undefined}
-                  >
+                  <Badge tone={statusBadgeTone(post.generationSource)}>
                     {GENERATION_SOURCE_LABELS[post.generationSource]}
                   </Badge>
                 </td>
@@ -213,8 +201,8 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
                   )}
                 </td>
 
-                <td className={cn("py-2.5 pr-4 font-medium", STATUS_TONE[post.status])}>
-                  {STATUS_LABELS[post.status]}
+                <td className="py-2.5 pr-4">
+                  <Badge tone={statusBadgeTone(post.status)}>{STATUS_LABELS[post.status]}</Badge>
                 </td>
 
                 <td className="py-2.5 pr-4 text-xs">
@@ -229,7 +217,7 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
                   ) : (
                     "—"
                   )}
-                  {post.publishedAt ? <p className="mt-1">Diterbitkan: {formatDateTime(post.publishedAt)}</p> : null}
+                  {post.publishedAt ? <p className="mt-1">Published: {formatDateTime(post.publishedAt)}</p> : null}
                 </td>
 
                 <td className="py-2.5 pr-4 text-xs text-ink-500">{formatDateTime(post.createdAt)}</td>
@@ -256,7 +244,7 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
                           />
                         );
                       })}
-                    {actions.length === 0 ? <span className="text-xs text-ink-400">Tiada tindakan</span> : null}
+                    {actions.length === 0 ? <span className="text-xs text-ink-400">No actions</span> : null}
                   </div>
                 </td>
               </tr>

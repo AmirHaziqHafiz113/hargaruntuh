@@ -37,7 +37,7 @@ export async function disconnectXAction(
   const outcome = await revokeSocialProviderCredential("x");
 
   if (outcome === "error") {
-    return { status: "error", message: "Gagal memutuskan sambungan X. Sila cuba lagi." };
+    return { status: "error", message: "Failed to disconnect X. Please try again." };
   }
 
   revalidatePath("/admin/social");

@@ -1,45 +1,46 @@
 import Link from "next/link";
 
+import { Badge } from "@/components/ui/Badge";
 import { pauseAlert, resumeAlert, unsubscribeAlertByAdmin } from "@/lib/admin/alerts/actions";
+import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminAlertAction, AdminAlertRow } from "@/lib/admin/alerts/types";
 import { formatDateTime, formatPrice } from "@/lib/format";
 import { getAvailableAdminAlertActions } from "@/alerts/lifecycle";
-import { cn } from "@/lib/utils";
 
 import { AlertActionButton } from "./AlertActionButton";
 import { RevealEmailButton } from "./RevealEmailButton";
 
 const STATUS_LABELS: Record<AdminAlertRow["status"], string> = {
-  pending_confirmation: "Menunggu Pengesahan",
-  active: "Aktif",
-  triggered: "Telah Dicetuskan",
-  paused: "Dijeda",
-  unsubscribed: "Berhenti Langgan",
+  pending_confirmation: "Pending Confirmation",
+  active: "Active",
+  triggered: "Triggered",
+  paused: "Paused",
+  unsubscribed: "Unsubscribed",
 };
 
-const STATUS_TONE: Record<AdminAlertRow["status"], string> = {
-  pending_confirmation: "text-amber-700",
-  active: "text-save-600",
-  triggered: "text-brand-600",
-  paused: "text-ink-500",
-  unsubscribed: "text-ink-400",
+const STATUS_KEY: Record<AdminAlertRow["status"], string> = {
+  pending_confirmation: "pending",
+  active: "active",
+  triggered: "running",
+  paused: "inactive",
+  unsubscribed: "cancelled",
 };
 
 const TRIGGER_MODE_LABELS: Record<AdminAlertRow["triggerMode"], string> = {
-  target_price: "Harga Sasaran",
-  any_price_drop: "Sebarang Penurunan",
-  new_all_time_low: "Harga Terendah Baharu",
+  target_price: "Target Price",
+  any_price_drop: "Any Drop",
+  new_all_time_low: "New All-Time Low",
 };
 
 const ACTION_CONFIG: Partial<
   Record<AdminAlertAction, { label: string; action: typeof pauseAlert; confirmMessage?: string; tone?: "default" | "danger" }>
 > = {
-  pause: { label: "Jeda", action: pauseAlert },
-  resume: { label: "Sambung", action: resumeAlert },
+  pause: { label: "Pause", action: pauseAlert },
+  resume: { label: "Resume", action: resumeAlert },
   unsubscribe: {
-    label: "Berhenti Langgan",
+    label: "Unsubscribe",
     action: unsubscribeAlertByAdmin,
-    confirmMessage: "Berhenti langgan makluman harga ini?",
+    confirmMessage: "Unsubscribe this price alert?",
     tone: "danger",
   },
 };
@@ -62,15 +63,15 @@ export function AdminAlertTable({ alerts }: AdminAlertTableProps) {
       <table className="w-full min-w-[1150px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
-            <th scope="col" className="py-2 pr-4 font-medium">Produk</th>
-            <th scope="col" className="py-2 pr-4 font-medium">E-mel</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Jenis</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Sasaran</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Product</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Email</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Type</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Target</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Dicipta</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Disahkan</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Terakhir Dicetuskan</th>
-            <th scope="col" className="py-2 font-medium">Tindakan</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Created</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Confirmed</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Last Triggered</th>
+            <th scope="col" className="py-2 font-medium">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -78,7 +79,7 @@ export function AdminAlertTable({ alerts }: AdminAlertTableProps) {
             const actions = getAvailableAdminAlertActions(alert.status);
 
             return (
-              <tr key={alert.id} className="border-b border-line/60 align-top last:border-0">
+              <tr key={alert.id} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
                 <td className="py-2.5 pr-4">
                   {alert.productSlug ? (
                     <Link
@@ -93,9 +94,9 @@ export function AdminAlertTable({ alerts }: AdminAlertTableProps) {
                     <p className="max-w-48 truncate font-semibold text-ink-900">{alert.productName}</p>
                   )}
                   {alert.marketplaceName ? (
-                    <p className="truncate text-xs text-ink-500">{alert.marketplaceName} sahaja</p>
+                    <p className="truncate text-xs text-ink-500">{alert.marketplaceName} only</p>
                   ) : (
-                    <p className="truncate text-xs text-ink-500">Semua marketplace (harga terendah)</p>
+                    <p className="truncate text-xs text-ink-500">All marketplaces (lowest price)</p>
                   )}
                 </td>
 
@@ -109,8 +110,8 @@ export function AdminAlertTable({ alerts }: AdminAlertTableProps) {
                   {alert.targetPrice !== null ? formatPrice(alert.targetPrice) : "—"}
                 </td>
 
-                <td className={cn("py-2.5 pr-4 font-medium", STATUS_TONE[alert.status])}>
-                  {STATUS_LABELS[alert.status]}
+                <td className="py-2.5 pr-4">
+                  <Badge tone={statusBadgeTone(STATUS_KEY[alert.status])}>{STATUS_LABELS[alert.status]}</Badge>
                 </td>
 
                 <td className="py-2.5 pr-4 text-xs text-ink-500">{formatDateTime(alert.createdAt)}</td>
@@ -143,7 +144,7 @@ export function AdminAlertTable({ alerts }: AdminAlertTableProps) {
                         />
                       );
                     })}
-                    {actions.length === 0 ? <span className="text-xs text-ink-400">Tiada tindakan</span> : null}
+                    {actions.length === 0 ? <span className="text-xs text-ink-400">No actions</span> : null}
                   </div>
                 </td>
               </tr>

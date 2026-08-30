@@ -34,7 +34,7 @@ export function GenerateSocialPostButton({ dealId }: GenerateSocialPostButtonPro
   const [state, formAction, isPending] = useActionState(boundAction, IDLE_SOCIAL_ACTION_STATE);
 
   if (state.status === "ok") {
-    return <p className="text-xs font-semibold text-save-600">Pos sosial dicipta.</p>;
+    return <p className="text-xs font-semibold text-save-600">Social post created.</p>;
   }
 
   return (
@@ -56,9 +56,9 @@ export function GenerateSocialPostButton({ dealId }: GenerateSocialPostButtonPro
         disabled={isPending}
         className="inline-flex h-8 items-center justify-center rounded-lg border border-line px-2.5 text-xs font-semibold whitespace-nowrap text-ink-700 hover:border-brand-300 hover:text-brand-600 disabled:opacity-50"
       >
-        {isPending ? "..." : "Buat Pos Sosial"}
+        {isPending ? "..." : "Create Social Post"}
       </button>
-      {state.status === "error" ? <p className="text-[11px] text-red-600">{state.message}</p> : null}
+      {state.status === "error" ? <p className="text-[11px] text-danger-600">{state.message}</p> : null}
     </form>
   );
 }

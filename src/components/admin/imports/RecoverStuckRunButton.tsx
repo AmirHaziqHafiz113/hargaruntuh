@@ -28,7 +28,7 @@ export function RecoverStuckRunButton({ runId }: RecoverStuckRunButtonProps) {
         onSubmit={(event) => {
           if (
             !window.confirm(
-              "Pulihkan run terbengkalai ini? Hanya guna ini jika proses/worker asal TIDAK LAGI hidup. Tindakan ini akan menanda run sebagai dibatalkan secara terus, tanpa menunggu proses tersebut."
+              "Recover this stuck run? Only use this if the original process/worker is NO LONGER alive. This will mark the run as cancelled immediately, without waiting for that process."
             )
           ) {
             event.preventDefault();
@@ -38,14 +38,14 @@ export function RecoverStuckRunButton({ runId }: RecoverStuckRunButtonProps) {
         <button
           type="submit"
           disabled={isPending}
-          className="inline-flex h-9 items-center justify-center rounded-lg border border-red-300 px-4 text-sm font-semibold whitespace-nowrap text-red-700 hover:bg-red-50 disabled:opacity-50"
+          className="inline-flex h-9 items-center justify-center rounded-lg border border-danger-600/30 px-4 text-sm font-semibold whitespace-nowrap text-danger-700 hover:bg-danger-50 disabled:opacity-50"
         >
-          {isPending ? "Memulihkan..." : "Recover Stuck Run"}
+          {isPending ? "Recovering..." : "Recover Stuck Run"}
         </button>
       </form>
 
       {state.status !== "idle" ? (
-        <p className={`mt-1 text-xs ${state.status === "ok" ? "text-save-700" : "text-red-600"}`}>{state.message}</p>
+        <p className={`mt-1 text-xs ${state.status === "ok" ? "text-save-700" : "text-danger-600"}`}>{state.message}</p>
       ) : null}
     </div>
   );

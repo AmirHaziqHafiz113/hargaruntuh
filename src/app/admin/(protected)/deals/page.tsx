@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 
 import { AdminDealFilterForm } from "@/components/admin/deals/AdminDealFilterForm";
 import { AdminDealsTable } from "@/components/admin/deals/AdminDealsTable";
-import { DealPagination } from "@/components/deals/DealPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
+import { AdminPagination } from "@/components/admin/ui/AdminPagination";
 import { parseAdminDealFilters } from "@/lib/admin/deals/filters";
 import { getAdminDealsPage } from "@/lib/admin/deals/queries";
 
@@ -35,37 +36,32 @@ export default async function AdminDealsPage(props: PageProps<"/admin/deals">) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Deal</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Semua rekod deal dikesan — setiap status dan sumber pengurusan.
-        </p>
-      </div>
+      <AdminPageHeader title="Deals" description="Every tracked deal record — every status and management source." />
 
       <AdminDealFilterForm filters={filters} />
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Deals are unavailable right now." />
       ) : result.deals.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
           message={
             hasActiveFilters
-              ? "Tiada deal yang sepadan dengan filter ini."
-              : "Belum ada deal direkodkan."
+              ? "No deals match these filters."
+              : "No deals recorded yet."
           }
           clearFiltersHref="/admin/deals"
         />
       ) : (
         <>
           <p className="text-sm text-ink-500 tabular-nums">
-            Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-            {Math.min(result.page * result.pageSize, result.total)} daripada {result.total} deal
+            Showing {(result.page - 1) * result.pageSize + 1}–
+            {Math.min(result.page * result.pageSize, result.total)} of {result.total} deals
           </p>
 
           <AdminDealsTable deals={result.deals} />
 
-          <DealPagination
+          <AdminPagination
             page={result.page}
             totalPages={result.totalPages}
             searchParams={rawSearchParams}

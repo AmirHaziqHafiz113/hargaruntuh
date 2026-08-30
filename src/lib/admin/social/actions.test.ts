@@ -9,7 +9,7 @@ vi.mock("@/lib/auth/admin", () => ({ requireAdmin: requireAdminMock }));
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
-import { retrySocialPost } from "./actions";
+import { createManualSocialPostAction, retrySocialPost } from "./actions";
 import { IDLE_SOCIAL_ACTION_STATE } from "./types";
 
 const POST_ID = "11111111-1111-1111-1111-111111111111";
@@ -106,5 +106,239 @@ describe("retrySocialPost — not found", () => {
 
     expect(result.status).toBe("error");
     expect(fromSpy).not.toHaveBeenCalled();
+  });
+});
+
+function manualPostFormData(fields: Record<string, string>): FormData {
+  const formData = new FormData();
+
+  for (const [key, value] of Object.entries(fields)) {
+    formData.set(key, value);
+  }
+
+  return formData;
+}
+
+let insertSpy: ReturnType<typeof vi.fn<(payload: Record<string, unknown>) => void>>;
+
+function mockInsert(error: { message: string } | null = null) {
+  requireAdminMock.mockResolvedValue({ userId: "admin-1", email: "a@b.com", role: "admin" });
+  insertSpy = vi.fn<(payload: Record<string, unknown>) => void>();
+
+  fromSpy.mockImplementation(() => ({
+    insert: (payload: Record<string, unknown>) => {
+      insertSpy(payload);
+
+      return Promise.resolve({ error });
+    },
+  }));
+}
+
+describe("createManualSocialPostAction — admin required", () => {
+  it("calls requireAdmin() before doing anything else", async () => {
+    mockInsert();
+
+    await createManualSocialPostAction(IDLE_SOCIAL_ACTION_STATE, manualPostFormData({ platform: "x", text: "Hello" }));
+
+    expect(requireAdminMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createManualSocialPostAction — X post creation", () => {
+  it("inserts a row with deal_id: null, platform: x, status: pending_review, generation_source: manual", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "x", text: "A brand new deal just dropped!" })
+    );
+
+    expect(result).toEqual({ status: "ok" });
+    expect(insertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deal_id: null,
+        platform: "x",
+        status: "pending_review",
+        caption: "A brand new deal just dropped!",
+        generation_source: "manual",
+        content_version: 1,
+        image_url: null,
+        destination_url: null,
+      })
+    );
+  });
+});
+
+describe("createManualSocialPostAction — Threads post creation", () => {
+  it("inserts a row with platform: threads", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "threads", text: "Check out this deal" })
+    );
+
+    expect(result).toEqual({ status: "ok" });
+    expect(insertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: "threads", status: "pending_review", generation_source: "manual" })
+    );
+  });
+});
+
+describe("createManualSocialPostAction — empty text rejected", () => {
+  it("rejects empty text without inserting anything", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(IDLE_SOCIAL_ACTION_STATE, manualPostFormData({ platform: "x", text: "" }));
+
+    expect(result.status).toBe("error");
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects whitespace-only text without inserting anything", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "x", text: "   " })
+    );
+
+    expect(result.status).toBe("error");
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("createManualSocialPostAction — X over 280 chars rejected", () => {
+  it("rejects text over 280 characters for X without inserting anything", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "x", text: "a".repeat(281) })
+    );
+
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.message).toMatch(/280/);
+    }
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+
+  it("accepts text at exactly 280 characters for X", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "x", text: "a".repeat(280) })
+    );
+
+    expect(result).toEqual({ status: "ok" });
+  });
+});
+
+describe("createManualSocialPostAction — Threads over 500 chars rejected", () => {
+  it("rejects text over 500 characters for Threads without inserting anything", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "threads", text: "a".repeat(501) })
+    );
+
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.message).toMatch(/500/);
+    }
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+
+  it("accepts text at exactly 500 characters for Threads", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "threads", text: "a".repeat(500) })
+    );
+
+    expect(result).toEqual({ status: "ok" });
+  });
+});
+
+describe("createManualSocialPostAction — invalid platform rejected", () => {
+  it("rejects a platform outside x/threads without inserting anything", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "facebook", text: "Hello" })
+    );
+
+    expect(result.status).toBe("error");
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects a missing platform", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(IDLE_SOCIAL_ACTION_STATE, manualPostFormData({ text: "Hello" }));
+
+    expect(result.status).toBe("error");
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("createManualSocialPostAction — optional scheduled time", () => {
+  it("stores a valid future scheduledAt on scheduled_at, still as pending_review", async () => {
+    mockInsert();
+
+    const future = new Date(Date.now() + 60 * 60 * 1000);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const localValue = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}T${pad(future.getHours())}:${pad(future.getMinutes())}`;
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "x", text: "Hello", scheduledAt: localValue })
+    );
+
+    expect(result).toEqual({ status: "ok" });
+    expect(insertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "pending_review", scheduled_at: expect.any(String) })
+    );
+  });
+
+  it("leaves scheduled_at null when the field is omitted", async () => {
+    mockInsert();
+
+    await createManualSocialPostAction(IDLE_SOCIAL_ACTION_STATE, manualPostFormData({ platform: "x", text: "Hello" }));
+
+    expect(insertSpy).toHaveBeenCalledWith(expect.objectContaining({ scheduled_at: null }));
+  });
+
+  it("rejects a scheduled time in the past", async () => {
+    mockInsert();
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "x", text: "Hello", scheduledAt: "2020-01-01T00:00" })
+    );
+
+    expect(result.status).toBe("error");
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("createManualSocialPostAction — DB failure", () => {
+  it("returns an error (never throws) when the insert fails", async () => {
+    mockInsert({ message: "db down" });
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await createManualSocialPostAction(
+      IDLE_SOCIAL_ACTION_STATE,
+      manualPostFormData({ platform: "x", text: "Hello" })
+    );
+
+    expect(result.status).toBe("error");
+
+    consoleErrorSpy.mockRestore();
   });
 });

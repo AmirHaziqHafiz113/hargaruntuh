@@ -175,7 +175,7 @@ function buildAdminSocialSelect(filterByMarketplace: boolean): string {
     last_error,
     created_at,
     updated_at,
-    deal:deals!inner (
+    deal:deals (
       score,
       status,
       listing:listings!inner (
@@ -188,7 +188,8 @@ function buildAdminSocialSelect(filterByMarketplace: boolean): string {
 
 interface RawAdminSocialRow {
   id: string;
-  deal_id: string;
+  /** Null for an admin-authored manual post with no deal reference (task's own "Create Manual Post" feature — supabase/migrations/0019_manual_social_posts.sql). */
+  deal_id: string | null;
   platform: string;
   status: SocialPostStatus;
   caption: string;
@@ -217,10 +218,18 @@ interface RawAdminSocialRow {
   } | null;
 }
 
+/**
+ * A manual post (`deal_id === null`) has no `deal` embed at all — that is
+ * valid, expected data, not a broken row (unlike a deal-based post whose
+ * deal/listing/product chain genuinely failed to resolve, which IS
+ * filtered out below, same as before this task). See
+ * supabase/migrations/0019_manual_social_posts.sql for why `deal_id` can be
+ * null at all.
+ */
 function mapAdminSocialRow(row: RawAdminSocialRow, now: Date): AdminSocialPostRow | null {
   const listing = row.deal?.listing;
 
-  if (!row.deal || !listing || !listing.marketplace || !listing.product) {
+  if (row.deal_id !== null && (!row.deal || !listing || !listing.marketplace || !listing.product)) {
     return null;
   }
 
@@ -238,12 +247,12 @@ function mapAdminSocialRow(row: RawAdminSocialRow, now: Date): AdminSocialPostRo
     generationSource: row.generation_source,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    productSlug: listing.product.slug,
-    productName: listing.product.name,
-    marketplaceName: listing.marketplace.name,
-    marketplaceSlug: listing.marketplace.slug,
-    dealScore: toNumber(row.deal.score),
-    dealStatus: row.deal.status,
+    productSlug: listing?.product?.slug ?? null,
+    productName: listing?.product?.name ?? null,
+    marketplaceName: listing?.marketplace?.name ?? null,
+    marketplaceSlug: listing?.marketplace?.slug ?? null,
+    dealScore: row.deal ? toNumber(row.deal.score) : null,
+    dealStatus: row.deal?.status ?? null,
     attemptCount: row.attempt_count,
     publishNextAttemptAt: row.publish_next_attempt_at,
     publishingStartedAt: row.publishing_started_at,
@@ -405,7 +414,7 @@ export async function getAdminSocialSummary(): Promise<AdminSocialSummaryResult>
 
 export interface SocialPostModerationContext {
   id: string;
-  dealId: string;
+  dealId: string | null;
   platform: string;
   status: SocialPostStatus;
   caption: string;
@@ -433,7 +442,7 @@ export async function loadSocialPostForModeration(id: string): Promise<SocialPos
 
     const row = data as {
       id: string;
-      deal_id: string;
+      deal_id: string | null;
       platform: string;
       status: SocialPostStatus;
       caption: string;

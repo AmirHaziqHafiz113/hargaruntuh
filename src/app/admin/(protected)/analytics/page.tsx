@@ -47,34 +47,34 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-bold text-ink-900">Analitik</h1>
+        <h1 className="text-xl font-bold text-ink-900">Analytics</h1>
         <p className="mt-1 text-sm text-ink-500">
-          Klik affiliate keluar melalui /go/[listingId] — bukan jualan atau komisen. Cheapskit belum menerima data
-          penukaran (conversion) daripada marketplace.
+          Outbound affiliate clicks through /go/[listingId] — not sales or commission. Cheapskit does not yet
+          receive conversion data from marketplaces.
         </p>
       </div>
 
       {data.aggregation.status === "ok" && data.aggregation.truncated ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-          Trend, Produk Teratas, Deal Teratas dan pecahan Marketplace/Placement/Kempen adalah berdasarkan{" "}
-          {data.aggregation.analyzedCount.toLocaleString("ms-MY")} klik terkini sahaja daripada{" "}
-          {data.aggregation.totalInRange.toLocaleString("ms-MY")} klik sebenar dalam julat ini — bukan data lengkap.
-          Metrik kiraan tepat (Hari Ini / 7 Hari / 30 Hari) tidak terjejas.
+        <div className="rounded-xl border border-warn-600/20 bg-warn-50 p-4 text-sm text-warn-800">
+          Trend, Top Products, Top Deals, and the Marketplace/Placement/Campaign breakdowns are based on only the{" "}
+          {data.aggregation.analyzedCount.toLocaleString("en-US")} most recent clicks out of{" "}
+          {data.aggregation.totalInRange.toLocaleString("en-US")} actual clicks in this range — not complete data.
+          Exact-count metrics (Today / 7 Days / 30 Days) are unaffected.
         </div>
       ) : null}
 
       <MetricCardGroup
-        title="Ringkasan Klik"
+        title="Click Summary"
         metrics={[
-          { label: "Hari Ini (MYT)", metric: data.summary.clicksToday },
-          { label: "7 Hari Lepas", metric: data.summary.clicksLast7Days },
-          { label: "30 Hari Lepas", metric: data.summary.clicksLast30Days },
+          { label: "Today (MYT)", metric: data.summary.clicksToday },
+          { label: "Last 7 Days", metric: data.summary.clicksLast7Days },
+          { label: "Last 30 Days", metric: data.summary.clicksLast30Days },
           {
-            label: "Listing Unik (julat dipilih)",
+            label: "Unique Listings (selected range)",
             metric: data.summary.uniqueClickedListings,
           },
           {
-            label: "Produk Unik (julat dipilih)",
+            label: "Unique Products (selected range)",
             metric: data.summary.uniqueClickedProducts,
           },
         ]}
@@ -82,21 +82,21 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="rounded-xl border border-line bg-surface p-4">
-          <p className="text-xs text-ink-500">Marketplace Teratas (julat dipilih)</p>
+          <p className="text-xs text-ink-500">Top Marketplace (selected range)</p>
           <p className="mt-1 text-lg font-bold text-ink-900">
             {data.summary.topMarketplace ? data.summary.topMarketplace.name : "—"}
           </p>
           {data.summary.topMarketplace ? (
-            <p className="text-xs text-ink-500 tabular-nums">{data.summary.topMarketplace.clicks} klik</p>
+            <p className="text-xs text-ink-500 tabular-nums">{data.summary.topMarketplace.clicks} clicks</p>
           ) : null}
         </div>
         <div className="rounded-xl border border-line bg-surface p-4">
-          <p className="text-xs text-ink-500">Produk Teratas (julat dipilih)</p>
+          <p className="text-xs text-ink-500">Top Product (selected range)</p>
           <p className="mt-1 truncate text-lg font-bold text-ink-900">
             {data.summary.topProduct ? data.summary.topProduct.name : "—"}
           </p>
           {data.summary.topProduct ? (
-            <p className="text-xs text-ink-500 tabular-nums">{data.summary.topProduct.clicks} klik</p>
+            <p className="text-xs text-ink-500 tabular-nums">{data.summary.topProduct.clicks} clicks</p>
           ) : null}
         </div>
       </div>
@@ -108,17 +108,17 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
       />
 
       <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">Trend Klik</h2>
+        <h2 className="mb-3 text-sm font-semibold text-ink-900">Click Trend</h2>
         {data.trend.status === "ok" ? (
           <AdminAnalyticsTrendChart buckets={data.trend.buckets} granularity={trendGranularity} />
         ) : (
-          <p className="text-sm text-ink-500">Trend tidak tersedia buat masa ini.</p>
+          <p className="text-sm text-ink-500">Trend is unavailable right now.</p>
         )}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink-900">Mengikut Marketplace</h2>
+          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Marketplace</h2>
           {data.marketplaceBreakdown.status === "ok" ? (
             <AdminAnalyticsBreakdownList
               entries={data.marketplaceBreakdown.entries.map((entry) => ({
@@ -126,42 +126,42 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
                 clicks: entry.clicks,
                 percentage: entry.percentage,
               }))}
-              emptyMessage="Tiada klik direkodkan untuk julat ini."
+              emptyMessage="No clicks recorded for this range."
             />
           ) : (
-            <p className="text-sm text-ink-500">Tidak tersedia buat masa ini.</p>
+            <p className="text-sm text-ink-500">Unavailable right now.</p>
           )}
         </div>
 
         <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink-900">Mengikut Placement</h2>
+          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Placement</h2>
           {data.placementBreakdown.status === "ok" ? (
             <AdminAnalyticsBreakdownList
               entries={data.placementBreakdown.entries.map((entry) => ({
-                label: entry.label ?? "Tidak Diatribusi",
+                label: entry.label ?? "Unattributed",
                 clicks: entry.clicks,
                 percentage: entry.percentage,
               }))}
-              emptyMessage="Tiada klik direkodkan untuk julat ini."
+              emptyMessage="No clicks recorded for this range."
             />
           ) : (
-            <p className="text-sm text-ink-500">Tidak tersedia buat masa ini.</p>
+            <p className="text-sm text-ink-500">Unavailable right now.</p>
           )}
         </div>
 
         <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink-900">Mengikut Kempen</h2>
+          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Campaign</h2>
           {data.campaignBreakdown.status === "ok" ? (
             <AdminAnalyticsBreakdownList
               entries={data.campaignBreakdown.entries.map((entry) => ({
-                label: entry.label ?? "Tidak Diatribusi",
+                label: entry.label ?? "Unattributed",
                 clicks: entry.clicks,
                 percentage: entry.percentage,
               }))}
-              emptyMessage="Tiada klik direkodkan untuk julat ini."
+              emptyMessage="No clicks recorded for this range."
             />
           ) : (
-            <p className="text-sm text-ink-500">Tidak tersedia buat masa ini.</p>
+            <p className="text-sm text-ink-500">Unavailable right now.</p>
           )}
         </div>
       </div>

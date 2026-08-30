@@ -14,7 +14,7 @@ interface RequestCancelButtonProps {
  * parent (AdminImportRunSummary) only renders this when the run is still
  * in-flight AND no cancellation has been requested yet; once requested, a
  * page refresh (triggered by the action's own revalidatePath) swaps this
- * for a static "Pembatalan telah diminta" label instead of re-rendering
+ * for a static "Cancellation requested" label instead of re-rendering
  * this same button.
  */
 export function RequestCancelButton({ runId }: RequestCancelButtonProps) {
@@ -28,7 +28,7 @@ export function RequestCancelButton({ runId }: RequestCancelButtonProps) {
         onSubmit={(event) => {
           if (
             !window.confirm(
-              "Minta pembatalan larian ini? Ia akan berhenti pada titik selamat seterusnya (antara rekod), bukan serta-merta."
+              "Request cancellation of this run? It will stop at the next safe point (between records), not immediately."
             )
           ) {
             event.preventDefault();
@@ -38,14 +38,14 @@ export function RequestCancelButton({ runId }: RequestCancelButtonProps) {
         <button
           type="submit"
           disabled={isPending}
-          className="inline-flex h-9 items-center justify-center rounded-lg border border-amber-300 px-4 text-sm font-semibold whitespace-nowrap text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+          className="inline-flex h-9 items-center justify-center rounded-lg border border-warn-600/30 px-4 text-sm font-semibold whitespace-nowrap text-warn-700 hover:bg-warn-50 disabled:opacity-50"
         >
-          {isPending ? "Menghantar..." : "Request Cancel"}
+          {isPending ? "Sending..." : "Request Cancel"}
         </button>
       </form>
 
       {state.status !== "idle" ? (
-        <p className={`mt-1 text-xs ${state.status === "ok" ? "text-save-700" : "text-red-600"}`}>{state.message}</p>
+        <p className={`mt-1 text-xs ${state.status === "ok" ? "text-save-700" : "text-danger-600"}`}>{state.message}</p>
       ) : null}
     </div>
   );

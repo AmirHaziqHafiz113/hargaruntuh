@@ -14,18 +14,18 @@ export function AdminProductsTable({ products }: AdminProductsTableProps) {
       <table className="w-full min-w-[1000px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
-            <th scope="col" className="py-2 pr-4 font-medium">Produk</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Kategori</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Penyenaraian</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Marketplace</th>
-            <th scope="col" className="py-2 pr-4 text-right font-medium">Julat Harga Aktif</th>
-            <th scope="col" className="py-2 pr-4 font-medium">Deal Terbaik</th>
-            <th scope="col" className="py-2 font-medium">Dicipta</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Product</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Category</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Listings</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Marketplaces</th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">Active Price Range</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Best Deal</th>
+            <th scope="col" className="py-2 font-medium">Created</th>
           </tr>
         </thead>
         <tbody>
           {products.map((product) => (
-            <tr key={product.productId} className="border-b border-line/60 align-top last:border-0">
+            <tr key={product.productId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
               <td className="py-2.5 pr-4">
                 <Link
                   href={`/products/${product.productSlug}`}
@@ -46,7 +46,7 @@ export function AdminProductsTable({ products }: AdminProductsTableProps) {
                 <p className="text-ink-900">
                   {product.activeListingCount} / {product.listingCount}
                 </p>
-                <p className="text-[11px] text-ink-500">aktif / jumlah</p>
+                <p className="text-[11px] text-ink-500">active / total</p>
               </td>
 
               <td className="py-2.5 pr-4 text-right tabular-nums text-ink-700">
@@ -71,16 +71,16 @@ export function AdminProductsTable({ products }: AdminProductsTableProps) {
                     <Badge tone="save">
                       {product.bestActiveDealDiscountPercent !== null
                         ? `-${product.bestActiveDealDiscountPercent.toFixed(2)}%`
-                        : "Aktif"}
+                        : "Active"}
                     </Badge>
                     {product.bestActiveDealScore !== null ? (
                       <span className="text-[11px] text-ink-500">
-                        Skor {product.bestActiveDealScore.toFixed(2)}
+                        Score {product.bestActiveDealScore.toFixed(2)}
                       </span>
                     ) : null}
                   </div>
                 ) : (
-                  <span className="text-xs text-ink-400">Tiada</span>
+                  <span className="text-xs text-ink-400">None</span>
                 )}
               </td>
 

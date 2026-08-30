@@ -3,54 +3,73 @@
 /*
  * Cheapskit colour system.
  *
- * Admin keeps this base (light) palette unchanged — brand = red, on a
- * white/light-grey surface. `--color-header` and `--color-elevated` are
- * declared here too (defaulting to the same white as `--color-surface`)
- * purely so Tailwind generates `bg-header`/`bg-elevated` utilities at all;
- * admin never uses those classes, so this addition is a no-op for it.
- *
- * The public site overrides every one of these tokens for its dark theme
- * (see `[data-theme="dark"]` below, applied only by
- * src/app/(public)/layout.tsx) — every component that already uses these
- * semantic classes (bg-surface, text-ink-900, border-line, bg-brand-500, ...)
- * picks up the dark values automatically, with no per-component changes,
+ * Admin keeps this base (light) palette — a light "operational SaaS
+ * dashboard" theme, orange accent, on a white/light-slate surface. The
+ * public site overrides every one of these tokens for its dark theme (see
+ * `[data-theme="dark"]` below, applied only by src/app/(public)/layout.tsx
+ * — src/app/layout.tsx never stamps that attribute for /admin, so /admin
+ * always renders with exactly these base values, untouched by anything
+ * public-site-related). Every component that already uses these semantic
+ * classes (bg-surface, text-ink-900, border-line, bg-brand-500, ...) picks
+ * up whichever set applies automatically, with no per-component changes,
  * because Tailwind v4 utilities reference these custom properties rather
  * than hard-coding a value.
+ *
+ * `ink-*` is the standard Tailwind Slate scale (ink-900 = slate-900
+ * #0f172a, ink-500 = slate-500 #64748b, ink-400 = slate-400 #94a3b8) — a
+ * well-known, coherent ramp, not a one-off. `brand-*` is a fresh orange
+ * ramp anchored at brand-500 = #ff6700 ("Cheapskit Orange"), the same hue
+ * already used as the public dark theme's accent — reused here as the
+ * light-admin accent too, at light-appropriate tint/shade steps (pale
+ * washes for badge backgrounds at 50–200, the accent itself at 500, darker
+ * shades for hover/pressed text at 600–900).
  */
 @theme {
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 
-  --color-brand-50: #fff2f0;
-  --color-brand-100: #ffe1dd;
-  --color-brand-200: #ffc4bd;
-  --color-brand-300: #ff9b90;
-  --color-brand-400: #f96a5b;
-  --color-brand-500: #e5342a;
-  --color-brand-600: #c8231b;
-  --color-brand-700: #a11a14;
-  --color-brand-800: #7a1410;
-  --color-brand-900: #56100d;
+  --color-brand-50: #fff4ec;
+  --color-brand-100: #ffe4d1;
+  --color-brand-200: #ffc7a3;
+  --color-brand-300: #ffa366;
+  --color-brand-400: #ff8533;
+  --color-brand-500: #ff6700;
+  --color-brand-600: #e65c00;
+  --color-brand-700: #b84a00;
+  --color-brand-800: #8a3800;
+  --color-brand-900: #5c2600;
 
-  --color-ink-900: #14161a;
-  --color-ink-800: #22252b;
-  --color-ink-700: #333a42;
-  --color-ink-600: #474e56;
-  --color-ink-500: #5b636d;
-  --color-ink-400: #767e88;
-  --color-ink-300: #c3c9d1;
-  --color-ink-200: #dde1e6;
-  --color-ink-100: #eef0f2;
-  --color-ink-50: #f7f8f9;
+  --color-ink-900: #0f172a;
+  --color-ink-800: #1e293b;
+  --color-ink-700: #334155;
+  --color-ink-600: #475569;
+  --color-ink-500: #64748b;
+  --color-ink-400: #94a3b8;
+  --color-ink-300: #cbd5e1;
+  --color-ink-200: #e2e8f0;
+  --color-ink-100: #f1f5f9;
+  --color-ink-50: #f8fafc;
 
-  --color-canvas: #f5f6f8;
+  --color-canvas: #f5f7fa;
   --color-surface: #ffffff;
   --color-header: #ffffff;
-  --color-elevated: #ffffff;
-  --color-line: #e3e7ec;
+  --color-elevated: #f8fafc;
+  --color-line: #e2e8f0;
 
   --color-save-50: #e9f7f1;
   --color-save-600: #0e7a56;
   --color-save-700: #0a5c41;
+
+  --color-warn-50: #fff8e6;
+  --color-warn-600: #b45309;
+  --color-warn-700: #92400e;
+
+  --color-danger-50: #fef2f2;
+  --color-danger-600: #dc2626;
+  --color-danger-700: #b91c1c;
+
+  --color-info-50: #eff6ff;
+  --color-info-600: #2563eb;
+  --color-info-700: #1d4ed8;
 }
 
 /*

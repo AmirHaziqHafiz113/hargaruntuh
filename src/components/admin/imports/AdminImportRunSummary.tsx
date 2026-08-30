@@ -1,20 +1,13 @@
 import { RecoverStuckRunButton } from "@/components/admin/imports/RecoverStuckRunButton";
 import { RequestCancelButton } from "@/components/admin/imports/RequestCancelButton";
 import { RetryImportButton } from "@/components/admin/imports/RetryImportButton";
+import { Badge } from "@/components/ui/Badge";
 import { formatDurationMs } from "@/lib/admin/imports/duration";
-import { calculateRejectionRate, describeRunStatus, type RunStatusTone } from "@/lib/admin/imports/status-display";
+import { calculateRejectionRate, describeRunStatus } from "@/lib/admin/imports/status-display";
 import type { AdminImportRunDetail } from "@/lib/admin/imports/types";
 import type { AdminRole } from "@/lib/auth/types";
 import { formatDateTime } from "@/lib/format";
 import { isRetryableStatus } from "@/operations/imports/retry-policy";
-
-const TONE_CLASS: Record<RunStatusTone, string> = {
-  success: "text-save-600",
-  "success-warn": "text-amber-700",
-  failure: "text-red-600",
-  neutral: "text-ink-500",
-  "in-progress": "text-brand-600",
-};
 
 interface StatProps {
   label: string;
@@ -52,57 +45,57 @@ export function AdminImportRunSummary({ run, adminRole }: AdminImportRunSummaryP
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <span className={`text-sm font-semibold ${TONE_CLASS[display.tone]}`}>{display.label}</span>
+          <Badge tone={display.tone}>{display.label}</Badge>
           {isRetryableStatus(run.status) ? <RetryImportButton runId={run.runId} /> : null}
         </div>
       </div>
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <Stat label="Mula" value={formatDateTime(run.startedAt)} />
-        <Stat label="Selesai" value={run.completedAt ? formatDateTime(run.completedAt) : "—"} />
+        <Stat label="Started" value={formatDateTime(run.startedAt)} />
+        <Stat label="Completed" value={run.completedAt ? formatDateTime(run.completedAt) : "—"} />
         <Stat
-          label="Tempoh"
-          value={`${formatDurationMs(run.duration.ms)}${run.duration.isOngoing ? " (berjalan)" : ""}`}
+          label="Duration"
+          value={`${formatDurationMs(run.duration.ms)}${run.duration.isOngoing ? " (running)" : ""}`}
         />
         <Stat
-          label="Kadar Ditolak"
+          label="Rejection Rate"
           value={rejectionRate !== null ? `${(rejectionRate * 100).toFixed(1)}%` : "—"}
         />
       </div>
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
-        <Stat label="Diterima" value={String(run.itemsReceived)} />
-        <Stat label="Diproses" value={String(run.itemsProcessed)} />
-        <Stat label="Dicipta" value={String(run.itemsCreated)} />
-        <Stat label="Dikemas Kini" value={String(run.itemsUpdated)} />
-        <Stat label="Ditolak" value={String(run.itemsRejected)} />
+        <Stat label="Received" value={String(run.itemsReceived)} />
+        <Stat label="Processed" value={String(run.itemsProcessed)} />
+        <Stat label="Created" value={String(run.itemsCreated)} />
+        <Stat label="Updated" value={String(run.itemsUpdated)} />
+        <Stat label="Rejected" value={String(run.itemsRejected)} />
       </div>
 
       <p className="text-xs text-ink-500">
-        {run.errorCount} ralat direkodkan untuk larian ini — lihat senarai ralat di bawah.
+        {run.errorCount} error(s) recorded for this run — see the error list below.
       </p>
 
       {isInFlight ? (
         <div className="space-y-3 rounded-lg border border-line bg-canvas/60 p-3">
-          <h3 className="text-xs font-semibold text-ink-500 uppercase tracking-wide">Kawalan Larian</h3>
+          <h3 className="text-xs font-semibold text-ink-500 uppercase tracking-wide">Run Control</h3>
 
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-            <Stat label="Heartbeat Terakhir" value={run.heartbeatAt ? formatDateTime(run.heartbeatAt) : "Tiada"} />
+            <Stat label="Last Heartbeat" value={run.heartbeatAt ? formatDateTime(run.heartbeatAt) : "None"} />
             <Stat
-              label="Pembatalan Diminta"
-              value={run.cancellationRequestedAt ? formatDateTime(run.cancellationRequestedAt) : "Tidak"}
+              label="Cancellation Requested"
+              value={run.cancellationRequestedAt ? formatDateTime(run.cancellationRequestedAt) : "No"}
             />
-            <Stat label="Status Operasi" value={run.isStale ? "Mungkin terbengkalai" : "Berjalan"} />
+            <Stat label="Operational Status" value={run.isStale ? "Possibly stuck" : "Running"} />
           </div>
 
           <p className="text-xs text-ink-500">
-            Pembatalan bersifat koperatif: ia hanya boleh berhenti di antara rekod yang diproses, bukan
-            serta-merta menghentikan permintaan luar yang sedang berjalan.
+            Cancellation is cooperative: it can only stop between processed records, not immediately halt an
+            in-flight external request.
           </p>
 
           <div className="flex flex-wrap items-center gap-3">
             {run.cancellationRequestedAt ? (
-              <span className="text-sm font-medium text-amber-700">Pembatalan telah diminta</span>
+              <span className="text-sm font-medium text-warn-600">Cancellation requested</span>
             ) : (
               <RequestCancelButton runId={run.runId} />
             )}
@@ -111,8 +104,8 @@ export function AdminImportRunSummary({ run, adminRole }: AdminImportRunSummaryP
               adminRole === "super_admin" ? (
                 <RecoverStuckRunButton runId={run.runId} />
               ) : (
-                <span className="text-xs text-amber-700">
-                  Run ini mungkin terbengkalai. Hanya super admin boleh memulihkannya.
+                <span className="text-xs text-warn-600">
+                  This run may be stuck. Only a super admin can recover it.
                 </span>
               )
             ) : null}

@@ -46,19 +46,19 @@ const FIELD_LABELS: Record<ShopeeFeedLogicalField, string> = {
   itemId: "Item ID",
   shopId: "Shop ID",
   modelId: "Model / Variant ID",
-  title: "Tajuk",
-  shopName: "Nama Kedai",
-  productUrl: "URL Produk",
-  imageUrl: "URL Imej",
-  affiliateUrl: "URL Affiliate",
-  category: "Kategori",
-  currentPrice: "Harga Semasa",
-  originalPrice: "Harga Asal",
+  title: "Title",
+  shopName: "Shop Name",
+  productUrl: "Product URL",
+  imageUrl: "Image URL",
+  affiliateUrl: "Affiliate URL",
+  category: "Category",
+  currentPrice: "Current Price",
+  originalPrice: "Original Price",
   rating: "Rating",
-  reviewCount: "Bilangan Ulasan",
-  soldCount: "Bilangan Terjual",
-  stockStatus: "Status Stok",
-  sourceTimestamp: "Cap Masa Sumber",
+  reviewCount: "Review Count",
+  soldCount: "Sold Count",
+  stockStatus: "Stock Status",
+  sourceTimestamp: "Source Timestamp",
 };
 
 const REQUIRED_FIELD_SET = new Set<string>(REQUIRED_SHOPEE_FEED_FIELDS);
@@ -66,14 +66,14 @@ const REQUIRED_FIELD_SET = new Set<string>(REQUIRED_SHOPEE_FEED_FIELDS);
 function badgeClass(outcome: FeedPreviewRowView["outcome"]): string {
   return outcome === "accepted"
     ? "rounded-md bg-save-50 px-2 py-0.5 font-semibold text-save-700 ring-1 ring-inset ring-save-200"
-    : "rounded-md bg-red-50 px-2 py-0.5 font-semibold text-red-700 ring-1 ring-inset ring-red-200";
+    : "rounded-md bg-danger-50 px-2 py-0.5 font-semibold text-danger-700 ring-1 ring-inset ring-danger-600/20";
 }
 
 function StatTile({ label, value }: { label: string; value: number }) {
   return (
     <div>
       <p className="text-xs text-ink-500">{label}</p>
-      <p className="text-2xl font-extrabold tabular-nums text-ink-900">{value.toLocaleString("ms-MY")}</p>
+      <p className="text-2xl font-extrabold tabular-nums text-ink-900">{value.toLocaleString("en-US")}</p>
     </div>
   );
 }
@@ -146,11 +146,11 @@ export function AdminFeedPreviewForm() {
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">1. Muat Naik Fail</h2>
+        <h2 className="mb-3 text-sm font-semibold text-ink-900">1. Upload File</h2>
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label htmlFor="feed-file" className="mb-1 block text-xs font-medium text-ink-500">
-              Fail Feed (CSV, TSV, JSON, NDJSON)
+              Feed File (CSV, TSV, JSON, NDJSON)
             </label>
             <input
               id="feed-file"
@@ -163,7 +163,7 @@ export function AdminFeedPreviewForm() {
 
           <div>
             <label htmlFor="feed-format" className="mb-1 block text-xs font-medium text-ink-500">
-              Format (pilihan)
+              Format (optional)
             </label>
             <select
               id="feed-format"
@@ -171,7 +171,7 @@ export function AdminFeedPreviewForm() {
               onChange={(event) => setFormat(event.target.value)}
               className="h-10 rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
             >
-              <option value="">Auto-kesan daripada nama fail</option>
+              <option value="">Auto-detect from file name</option>
               {FEED_FORMAT_OPTIONS.map((value) => (
                 <option key={value} value={value}>
                   {value.toUpperCase()}
@@ -186,23 +186,23 @@ export function AdminFeedPreviewForm() {
             disabled={!file || isDetecting}
             className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
           >
-            {isDetecting ? "Menghantar..." : "Kesan Lajur"}
+            {isDetecting ? "Sending..." : "Detect Headers"}
           </button>
         </div>
 
-        {headersState.status === "error" ? <p className="mt-3 text-sm text-red-600">{headersState.message}</p> : null}
+        {headersState.status === "error" ? <p className="mt-3 text-sm text-danger-600">{headersState.message}</p> : null}
 
         {headersState.status === "ok" ? (
           <div className="mt-3 space-y-1 text-sm text-ink-700">
             <p>
-              Fail: <span className="font-medium text-ink-900">{headersState.fileName}</span> ({headersState.format.toUpperCase()})
+              File: <span className="font-medium text-ink-900">{headersState.fileName}</span> ({headersState.format.toUpperCase()})
             </p>
             <p>
-              {headersState.parsedRowCount} baris data dikesan
-              {headersState.truncated ? " (dipotong pada had baris maksimum)" : ""}.
+              {headersState.parsedRowCount} data row(s) detected
+              {headersState.truncated ? " (truncated at the maximum row limit)" : ""}.
             </p>
             {headersState.parseErrorCount > 0 ? (
-              <p className="text-amber-700">{headersState.parseErrorCount} baris tidak dapat dihurai (lihat di bawah).</p>
+              <p className="text-warn-700">{headersState.parseErrorCount} row(s) could not be parsed (see below).</p>
             ) : null}
           </div>
         ) : null}
@@ -210,9 +210,9 @@ export function AdminFeedPreviewForm() {
 
       {headersState.status === "ok" ? (
         <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-1 text-sm font-semibold text-ink-900">2. Petakan Lajur</h2>
+          <h2 className="mb-1 text-sm font-semibold text-ink-900">2. Map Columns</h2>
           <p className="mb-3 text-xs text-ink-500">
-            Setiap medan mesti dipetakan secara eksplisit -- tiada tekaan automatik. Medan bertanda * wajib dipetakan.
+            Every field must be mapped explicitly — no automatic guessing. Fields marked * are required.
           </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {SHOPEE_FEED_LOGICAL_FIELDS.map((field) => (
@@ -220,7 +220,7 @@ export function AdminFeedPreviewForm() {
                 <label htmlFor={`map-${field}`} className="mb-1 block text-xs font-medium text-ink-500">
                   {FIELD_LABELS[field]}
                   {REQUIRED_FIELD_SET.has(field) ? " *" : ""}
-                  {isNumericShopeeFeedField(field) ? " (nombor)" : ""}
+                  {isNumericShopeeFeedField(field) ? " (number)" : ""}
                 </label>
                 <select
                   id={`map-${field}`}
@@ -230,7 +230,7 @@ export function AdminFeedPreviewForm() {
                   }
                   className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
                 >
-                  <option value="">-- tidak dipetakan --</option>
+                  <option value="">-- not mapped --</option>
                   {headers.map((header) => (
                     <option key={header} value={header}>
                       {header}
@@ -247,19 +247,19 @@ export function AdminFeedPreviewForm() {
             disabled={!canPreview || isPreviewing}
             className="mt-4 inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
           >
-            {isPreviewing ? "Menganalisis..." : "Pratonton"}
+            {isPreviewing ? "Analyzing..." : "Preview"}
           </button>
         </div>
       ) : null}
 
       {previewState.status === "error" ? (
-        <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{previewState.message}</p>
+        <p className="rounded-xl border border-danger-600/20 bg-danger-50 p-4 text-sm text-danger-700">{previewState.message}</p>
       ) : null}
 
       {previewState.status === "ok" && previewState.mappingIssues.length > 0 ? (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-4">
-          <h2 className="mb-2 text-sm font-semibold text-red-800">Pemetaan Tidak Sah</h2>
-          <ul className="list-inside list-disc space-y-1 text-sm text-red-700">
+        <div className="rounded-xl border border-danger-600/20 bg-danger-50 p-4">
+          <h2 className="mb-2 text-sm font-semibold text-danger-800">Invalid Mapping</h2>
+          <ul className="list-inside list-disc space-y-1 text-sm text-danger-700">
             {previewState.mappingIssues.map((issue, index) => (
               <li key={index}>{issue.message}</li>
             ))}
@@ -270,28 +270,28 @@ export function AdminFeedPreviewForm() {
       {previewState.status === "ok" && previewState.mappingIssues.length === 0 ? (
         <div className="space-y-4">
           <div className="rounded-xl border border-line bg-surface p-4">
-            <h2 className="mb-3 text-sm font-semibold text-ink-900">Ringkasan Dry-Run</h2>
+            <h2 className="mb-3 text-sm font-semibold text-ink-900">Dry-Run Summary</h2>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <StatTile label="Jumlah Baris" value={previewState.summary.totalRows} />
-              <StatTile label="Sah" value={previewState.summary.accepted} />
-              <StatTile label="Tidak Sah" value={previewState.summary.rejected} />
-              <StatTile label="Identiti Berganda" value={previewState.summary.duplicateRowCount} />
-              <StatTile label="Kumpulan Varian" value={previewState.summary.variantGroupCount} />
-              <StatTile label="Medan Wajib Hilang" value={previewState.summary.missingRequiredFieldRows} />
-              <StatTile label="URL Tidak Sah" value={previewState.summary.malformedUrlRows} />
-              <StatTile label="Harga Tidak Sah" value={previewState.summary.malformedPriceRows} />
+              <StatTile label="Total Rows" value={previewState.summary.totalRows} />
+              <StatTile label="Accepted" value={previewState.summary.accepted} />
+              <StatTile label="Rejected" value={previewState.summary.rejected} />
+              <StatTile label="Duplicate Identities" value={previewState.summary.duplicateRowCount} />
+              <StatTile label="Variant Groups" value={previewState.summary.variantGroupCount} />
+              <StatTile label="Missing Required Fields" value={previewState.summary.missingRequiredFieldRows} />
+              <StatTile label="Invalid URLs" value={previewState.summary.malformedUrlRows} />
+              <StatTile label="Invalid Prices" value={previewState.summary.malformedPriceRows} />
             </div>
           </div>
 
           {previewState.parseErrorCount > 0 ? (
             <div className="rounded-xl border border-line bg-surface p-4">
               <h2 className="mb-2 text-sm font-semibold text-ink-900">
-                Ralat Penghuraian ({previewState.parseErrorCount})
+                Parse Errors ({previewState.parseErrorCount})
               </h2>
               <ul className="space-y-1 text-xs text-ink-700">
                 {previewState.parseErrors.map((error, index) => (
                   <li key={index}>
-                    {error.row !== null ? `Baris ${error.row}: ` : ""}
+                    {error.row !== null ? `Row ${error.row}: ` : ""}
                     {error.message}
                   </li>
                 ))}
@@ -301,7 +301,7 @@ export function AdminFeedPreviewForm() {
 
           <div className="rounded-xl border border-line bg-surface p-4">
             <h2 className="mb-3 text-sm font-semibold text-ink-900">
-              Rekod Dinormalisasi (menunjukkan {previewState.rows.length} pertama)
+              Normalized Records (showing the first {previewState.rows.length})
             </h2>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -309,10 +309,10 @@ export function AdminFeedPreviewForm() {
                   <tr className="border-b border-line text-xs text-ink-500">
                     <th className="py-2 pr-3">#</th>
                     <th className="py-2 pr-3">Status</th>
-                    <th className="py-2 pr-3">Identiti</th>
-                    <th className="py-2 pr-3">Tajuk</th>
-                    <th className="py-2 pr-3">Harga</th>
-                    <th className="py-2 pr-3">Sebab</th>
+                    <th className="py-2 pr-3">Identity</th>
+                    <th className="py-2 pr-3">Title</th>
+                    <th className="py-2 pr-3">Price</th>
+                    <th className="py-2 pr-3">Reason</th>
                   </tr>
                 </thead>
                 <tbody>

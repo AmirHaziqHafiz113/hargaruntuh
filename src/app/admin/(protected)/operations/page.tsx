@@ -8,7 +8,9 @@ import { OperationalEventsFilterForm } from "@/components/admin/operations/Opera
 import { OperationalEventsTable } from "@/components/admin/operations/OperationalEventsTable";
 import { SchedulerHealthCard } from "@/components/admin/operations/SchedulerHealthCard";
 import { SourceHealthTable } from "@/components/admin/operations/SourceHealthTable";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminCard } from "@/components/admin/ui/AdminCard";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
 import { getAdminImportRunsPage } from "@/lib/admin/imports/queries";
 import { parseAdminOperationalEventFilters } from "@/lib/admin/operations/filters";
 import {
@@ -86,34 +88,32 @@ export default async function AdminOperationsPage(props: PageProps<"/admin/opera
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Operasi</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Pemantauan kesihatan penjadual, kesihatan sumber, dan peristiwa operasi.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Operations"
+        description="Scheduler health, source health, and operational event monitoring."
+      />
 
       <MetricCardGroup
-        title="Ringkasan"
+        title="Summary"
         metrics={[
           {
-            label: "Sumber Sihat",
+            label: "Healthy Sources",
             metric: summary ? { status: "ok", value: summary.sourcesHealthy } : { status: "error" },
           },
           {
-            label: "Sumber Perlu Perhatian",
+            label: "Sources Needing Attention",
             metric: summary ? { status: "ok", value: summary.sourcesRequiringAttention } : { status: "error" },
           },
           {
-            label: "Import Gagal (24j)",
+            label: "Failed Imports (24h)",
             metric: summary ? { status: "ok", value: summary.importsFailed24h } : { status: "error" },
           },
           {
-            label: "Tersekat/Berjalan",
+            label: "Stuck/Running",
             metric: summary ? { status: "ok", value: summary.stuckOrRunningImports } : { status: "error" },
           },
           {
-            label: "Kritikal Belum Diakui",
+            label: "Unacknowledged Critical",
             metric: summary ? { status: "ok", value: summary.unacknowledgedCritical } : { status: "error" },
           },
         ]}
@@ -121,20 +121,19 @@ export default async function AdminOperationsPage(props: PageProps<"/admin/opera
 
       <SchedulerHealthCard health={schedulerHealth} />
 
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">B. Kesihatan Sumber</h2>
+      <AdminCard title="B. Source Health">
         {sourceHealthResult.status === "error" ? (
-          <DealsStateMessage tone="error" />
+          <AdminEmptyState tone="error" message="Source health is unavailable right now." />
         ) : sources.length === 0 ? (
-          <DealsStateMessage tone="empty" message="Tiada sumber direkodkan." />
+          <AdminEmptyState tone="empty" message="No sources recorded yet." />
         ) : (
           <SourceHealthTable sources={sources} />
         )}
-      </div>
+      </AdminCard>
 
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-ink-900">C. Peristiwa Operasi Terkini</h2>
+          <h2 className="text-sm font-semibold text-ink-900">C. Recent Operational Events</h2>
           <AcknowledgeAllFilteredForm filters={filters} />
         </div>
 
@@ -144,23 +143,23 @@ export default async function AdminOperationsPage(props: PageProps<"/admin/opera
         />
 
         {eventsResult.status === "error" ? (
-          <DealsStateMessage tone="error" />
+          <AdminEmptyState tone="error" message="Operational events are unavailable right now." />
         ) : eventsResult.events.length === 0 ? (
-          <DealsStateMessage
+          <AdminEmptyState
             tone={hasActiveFilters ? "empty-filtered" : "empty"}
             message={
               hasActiveFilters
-                ? "Tiada peristiwa operasi yang sepadan dengan filter ini."
-                : "Belum ada peristiwa operasi direkodkan."
+                ? "No operational events match these filters."
+                : "No operational events recorded yet."
             }
             clearFiltersHref="/admin/operations"
           />
         ) : (
           <>
             <p className="text-sm text-ink-500 tabular-nums">
-              Menunjukkan {(eventsResult.page - 1) * eventsResult.pageSize + 1}–
-              {Math.min(eventsResult.page * eventsResult.pageSize, eventsResult.total)} daripada {eventsResult.total}{" "}
-              peristiwa
+              Showing {(eventsResult.page - 1) * eventsResult.pageSize + 1}–
+              {Math.min(eventsResult.page * eventsResult.pageSize, eventsResult.total)} of {eventsResult.total}{" "}
+              events
             </p>
 
             <OperationalEventsTable events={eventsResult.events} />
@@ -178,27 +177,25 @@ export default async function AdminOperationsPage(props: PageProps<"/admin/opera
         )}
       </div>
 
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">D. Import Gagal Terkini</h2>
+      <AdminCard title="D. Recent Failed Imports">
         {failedImportsResult.status === "error" ? (
-          <DealsStateMessage tone="error" />
+          <AdminEmptyState tone="error" message="Failed import history is unavailable right now." />
         ) : failedImportsResult.runs.length === 0 ? (
-          <DealsStateMessage tone="empty" message="Tiada import gagal dalam 24 jam lepas." />
+          <AdminEmptyState tone="empty" message="No failed imports in the last 24 hours." />
         ) : (
           <AdminImportRunsTable runs={failedImportsResult.runs} />
         )}
-      </div>
+      </AdminCard>
 
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">E. Kerja Sedang Berjalan / Tersekat</h2>
+      <AdminCard title="E. Running / Stuck Jobs">
         {runningImportsResult.status === "error" ? (
-          <DealsStateMessage tone="error" />
+          <AdminEmptyState tone="error" message="Running-job status is unavailable right now." />
         ) : runningImportsResult.runs.length === 0 ? (
-          <DealsStateMessage tone="empty" message="Tiada import sedang berjalan." />
+          <AdminEmptyState tone="empty" message="No imports are currently running." />
         ) : (
           <AdminImportRunsTable runs={runningImportsResult.runs} />
         )}
-      </div>
+      </AdminCard>
     </div>
   );
 }

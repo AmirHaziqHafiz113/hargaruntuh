@@ -13,27 +13,27 @@ import {
 } from "@/lib/admin/imports/types";
 
 const STATUS_LABELS: Record<AdminImportStatusFilter, string> = {
-  all: "Semua Status",
-  queued: "Dalam Giliran",
-  running: "Sedang Berjalan",
-  succeeded: "Berjaya",
-  failed: "Gagal",
-  cancelled: "Dibatalkan",
+  all: "All Statuses",
+  queued: "Queued",
+  running: "Running",
+  succeeded: "Succeeded",
+  failed: "Failed",
+  cancelled: "Cancelled",
 };
 
 const PERIOD_LABELS: Record<AdminImportPeriodFilter, string> = {
-  all: "Sepanjang Masa",
-  "24h": "24 Jam Lepas",
-  "7d": "7 Hari Lepas",
-  "30d": "30 Hari Lepas",
+  all: "All Time",
+  "24h": "Last 24 Hours",
+  "7d": "Last 7 Days",
+  "30d": "Last 30 Days",
 };
 
 const SORT_LABELS: Record<AdminImportSort, string> = {
-  newest: "Terbaru",
-  oldest: "Terlama",
-  "most-rejected": "Paling Banyak Ditolak",
-  "most-errors": "Paling Banyak Ralat",
-  longest: "Tempoh Terpanjang",
+  newest: "Newest",
+  oldest: "Oldest",
+  "most-rejected": "Most Rejected",
+  "most-errors": "Most Errors",
+  longest: "Longest Duration",
 };
 
 interface AdminImportFilterFormProps {
@@ -52,21 +52,21 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-imports-q" className="mb-1 block text-xs font-medium text-ink-500">
-          Cari
+          Search
         </label>
         <input
           id="admin-imports-q"
           name="q"
           type="search"
           defaultValue={filters.query}
-          placeholder="ID larian, nama/slug sumber…"
+          placeholder="Run ID, source name/slug…"
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
         />
       </div>
 
       <div>
         <label htmlFor="admin-imports-source" className="mb-1 block text-xs font-medium text-ink-500">
-          Sumber
+          Source
         </label>
         <select
           id="admin-imports-source"
@@ -74,7 +74,7 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
           defaultValue={filters.sourceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Sumber</option>
+          <option value="">All Sources</option>
           {sources.map((source) => (
             <option key={source.slug} value={source.slug}>
               {source.name}
@@ -111,7 +111,7 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">All Marketplaces</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -122,7 +122,7 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
 
       <div>
         <label htmlFor="admin-imports-period" className="mb-1 block text-xs font-medium text-ink-500">
-          Tempoh
+          Period
         </label>
         <select
           id="admin-imports-period"
@@ -140,7 +140,7 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
 
       <div>
         <label htmlFor="admin-imports-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          Sort By
         </label>
         <select
           id="admin-imports-sort"
@@ -158,7 +158,7 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
 
       <div>
         <label htmlFor="admin-imports-page-size" className="mb-1 block text-xs font-medium text-ink-500">
-          Saiz Halaman
+          Page Size
         </label>
         <select
           id="admin-imports-page-size"
@@ -168,7 +168,7 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
         >
           {ADMIN_IMPORTS_PAGE_SIZE_OPTIONS.map((size) => (
             <option key={size} value={size}>
-              {size} / halaman
+              {size} / page
             </option>
           ))}
         </select>
@@ -179,10 +179,10 @@ export function AdminImportFilterForm({ filters, sources }: AdminImportFilterFor
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          Apply Filters
         </button>
         <Link href="/admin/imports" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
-          Kosongkan
+          Reset
         </Link>
       </div>
     </form>

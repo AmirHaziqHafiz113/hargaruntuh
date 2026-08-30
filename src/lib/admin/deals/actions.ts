@@ -26,19 +26,19 @@ import { type DealModerationContext, loadDealForModeration } from "./queries";
 import type { AdminDealAction, DealActionState } from "./types";
 import { isDealActionAllowed, isValidUuid, listingPriceStillMatchesDeal } from "./validation";
 
-const NOT_FOUND: DealActionState = { status: "error", message: "Deal tidak dijumpai." };
+const NOT_FOUND: DealActionState = { status: "error", message: "Deal not found." };
 const NOT_ALLOWED: DealActionState = {
   status: "error",
-  message: "Tindakan tidak dibenarkan untuk status semasa.",
+  message: "This action is not allowed for the current status.",
 };
 const CONFLICT: DealActionState = {
   status: "error",
-  message: "Deal telah berubah sejak halaman dimuatkan. Sila muat semula.",
+  message: "This deal has changed since the page loaded. Please reload.",
 };
-const SAVE_FAILED: DealActionState = { status: "error", message: "Perubahan gagal disimpan." };
+const SAVE_FAILED: DealActionState = { status: "error", message: "Changes could not be saved." };
 const PRICE_CHANGED: DealActionState = {
   status: "error",
-  message: "Harga listing telah berubah. Jalankan penilaian deal semula.",
+  message: "The listing price has changed. Re-run deal evaluation.",
 };
 const OK: DealActionState = { status: "ok" };
 

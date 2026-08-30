@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 import { AdminAnalyticsPagination } from "@/components/admin/analytics/AdminAnalyticsPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
 import {
   ADMIN_ANALYTICS_DEAL_SORT_MODES,
   ADMIN_ANALYTICS_DEAL_STATUS_FILTERS,
@@ -14,16 +14,16 @@ import type { RawSearchParams } from "@/lib/admin/query";
 import { formatDateTime } from "@/lib/format";
 
 const SORT_LABELS: Record<AdminAnalyticsDealSort, string> = {
-  clicks: "Klik Terbanyak",
-  score: "Skor Tertinggi",
-  latest: "Klik Terkini",
+  clicks: "Most Clicks",
+  score: "Highest Score",
+  latest: "Most Recent Click",
 };
 
 const STATUS_LABELS: Record<AdminAnalyticsDealStatusFilter, string> = {
-  all: "Semua Status",
-  active: "Aktif",
-  candidate: "Calon",
-  expired: "Tamat Tempoh",
+  all: "All Statuses",
+  active: "Active",
+  candidate: "Candidate",
+  expired: "Expired",
 };
 
 interface AdminAnalyticsDealsSectionProps {
@@ -38,7 +38,7 @@ export function AdminAnalyticsDealsSection({ result, filters, searchParams }: Ad
 
   return (
     <div className="rounded-xl border border-line bg-surface p-4">
-      <h2 className="mb-3 text-sm font-semibold text-ink-900">Deal Teratas (Klik)</h2>
+      <h2 className="mb-3 text-sm font-semibold text-ink-900">Top Deals (Clicks)</h2>
 
       <form method="get" action="/admin/analytics" className="mb-3 flex flex-wrap items-end gap-3">
         {Object.entries(searchParams)
@@ -54,14 +54,14 @@ export function AdminAnalyticsDealsSection({ result, filters, searchParams }: Ad
 
         <div>
           <label htmlFor="deals-q" className="mb-1 block text-xs font-medium text-ink-500">
-            Cari
+            Search
           </label>
           <input
             id="deals-q"
             name="dealsQ"
             type="search"
             defaultValue={filters.query}
-            placeholder="Produk, listing…"
+            placeholder="Product, listing…"
             className="h-9 w-56 rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
           />
         </div>
@@ -86,7 +86,7 @@ export function AdminAnalyticsDealsSection({ result, filters, searchParams }: Ad
 
         <div>
           <label htmlFor="deals-sort" className="mb-1 block text-xs font-medium text-ink-500">
-            Susun Ikut
+            Sort By
           </label>
           <select
             id="deals-sort"
@@ -106,16 +106,16 @@ export function AdminAnalyticsDealsSection({ result, filters, searchParams }: Ad
           type="submit"
           className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600"
         >
-          Guna
+          Apply
         </button>
       </form>
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Top deals are unavailable right now." />
       ) : result.deals.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
-          message={hasActiveFilters ? "Tiada deal yang sepadan dengan carian ini." : "Tiada klik deal direkodkan untuk julat ini."}
+          message={hasActiveFilters ? "No deals match this search." : "No deal clicks recorded for this range."}
           clearFiltersHref="/admin/analytics"
         />
       ) : (
@@ -124,17 +124,17 @@ export function AdminAnalyticsDealsSection({ result, filters, searchParams }: Ad
             <table className="w-full min-w-[640px] text-left text-sm">
               <thead>
                 <tr className="border-b border-line text-xs text-ink-500">
-                  <th scope="col" className="py-2 pr-4 font-medium">Produk / Listing</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Product / Listing</th>
                   <th scope="col" className="py-2 pr-4 font-medium">Marketplace</th>
                   <th scope="col" className="py-2 pr-4 font-medium">Status</th>
-                  <th scope="col" className="py-2 pr-4 text-right font-medium">Skor</th>
-                  <th scope="col" className="py-2 pr-4 text-right font-medium">Klik</th>
-                  <th scope="col" className="py-2 font-medium">Klik Terkini</th>
+                  <th scope="col" className="py-2 pr-4 text-right font-medium">Score</th>
+                  <th scope="col" className="py-2 pr-4 text-right font-medium">Clicks</th>
+                  <th scope="col" className="py-2 font-medium">Most Recent Click</th>
                 </tr>
               </thead>
               <tbody>
                 {result.deals.map((deal) => (
-                  <tr key={deal.dealId} className="border-b border-line/60 align-top last:border-0">
+                  <tr key={deal.dealId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
                     <td className="py-2.5 pr-4">
                       {deal.productSlug ? (
                         <Link

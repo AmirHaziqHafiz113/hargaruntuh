@@ -13,26 +13,26 @@ import {
 } from "@/lib/admin/deals/types";
 
 const STATUS_LABELS: Record<AdminDealStatusFilter, string> = {
-  all: "Semua Status",
-  active: "Aktif",
-  candidate: "Calon",
-  expired: "Tamat Tempoh",
-  rejected: "Ditolak",
-  hidden: "Disembunyikan",
+  all: "All Statuses",
+  active: "Active",
+  candidate: "Candidate",
+  expired: "Expired",
+  rejected: "Rejected",
+  hidden: "Hidden",
 };
 
 const MANAGEMENT_LABELS: Record<AdminDealManagementFilter, string> = {
-  all: "Semua Sumber",
-  automated: "Automatik",
+  all: "All Sources",
+  automated: "Automated",
   manual: "Manual",
 };
 
 const SORT_LABELS: Record<AdminDealSort, string> = {
-  newest: "Terbaru",
-  score: "Skor Tertinggi",
-  "biggest-drop": "Potongan Terbesar",
-  "lowest-price": "Harga Terendah",
-  "highest-price": "Harga Tertinggi",
+  newest: "Newest",
+  score: "Highest Score",
+  "biggest-drop": "Biggest Discount",
+  "lowest-price": "Lowest Price",
+  "highest-price": "Highest Price",
 };
 
 interface AdminDealFilterFormProps {
@@ -54,14 +54,14 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-deals-q" className="mb-1 block text-xs font-medium text-ink-500">
-          Cari
+          Search
         </label>
         <input
           id="admin-deals-q"
           name="q"
           type="search"
           defaultValue={filters.query}
-          placeholder="Tajuk, produk, jenama, peniaga…"
+          placeholder="Title, product, brand, merchant…"
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink-900"
         />
       </div>
@@ -86,7 +86,7 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
 
       <div>
         <label htmlFor="admin-deals-management" className="mb-1 block text-xs font-medium text-ink-500">
-          Sumber
+          Source
         </label>
         <select
           id="admin-deals-management"
@@ -112,7 +112,7 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
           defaultValue={filters.marketplaceSlug ?? ""}
           className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
         >
-          <option value="">Semua Marketplace</option>
+          <option value="">All Marketplaces</option>
           {realMarketplaces.map((marketplace) => (
             <option key={marketplace.id} value={marketplace.id}>
               {marketplace.label}
@@ -123,7 +123,7 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
 
       <div>
         <label htmlFor="admin-deals-min-score" className="mb-1 block text-xs font-medium text-ink-500">
-          Skor Min.
+          Min. Score
         </label>
         <input
           id="admin-deals-min-score"
@@ -140,7 +140,7 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
 
       <div>
         <label htmlFor="admin-deals-sort" className="mb-1 block text-xs font-medium text-ink-500">
-          Susun Ikut
+          Sort By
         </label>
         <select
           id="admin-deals-sort"
@@ -158,7 +158,7 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
 
       <div>
         <label htmlFor="admin-deals-page-size" className="mb-1 block text-xs font-medium text-ink-500">
-          Saiz Halaman
+          Page Size
         </label>
         <select
           id="admin-deals-page-size"
@@ -168,7 +168,7 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
         >
           {ADMIN_DEALS_PAGE_SIZE_OPTIONS.map((size) => (
             <option key={size} value={size}>
-              {size} / halaman
+              {size} / page
             </option>
           ))}
         </select>
@@ -179,13 +179,13 @@ export function AdminDealFilterForm({ filters }: AdminDealFilterFormProps) {
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"
         >
-          Guna Filter
+          Apply Filters
         </button>
         <Link
           href="/admin/deals"
           className="text-sm font-semibold text-ink-500 hover:text-ink-900"
         >
-          Kosongkan Filter
+          Clear Filters
         </Link>
       </div>
     </form>

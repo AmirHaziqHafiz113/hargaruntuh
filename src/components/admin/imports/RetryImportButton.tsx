@@ -25,7 +25,7 @@ export function RetryImportButton({ runId }: RetryImportButtonProps) {
       <form
         action={formAction}
         onSubmit={(event) => {
-          if (!window.confirm("Cuba semula import ini?")) {
+          if (!window.confirm("Retry this import?")) {
             event.preventDefault();
           }
         }}
@@ -35,18 +35,18 @@ export function RetryImportButton({ runId }: RetryImportButtonProps) {
           disabled={isPending}
           className="inline-flex h-9 items-center justify-center rounded-lg border border-brand-300 px-4 text-sm font-semibold whitespace-nowrap text-brand-700 hover:bg-brand-50 disabled:opacity-50"
         >
-          {isPending ? "Menjalankan..." : "Cuba Semula"}
+          {isPending ? "Running..." : "Retry"}
         </button>
       </form>
 
       {state.status === "error" ? (
-        <p className="mt-1 text-xs text-red-600">
+        <p className="mt-1 text-xs text-danger-600">
           {state.message}
           {state.inFlightRunId ? (
             <>
               {" "}
               <Link href={`/admin/imports/${state.inFlightRunId}`} className="underline">
-                Lihat larian
+                View run
               </Link>
             </>
           ) : null}
@@ -57,14 +57,14 @@ export function RetryImportButton({ runId }: RetryImportButtonProps) {
         <div className="mt-1 text-xs space-y-0.5">
           <p className="text-save-700">{state.message}</p>
           {state.dealEvaluationWarning ? (
-            <p className="text-amber-700">{state.dealEvaluationWarning}</p>
+            <p className="text-warn-700">{state.dealEvaluationWarning}</p>
           ) : null}
           {state.importRunId ? (
             <Link
               href={`/admin/imports/${state.importRunId}`}
               className="block font-semibold text-brand-600 underline"
             >
-              Lihat larian baharu →
+              View new run →
             </Link>
           ) : null}
         </div>

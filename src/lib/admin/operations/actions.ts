@@ -21,8 +21,8 @@ import { parseAdminOperationalEventFilters } from "./filters";
 import type { AdminOperationsActionState } from "./types";
 import { isValidUuid } from "./validation";
 
-const NOT_FOUND: AdminOperationsActionState = { status: "error", message: "Peristiwa tidak dijumpai." };
-const SAVE_FAILED: AdminOperationsActionState = { status: "error", message: "Perubahan gagal disimpan." };
+const NOT_FOUND: AdminOperationsActionState = { status: "error", message: "Event not found." };
+const SAVE_FAILED: AdminOperationsActionState = { status: "error", message: "Changes could not be saved." };
 const OK: AdminOperationsActionState = { status: "ok" };
 
 function revalidateOperationsSurfaces(): void {

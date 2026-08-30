@@ -1,9 +1,7 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 
-import { adminNav } from "@/config/admin-nav";
+import { AdminShell } from "@/components/admin/shell/AdminShell";
 import { requireAdmin } from "@/lib/auth/admin";
-import { signOutAction } from "@/lib/auth/actions";
 
 export const metadata: Metadata = {
   robots: { index: false, follow: false },
@@ -28,79 +26,26 @@ export const dynamic = "force-dynamic";
  * requireAdmin() redirects unauthenticated visitors to /admin/login, and
  * safely denies (also via /admin/login, with a generic message — see that
  * page) an authenticated user who isn't an active row in `admin_users`. It
- * never returns for either of those cases, so reaching the shell below
- * already proves the visitor is an active admin — the identity it returns is
- * used directly for the shell's email/role display, so pages nested inside
- * this layout do not need to call requireAdmin() again just to show who is
- * signed in.
+ * never returns for either of those cases, so reaching AdminShell below
+ * already proves the visitor is an active admin — the identity it returns
+ * is passed straight to AdminShell for the sidebar/top bar's identity
+ * display, so pages nested inside this layout do not need to call
+ * requireAdmin() again just to show who is signed in.
  *
  * `/admin/login` itself lives OUTSIDE this route group specifically so it
  * never triggers this same check — otherwise an unauthenticated visit to
  * the login page would redirect to itself forever.
  *
- * Note: this renders inside the root layout's existing public
- * `<SiteHeader>`/`<SiteFooter>` (src/app/layout.tsx applies to every route,
- * admin included) — this task does not touch public pages or that shared
- * root layout, so the admin shell below is intentionally self-contained
- * rather than trying to replace the public chrome around it. Revisit once a
- * dedicated admin UI pass is in scope.
+ * The admin shell (sidebar + top bar — src/components/admin/shell/AdminShell.tsx)
+ * is a self-contained redesign of the previous horizontal-nav shell; it
+ * renders INSIDE the root layout's <body> (src/app/layout.tsx applies to
+ * every route, admin included) but never the public site's
+ * <SiteHeader>/<SiteFooter> — /admin has its own dedicated chrome.
  */
 export default async function ProtectedAdminLayout({
   children,
 }: LayoutProps<"/admin">) {
   const admin = await requireAdmin();
 
-  return (
-    <div className="bg-canvas">
-      <header className="border-b border-line bg-surface">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6 lg:px-8">
-          <Link href="/admin" className="text-base font-bold text-ink-900">
-            Cheapskit <span className="text-brand-600">Admin</span>
-          </Link>
-
-          <nav
-            aria-label="Navigasi admin"
-            className="no-scrollbar order-3 flex w-full items-center gap-1 overflow-x-auto sm:order-none sm:w-auto sm:flex-1"
-          >
-            {adminNav.map((item) =>
-              item.enabled ? (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className="rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap text-ink-700 hover:bg-canvas hover:text-ink-900"
-                >
-                  {item.label}
-                </Link>
-              ) : (
-                <span
-                  key={item.href}
-                  title="Belum tersedia"
-                  className="rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap text-ink-300"
-                >
-                  {item.label}
-                </span>
-              )
-            )}
-          </nav>
-
-          <div className="ml-auto flex items-center gap-3">
-            <div className="text-right text-xs leading-tight">
-              <p className="font-medium text-ink-900">{admin.email ?? admin.userId}</p>
-              <p className="text-ink-500">{admin.role}</p>
-            </div>
-            <form action={signOutAction}>
-              <button
-                type="submit"
-                className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-3 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
-              >
-                Log Keluar
-              </button>
-            </form>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">{children}</main>
-    </div>
-  );
+  return <AdminShell admin={admin}>{children}</AdminShell>;
 }

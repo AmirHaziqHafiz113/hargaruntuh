@@ -29,7 +29,7 @@ export function SocialScheduleForm({ id, currentScheduledAt }: SocialScheduleFor
         type="datetime-local"
         name="scheduledAt"
         defaultValue={currentScheduledAt ? formatUtcForScheduleInput(currentScheduledAt) : undefined}
-        aria-label="Masa jadual (MYT)"
+        aria-label="Schedule time (MYT)"
         className="h-8 rounded-lg border border-line bg-surface px-2 text-xs text-ink-900"
       />
       <button
@@ -37,9 +37,9 @@ export function SocialScheduleForm({ id, currentScheduledAt }: SocialScheduleFor
         disabled={isPending}
         className="inline-flex h-8 items-center justify-center rounded-lg border border-line px-2.5 text-xs font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600 disabled:opacity-50"
       >
-        {isPending ? "..." : currentScheduledAt ? "Jadual Semula" : "Jadualkan"}
+        {isPending ? "..." : currentScheduledAt ? "Reschedule" : "Schedule"}
       </button>
-      {state.status === "error" ? <p className="max-w-36 text-[11px] text-red-600">{state.message}</p> : null}
+      {state.status === "error" ? <p className="max-w-36 text-[11px] text-danger-600">{state.message}</p> : null}
     </form>
   );
 }

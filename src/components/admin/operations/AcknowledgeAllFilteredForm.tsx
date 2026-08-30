@@ -28,7 +28,7 @@ export function AcknowledgeAllFilteredForm({ filters }: AcknowledgeAllFilteredFo
     <form
       action={formAction}
       onSubmit={(event) => {
-        if (!window.confirm("Akui SEMUA peristiwa yang belum diakui mengikut penapis semasa?")) {
+        if (!window.confirm("Acknowledge ALL unacknowledged events matching the current filters?")) {
           event.preventDefault();
         }
       }}
@@ -45,13 +45,13 @@ export function AcknowledgeAllFilteredForm({ filters }: AcknowledgeAllFilteredFo
         disabled={isPending}
         className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-4 text-xs font-semibold whitespace-nowrap text-ink-700 hover:border-brand-300 hover:text-brand-600 disabled:opacity-50"
       >
-        {isPending ? "Mengakui..." : "Akui Semua (Ditapis)"}
+        {isPending ? "Acknowledging..." : "Acknowledge All (Filtered)"}
       </button>
 
       {state.status === "ok" ? (
-        <p className="text-xs text-save-700">{state.acknowledgedCount ?? 0} peristiwa diakui.</p>
+        <p className="text-xs text-save-700">{state.acknowledgedCount ?? 0} events acknowledged.</p>
       ) : null}
-      {state.status === "error" ? <p className="text-xs text-red-600">{state.message}</p> : null}
+      {state.status === "error" ? <p className="text-xs text-danger-600">{state.message}</p> : null}
     </form>
   );
 }

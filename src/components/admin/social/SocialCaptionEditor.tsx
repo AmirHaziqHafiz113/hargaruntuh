@@ -43,10 +43,10 @@ export function SocialCaptionEditor({ id, caption }: SocialCaptionEditorProps) {
           disabled={isPending || draft.trim().length === 0}
           className="inline-flex h-8 items-center justify-center rounded-lg border border-line px-3 text-xs font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600 disabled:opacity-50"
         >
-          {isPending ? "..." : "Simpan Kapsyen"}
+          {isPending ? "..." : "Save Caption"}
         </button>
       </div>
-      {state.status === "error" ? <p className="text-[11px] text-red-600">{state.message}</p> : null}
+      {state.status === "error" ? <p className="text-[11px] text-danger-600">{state.message}</p> : null}
     </form>
   );
 }

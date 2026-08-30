@@ -3,8 +3,9 @@ import type { Metadata } from "next";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminListingFilterForm } from "@/components/admin/catalog/AdminListingFilterForm";
 import { AdminListingsTable } from "@/components/admin/catalog/AdminListingsTable";
-import { DealPagination } from "@/components/deals/DealPagination";
-import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
+import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
+import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
+import { AdminPagination } from "@/components/admin/ui/AdminPagination";
 import { parseAdminListingFilters } from "@/lib/admin/catalog/listing-filters";
 import { getAdminListingMetrics, getAdminListingsPage } from "@/lib/admin/catalog/listings";
 
@@ -37,49 +38,47 @@ export default async function AdminListingsPage(props: PageProps<"/admin/listing
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink-900">Penyenaraian</h1>
-        <p className="mt-1 text-sm text-ink-500">
-          Setiap penyenaraian marketplace yang dijejak, dengan kesihatan sejarah harga.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Listings"
+        description="Every tracked marketplace listing, with price history health."
+      />
 
       <MetricCardGroup
-        title="Ringkasan"
+        title="Summary"
         metrics={[
-          { label: "Jumlah Penyenaraian", metric: metrics.totalListings },
-          { label: "Aktif", metric: metrics.activeListings },
-          { label: "Tidak Aktif", metric: metrics.inactiveListings },
-          { label: "Pemerhatian Lapuk", metric: metrics.staleObservations },
-          { label: "Tidak Sepadan Sejarah", metric: metrics.historyMismatches },
+          { label: "Total Listings", metric: metrics.totalListings },
+          { label: "Active", metric: metrics.activeListings },
+          { label: "Inactive", metric: metrics.inactiveListings },
+          { label: "Stale Observations", metric: metrics.staleObservations },
+          { label: "History Mismatches", metric: metrics.historyMismatches },
         ]}
       />
 
       <AdminListingFilterForm filters={filters} />
 
       {result.status === "error" ? (
-        <DealsStateMessage tone="error" />
+        <AdminEmptyState tone="error" message="Listings are unavailable right now." />
       ) : result.listings.length === 0 ? (
-        <DealsStateMessage
+        <AdminEmptyState
           tone={hasActiveFilters ? "empty-filtered" : "empty"}
           message={
             hasActiveFilters
-              ? "Tiada penyenaraian yang sepadan dengan filter ini."
-              : "Belum ada penyenaraian direkodkan."
+              ? "No listings match these filters."
+              : "No listings recorded yet."
           }
           clearFiltersHref="/admin/listings"
         />
       ) : (
         <>
           <p className="text-sm text-ink-500 tabular-nums">
-            Menunjukkan {(result.page - 1) * result.pageSize + 1}–
-            {Math.min(result.page * result.pageSize, result.total)} daripada {result.total}{" "}
-            penyenaraian
+            Showing {(result.page - 1) * result.pageSize + 1}–
+            {Math.min(result.page * result.pageSize, result.total)} of {result.total}{" "}
+            listings
           </p>
 
           <AdminListingsTable listings={result.listings} />
 
-          <DealPagination
+          <AdminPagination
             page={result.page}
             totalPages={result.totalPages}
             searchParams={rawSearchParams}
