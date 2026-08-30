@@ -1,7 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { adminNavGroups } from "@/config/admin-nav";
 import { signOutAction } from "@/lib/auth/actions";
 import type { AdminIdentity } from "@/lib/auth/types";
 
@@ -24,6 +23,12 @@ interface AdminShellProps {
  * place per viewport rather than being duplicated in both the sidebar and
  * the top bar at once (task's own "responsive... collapsed sidebar...
  * mobile drawer navigation" requirements).
+ *
+ * This component itself stays a Server Component and does NOT import
+ * `adminNavGroups` — each nav item's `icon` is a React component
+ * reference, which cannot be serialized across the Server -> Client
+ * prop boundary. AdminSidebarNav/AdminMobileNav import the nav config
+ * themselves instead (see AdminSidebarNav's doc comment).
  */
 export function AdminShell({ admin, children }: AdminShellProps) {
   return (
@@ -36,7 +41,7 @@ export function AdminShell({ admin, children }: AdminShellProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto px-3 py-4">
-          <AdminSidebarNav groups={adminNavGroups} />
+          <AdminSidebarNav />
         </div>
 
         <div className="border-t border-line p-3">
@@ -57,7 +62,7 @@ export function AdminShell({ admin, children }: AdminShellProps) {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-header px-4 sm:px-6">
-          <AdminMobileNav groups={adminNavGroups} admin={admin} />
+          <AdminMobileNav admin={admin} />
           <AdminBreadcrumb />
 
           <div className="ml-auto hidden text-right text-xs leading-tight lg:block">

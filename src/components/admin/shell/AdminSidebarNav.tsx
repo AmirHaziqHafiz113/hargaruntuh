@@ -3,11 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { isAdminNavItemActive, type AdminNavGroup } from "@/config/admin-nav";
+import { adminNavGroups, isAdminNavItemActive } from "@/config/admin-nav";
 import { cn } from "@/lib/utils";
 
 interface AdminSidebarNavProps {
-  groups: AdminNavGroup[];
   /** Called after a link is clicked — the mobile drawer uses this to close itself on navigation. Desktop sidebar omits it. */
   onNavigate?: () => void;
 }
@@ -21,13 +20,19 @@ interface AdminSidebarNavProps {
  * justified client island (task's own "small client islands only for
  * modal/drawer/interactivity" allowance), the surrounding shell chrome
  * stays server-rendered.
+ *
+ * Imports `adminNavGroups` itself rather than receiving it as a prop:
+ * each `AdminNavItem.icon` is a React component reference, and component
+ * references cannot cross the Server -> Client prop boundary (they aren't
+ * serializable). Importing the config directly keeps the whole nav
+ * (data + icons + rendering) on the client side of that boundary instead.
  */
-export function AdminSidebarNav({ groups, onNavigate }: AdminSidebarNavProps) {
+export function AdminSidebarNav({ onNavigate }: AdminSidebarNavProps) {
   const pathname = usePathname();
 
   return (
     <nav aria-label="Admin navigation" className="flex flex-col gap-5">
-      {groups.map((group) => (
+      {adminNavGroups.map((group) => (
         <div key={group.label}>
           <p className="mb-1.5 px-3 text-[11px] font-semibold tracking-wide text-ink-400 uppercase">{group.label}</p>
           <ul className="flex flex-col gap-0.5">

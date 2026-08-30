@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 
-import type { AdminNavGroup } from "@/config/admin-nav";
 import { signOutAction } from "@/lib/auth/actions";
 import type { AdminIdentity } from "@/lib/auth/types";
 
@@ -10,7 +9,6 @@ import { AdminSidebarNav } from "./AdminSidebarNav";
 import { CloseIcon, MenuIcon } from "../ui/icons";
 
 interface AdminMobileNavProps {
-  groups: AdminNavGroup[];
   admin: AdminIdentity;
 }
 
@@ -24,7 +22,7 @@ interface AdminMobileNavProps {
  * (AdminSidebarNav's onNavigate) — task's own "ESC closes modal where
  * appropriate" / general mobile-nav-usability requirements.
  */
-export function AdminMobileNav({ groups, admin }: AdminMobileNavProps) {
+export function AdminMobileNav({ admin }: AdminMobileNavProps) {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -85,7 +83,7 @@ export function AdminMobileNav({ groups, admin }: AdminMobileNavProps) {
             </div>
 
             <div className="flex-1 overflow-y-auto">
-              <AdminSidebarNav groups={groups} onNavigate={() => setOpen(false)} />
+              <AdminSidebarNav onNavigate={() => setOpen(false)} />
             </div>
 
             <div className="mt-4 border-t border-line pt-3">
