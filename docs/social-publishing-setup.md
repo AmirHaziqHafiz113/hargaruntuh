@@ -18,8 +18,11 @@ real, in production.
 ### Account/app setup
 
 1. An X Developer account (developer.x.com) with API access.
-2. A Project and an App inside that Project (X's API access is scoped to
-   apps, not accounts).
+2. A Project and an App inside that Project, of type **Web App /
+   Automated App / Bot** — a confidential client, meaning it receives a
+   Client Secret and can authenticate with HTTP Basic auth (see "Token
+   exchange authentication" below). Set the app's permissions to **Read
+   and Write**.
 3. **API access tier**: X's tiering has changed multiple times and, per
    third-party reporting as of this research, the historical free tier for
    new developers was discontinued in favor of pay-per-usage billing
@@ -43,57 +46,118 @@ auth) via OAuth 2.0 Authorization Code with PKCE, requesting scopes:
 - `tweet.read`
 - `tweet.write`
 - `users.read`
-- `offline.access` — required to receive a `refresh_token`; omit only if
-  refresh is deliberately out of scope
+- `offline.access` — required to receive a `refresh_token`
+
+All four are requested unconditionally by
+`src/social/providers/x/oauth/config.ts`'s `X_OAUTH_SCOPES` — there is no
+partial-scope mode.
 
 ### Callback URL
 
-The app's "User authentication settings" in the X Developer Portal must
-have a callback/redirect URI registered that matches whatever URI the
-authorization-code exchange uses. This is a one-time app-console setting,
-not something `XPublisher` reads at runtime — `XPublisher`
-(`src/social/providers/x/publisher.ts`) never performs the OAuth
-authorization step itself, only the token-consuming publish call.
+Must be registered **exactly** as:
 
-### Credentials/tokens this codebase expects
+```
+https://cheapskit.com/api/auth/x/callback
+```
 
-`src/social/providers/x/config.ts` reads these (conceptually — none are
-set anywhere today):
+in the app's "User authentication settings" in the X Developer Portal.
+This exact string is a hardcoded constant
+(`X_OAUTH_REDIRECT_URI` in `src/social/providers/x/oauth/config.ts`), used
+identically to build the authorize URL
+(`src/app/api/admin/social/x/connect/route.ts`) and as the `redirect_uri`
+sent to the token endpoint (`src/social/providers/x/oauth/token-exchange.ts`)
+— OAuth 2.0 requires both to match the registered value exactly, and this
+codebase never derives it from a request header.
 
-- `X_ACCESS_TOKEN` — a user-context OAuth 2.0 access token with the scopes
-  above. This alone is enough for `isXPublisherConfigured()` to return
-  `true` and for `XPublisher` to attempt a publish call.
-- `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REFRESH_TOKEN` — informational only
-  in this codebase today (`hasXRefreshCredentials()`); see the limitation
-  below.
+### The Connect flow — how a real connection is established
 
-### Token refresh / persistence limitation — NOT implemented
+1. A signed-in Cheapskit admin visits `/admin/social` and, once the
+   prerequisites below are met, clicks **Sambung X** — a link to
+   `GET /api/admin/social/x/connect` (admin-gated via `requireAdmin()`).
+2. That route generates a random `state` and PKCE `code_verifier`
+   (`src/social/providers/x/oauth/pkce.ts`), derives the S256
+   `code_challenge`, encrypts `{state, codeVerifier, issuedAt}` into a
+   short-lived (~10 minute) HttpOnly cookie
+   (`src/social/providers/x/oauth/transaction.ts`), and redirects the
+   browser to X's authorize screen.
+3. The admin approves (or denies) access on X's own consent screen.
+4. X redirects back to `GET /api/auth/x/callback`
+   (`src/app/api/auth/x/callback/route.ts`), which validates the
+   transaction cookie and `state`, exchanges the authorization code for
+   tokens, encrypts them, and persists them to the
+   `social_provider_credentials` table (see
+   `supabase/migrations/0018_social_provider_credentials.sql`).
+5. The admin lands back on `/admin/social` with a plain outcome indicator
+   (`?x=connected`/`denied`/`expired`/`error`/`not_configured`) — never a
+   raw provider error message.
 
-X's OAuth 2.0 refresh flow (`POST https://api.x.com/2/oauth2/token` with
-`grant_type=refresh_token`, HTTP Basic auth using `client_id`/
-`client_secret` for confidential clients) issues a **new** access token
-and, per standard OAuth 2.0 refresh-grant semantics, is commonly
-understood to rotate the `refresh_token` value as well. That means a
-correct refresh implementation must durably persist the *new*
-`refresh_token` somewhere it will be read from on the next refresh — not
-just the new access token.
+**Prerequisites** (both required before the Connect button even renders —
+`src/components/admin/social/XConnectionPanel.tsx`):
 
-Cheapskit's current provider configuration is Cloudflare Worker
-environment variables (`process.env`), which cannot be rewritten at
-runtime by the Worker itself. There is no secret store wired into this
-codebase that a `fetch` handler could safely write a rotated token into.
-Implementing refresh here today would mean either (a) silently discarding
-the rotated `refresh_token` and breaking future refreshes, or (b) using a
-stale `refresh_token` that may already be invalid — both unsafe. So
-`EnvXAccessTokenProvider` (`src/social/providers/x/token-provider.ts`) is
-read-only: it returns whatever `X_ACCESS_TOKEN` currently holds, and never
-attempts a refresh.
+- `X_CLIENT_ID` and `X_CLIENT_SECRET` set (`isXAppConfigured()`,
+  `src/social/providers/x/oauth/config.ts`).
+- `SOCIAL_TOKEN_ENCRYPTION_KEY` set to a base64-encoded 32-byte (256-bit)
+  key (`isSocialTokenEncryptionConfigured()`,
+  `src/security/crypto/config.ts`) — generate one with, e.g.,
+  `openssl rand -base64 32`, and store it only as a Cloudflare Worker
+  secret (`wrangler secret put SOCIAL_TOKEN_ENCRYPTION_KEY`), never in the
+  repo.
 
-**Before production use**: either (a) manually rotate `X_ACCESS_TOKEN` on
-a schedule shorter than its expiry, outside of this codebase, or (b) add a
-durable secret store (e.g. a KV/D1-backed token record) and implement
-refresh against it as a deliberate follow-up — do not attempt to fake this
-with env vars.
+None of these three are set anywhere in this codebase today — the Connect
+button does not render in this environment.
+
+### Token exchange authentication
+
+`POST https://api.x.com/2/oauth2/token` — confirmed directly against
+X's official OAuth 2.0 docs (docs.x.com): confidential clients (this
+app's type) authenticate via HTTP Basic auth,
+`Authorization: Basic base64(client_id:client_secret)`, with `client_id`
+omitted from the request body when Basic auth is used (X's own documented
+curl example for the refresh grant omits it) — see
+`src/social/providers/x/oauth/token-exchange.ts`'s own doc for the full
+citation and the one field-name detail (the success response shape) that
+had to be inferred from standard OAuth 2.0 convention rather than a
+literal X example, since the fetched docs pages did not show one
+verbatim. Verify against a real (non-production) token exchange before
+depending on it at production volume.
+
+### Durable token storage and refresh — IMPLEMENTED
+
+Unlike the rest of this document (which mostly describes *pending*
+production-readiness work), X's OAuth tokens ARE durably, encryptedly
+stored and refreshed by this codebase already:
+
+- Tokens are encrypted with AES-256-GCM
+  (`src/security/crypto/token-cipher.ts`, keyed by
+  `SOCIAL_TOKEN_ENCRYPTION_KEY`) before being written to
+  `social_provider_credentials` (`src/social/publishing/credentials/repository.ts`).
+- `DurableXAccessTokenProvider`
+  (`src/social/providers/x/token-provider.ts`, the default `XPublisher`
+  now uses) decrypts the stored access token, and — when within 5 minutes
+  of expiry or already expired — calls the refresh grant, persisting
+  whatever X returns. If X returns a new `refresh_token`, THAT replaces
+  the stored one; if it omits one, the existing stored refresh token is
+  kept.
+- A concurrent-refresh race is guarded by a conditional DB update (mirrors
+  `src/social/publishing/claim.ts`'s pattern) but not fully eliminated —
+  see that file's own module doc for the documented remaining race window
+  and why closing it fully needs a distributed lock, out of scope here.
+- A legacy static `X_ACCESS_TOKEN` env var is still supported as a
+  fallback (`EnvXAccessTokenProvider`) when no durable credential has ever
+  been connected — useful for local development, never a substitute for
+  the real Connect flow in production.
+
+### Disconnecting
+
+`/admin/social`'s connection panel offers **Putuskan Sambungan**
+(Disconnect), which clears the encrypted tokens locally
+(`revokeSocialProviderCredential`) and makes publishing unavailable
+immediately. This is a **Cheapskit-local** disconnect only — no official
+X token-revocation endpoint behavior was confirmed during this task's
+research, so this codebase does not call out to X to invalidate the token
+on X's own side. The token remains valid on X's side until it naturally
+expires; if immediate remote revocation matters, do it manually via the X
+Developer Portal / the account's own connected-apps settings.
 
 ### Idempotency
 
@@ -192,16 +256,28 @@ this task's scope explicitly discourages absent a clear need.
 
 ## Before either provider goes live
 
-1. Set the real environment variables in the Cloudflare Worker's secret
-   configuration (`wrangler secret put ...`), never committed to the repo.
-2. Confirm `isXPublisherConfigured()` / `isThreadsPublisherConfigured()`
-   report `true` via `/admin/social`'s readiness card
+1. Set the real environment variables/secrets in the Cloudflare Worker's
+   secret configuration (`wrangler secret put ...`), never committed to
+   the repo: for X, `X_CLIENT_ID`, `X_CLIENT_SECRET`, and
+   `SOCIAL_TOKEN_ENCRYPTION_KEY` (the connect flow supplies the tokens
+   themselves — nothing to hand-set there); for Threads,
+   `THREADS_USER_ID`/`THREADS_ACCESS_TOKEN` directly (Threads has no
+   built-in Connect flow in this codebase yet).
+2. For X: have an admin actually click **Sambung X** on `/admin/social`
+   and complete the consent flow — setting the three env vars above only
+   makes the Connect button APPEAR (`isXAppConfigured() &&
+   isSocialTokenEncryptionConfigured()`), it does not itself establish a
+   connection. Confirm the panel shows "Bersambung" with a "Sah" token
+   status afterward.
+3. For Threads: confirm `isThreadsPublisherConfigured()` reports `true`
+   via `/admin/social`'s readiness card
    (`src/components/admin/social/SocialProviderReadinessCard.tsx`) — this
-   reads local config presence only, never contacts either provider.
-3. Explicitly set `SOCIAL_PUBLISHING_ENABLED=true`
-   (`src/social/publishing/feature-flag.ts`) — a provider being configured
-   does **not** enable publishing by itself; both gates are independently
-   required (`src/social/publishing/registry.ts`).
-4. Resolve the token-refresh persistence gap for whichever provider(s) will
-   run unattended for longer than their token lifetime, per the sections
-   above — otherwise plan for manual token rotation before expiry.
+   reads local config presence only, never contacts Threads.
+4. Explicitly set `SOCIAL_PUBLISHING_ENABLED=true`
+   (`src/social/publishing/feature-flag.ts`) — a provider being connected/
+   configured does **not** enable publishing by itself; both gates are
+   independently required (`src/social/publishing/registry.ts`).
+5. Resolve Threads' token-refresh persistence gap (still NOT implemented —
+   see its own section above) if it will run unattended for longer than
+   its 60-day token lifetime; X's refresh is already implemented (see
+   above) and needs no further action here.

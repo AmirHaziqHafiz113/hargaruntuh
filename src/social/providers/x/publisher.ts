@@ -1,10 +1,20 @@
 /**
  * XPublisher — the SocialPublisher implementation for "x". Ties together
- * config readiness, the token provider, and the HTTP client — this file
- * itself has NO fetch/HTTP-detail knowledge (see client.ts) and NO
- * X-API-URL knowledge (also client.ts). Owns only: "is this configured",
- * "get the token", "call the client", "map the result into PublishResult",
- * "build the external URL".
+ * the token provider and the HTTP client — this file itself has NO
+ * fetch/HTTP-detail knowledge (see client.ts) and NO X-API-URL knowledge
+ * (also client.ts). Owns only: "get the token", "call the client", "map
+ * the result into PublishResult", "build the external URL".
+ *
+ * Deliberately has NO isXPublisherConfigured() gate of its own (unlike
+ * Task 9's original version): the token provider itself
+ * (DurableXAccessTokenProvider by default — see token-provider.ts) is now
+ * the single source of truth for "is a token actually available", since
+ * it can come from either a durable OAuth connection or the legacy static
+ * X_ACCESS_TOKEN env var. A `null` from getAccessToken() IS the
+ * "unavailable" signal — checking isXPublisherConfigured() here first
+ * would only ever be a redundant, potentially stale second opinion (it is
+ * a synchronous, DB-unaware plausibility check — see config.ts's own
+ * doc — not the real-time truth).
  */
 
 import "server-only";
@@ -18,8 +28,7 @@ import {
 } from "@/social/publisher";
 
 import { createXPost } from "./client";
-import { isXPublisherConfigured } from "./config";
-import { EnvXAccessTokenProvider, type XAccessTokenProvider } from "./token-provider";
+import { DurableXAccessTokenProvider, type XAccessTokenProvider } from "./token-provider";
 
 /**
  * Task section 2: "Construct external URL safely from returned post ID...
@@ -38,17 +47,9 @@ function buildXPostUrl(id: string): string {
 export class XPublisher implements SocialPublisher {
   readonly platform = "x" as const;
 
-  constructor(private readonly tokenProvider: XAccessTokenProvider = new EnvXAccessTokenProvider()) {}
+  constructor(private readonly tokenProvider: XAccessTokenProvider = new DurableXAccessTokenProvider()) {}
 
   async publish(post: SocialPublishInput): Promise<PublishResult> {
-    if (!isXPublisherConfigured()) {
-      return publishFailure({
-        retryable: false,
-        providerErrorCode: "unavailable",
-        safeErrorSummary: "X publisher is not configured.",
-      });
-    }
-
     const accessToken = await this.tokenProvider.getAccessToken();
 
     if (accessToken === null) {

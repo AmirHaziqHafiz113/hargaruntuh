@@ -1,12 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { createXPostMock, isXPublisherConfiguredMock } = vi.hoisted(() => ({
+const { createXPostMock } = vi.hoisted(() => ({
   createXPostMock: vi.fn(),
-  isXPublisherConfiguredMock: vi.fn(),
 }));
 
 vi.mock("./client", () => ({ createXPost: createXPostMock }));
-vi.mock("./config", () => ({ isXPublisherConfigured: isXPublisherConfiguredMock }));
+// XPublisher's default constructor param imports DurableXAccessTokenProvider
+// from ./token-provider, which transitively imports the credential
+// repository -> @/lib/supabase-admin — a real module load of that file
+// throws at import time without Supabase env vars configured. This test
+// file always injects a fake token provider explicitly and never touches
+// the real DurableXAccessTokenProvider, so the mock body is never called.
+vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 
 import { XPublisher } from "./publisher";
 import type { XAccessTokenProvider } from "./token-provider";
@@ -28,24 +33,10 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("XPublisher — unavailable when unconfigured", () => {
-  it("returns a non-retryable 'unavailable' failure without calling the client or the token provider", async () => {
-    isXPublisherConfiguredMock.mockReturnValue(false);
-    const tokenProvider = fakeTokenProvider("token");
+describe("XPublisher — no access token available", () => {
+  it("returns a non-retryable 'unavailable' failure without calling the client, regardless of WHY the token provider returned null", async () => {
+    const tokenProvider = fakeTokenProvider(null);
     const publisher = new XPublisher(tokenProvider);
-
-    const result = await publisher.publish(SAMPLE_POST);
-
-    expect(result).toMatchObject({ success: false, retryable: false, providerErrorCode: "unavailable" });
-    expect(tokenProvider.getAccessToken).not.toHaveBeenCalled();
-    expect(createXPostMock).not.toHaveBeenCalled();
-  });
-});
-
-describe("XPublisher — configured but no token available", () => {
-  it("returns a non-retryable 'unavailable' failure without calling the client", async () => {
-    isXPublisherConfiguredMock.mockReturnValue(true);
-    const publisher = new XPublisher(fakeTokenProvider(null));
 
     const result = await publisher.publish(SAMPLE_POST);
 
@@ -56,7 +47,6 @@ describe("XPublisher — configured but no token available", () => {
 
 describe("XPublisher — successful publish", () => {
   it("maps a successful client result into PublishResult with externalPostId/externalPostUrl", async () => {
-    isXPublisherConfiguredMock.mockReturnValue(true);
     createXPostMock.mockResolvedValue({ ok: true, id: "1234567890" });
     const publisher = new XPublisher(fakeTokenProvider("token"));
 
@@ -73,7 +63,6 @@ describe("XPublisher — successful publish", () => {
   });
 
   it("passes the post's caption and the token to the client", async () => {
-    isXPublisherConfiguredMock.mockReturnValue(true);
     createXPostMock.mockResolvedValue({ ok: true, id: "1" });
     const publisher = new XPublisher(fakeTokenProvider("the-token"));
 
@@ -85,7 +74,6 @@ describe("XPublisher — successful publish", () => {
 
 describe("XPublisher — failed publish", () => {
   it("maps a retryable client failure into a retryable PublishResult", async () => {
-    isXPublisherConfiguredMock.mockReturnValue(true);
     createXPostMock.mockResolvedValue({
       ok: false,
       providerErrorCode: "rate_limited",
@@ -107,7 +95,6 @@ describe("XPublisher — failed publish", () => {
   });
 
   it("maps a non-retryable client failure into a non-retryable PublishResult", async () => {
-    isXPublisherConfiguredMock.mockReturnValue(true);
     createXPostMock.mockResolvedValue({
       ok: false,
       providerErrorCode: "invalid_content",

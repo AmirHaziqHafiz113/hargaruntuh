@@ -4,16 +4,36 @@ import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminSocialFilterForm } from "@/components/admin/social/AdminSocialFilterForm";
 import { AdminSocialTable } from "@/components/admin/social/AdminSocialTable";
 import { SocialProviderReadinessCard } from "@/components/admin/social/SocialProviderReadinessCard";
+import { XConnectionPanel } from "@/components/admin/social/XConnectionPanel";
 import { DealPagination } from "@/components/deals/DealPagination";
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { parseAdminSocialFilters } from "@/lib/admin/social/filters";
 import { getAdminSocialPostsPage, getAdminSocialSummary } from "@/lib/admin/social/queries";
+import { isSocialTokenEncryptionConfigured } from "@/security/crypto/config";
+import { isXAppConfigured } from "@/social/providers/x/oauth/config";
+import { getXConnectionSummary } from "@/social/providers/x/oauth/connection-status";
 import { getSocialProviderReadiness } from "@/social/publishing/readiness";
 
 export const metadata: Metadata = {
   title: "Admin Social Posts",
   robots: { index: false, follow: false },
 };
+
+const X_CONNECT_OUTCOME_MESSAGE: Record<string, { tone: "ok" | "error"; message: string }> = {
+  connected: { tone: "ok", message: "X berjaya disambungkan." },
+  denied: { tone: "error", message: "Kebenaran ditolak di X. Sambungan tidak dibuat." },
+  expired: { tone: "error", message: "Transaksi sambungan telah tamat tempoh. Sila cuba lagi." },
+  not_configured: { tone: "error", message: "X belum dikonfigurasi sepenuhnya untuk sambungan OAuth." },
+  error: { tone: "error", message: "Sambungan X gagal. Sila cuba lagi." },
+};
+
+function firstSearchParamValue(value: string | string[] | undefined): string | null {
+  if (Array.isArray(value)) {
+    return value[0] ?? null;
+  }
+
+  return value ?? null;
+}
 
 /**
  * The admin review queue for the deal -> social candidate -> admin review ->
@@ -31,13 +51,18 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
   const rawSearchParams = await props.searchParams;
   const filters = parseAdminSocialFilters(rawSearchParams);
 
-  const [summaryResult, result] = await Promise.all([
+  const [summaryResult, result, xConnectionSummary] = await Promise.all([
     getAdminSocialSummary(),
     getAdminSocialPostsPage(filters),
+    getXConnectionSummary(),
   ]);
 
   const summary = summaryResult.status === "ok" ? summaryResult.summary : null;
   const providerReadiness = getSocialProviderReadiness();
+  const xReadyToConnect = isXAppConfigured() && isSocialTokenEncryptionConfigured();
+
+  const connectOutcomeParam = firstSearchParamValue(rawSearchParams.x);
+  const connectOutcome = connectOutcomeParam !== null ? X_CONNECT_OUTCOME_MESSAGE[connectOutcomeParam] : undefined;
 
   const hasActiveFilters =
     filters.query.length > 0 ||
@@ -69,7 +94,21 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
         ]}
       />
 
+      {connectOutcome ? (
+        <p
+          className={
+            connectOutcome.tone === "ok"
+              ? "rounded-lg bg-save-50 p-3 text-sm text-save-700"
+              : "rounded-lg bg-red-50 p-3 text-sm text-red-700"
+          }
+        >
+          {connectOutcome.message}
+        </p>
+      ) : null}
+
       <SocialProviderReadinessCard readiness={providerReadiness} />
+
+      <XConnectionPanel summary={xConnectionSummary} readyToConnect={xReadyToConnect} />
 
       <AdminSocialFilterForm filters={filters} />
 
