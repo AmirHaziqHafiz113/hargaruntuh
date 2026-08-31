@@ -33,6 +33,7 @@ import "server-only";
 
 import type { ImportRunStatus } from "@/ingestion/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 
 import { deriveSourceHealth } from "./health";
 import type { AdminSourceMetrics, AdminSourceRow, AdminSourcesResult } from "./types";
@@ -131,10 +132,56 @@ async function loadRunSummariesByDataSourceId(): Promise<Map<string, RawRunSumma
   }
 }
 
+interface RawWebCrawlConfigRow {
+  id: string;
+  configuration: { rootUrl?: unknown } | null;
+}
+
+/**
+ * The one narrow, deliberate exception to "this admin area never selects
+ * `data_sources.configuration`" (see the module doc above and
+ * AdminSourceRow.rootUrl's own doc): scoped with `.eq("source_type",
+ * WEB_CRAWL_SOURCE_TYPE)` so `configuration` is never fetched for any
+ * credential-bearing api/feed source, only for Promo Discovery's
+ * admin-typed, non-secret root URLs (src/operations/retailers/onboard.ts).
+ */
+async function loadWebCrawlRootUrls(): Promise<Map<string, string>> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("data_sources")
+      .select("id, configuration")
+      .eq("source_type", WEB_CRAWL_SOURCE_TYPE);
+
+    if (error) {
+      console.error("[admin-sources] web-crawl configuration query failed:", error.message);
+
+      return new Map();
+    }
+
+    const rows = (data ?? []) as unknown as RawWebCrawlConfigRow[];
+    const result = new Map<string, string>();
+
+    for (const row of rows) {
+      const rootUrl = row.configuration?.rootUrl;
+
+      if (typeof rootUrl === "string") {
+        result.set(row.id, rootUrl);
+      }
+    }
+
+    return result;
+  } catch (error) {
+    console.error("[admin-sources] web-crawl configuration query threw:", error);
+
+    return new Map();
+  }
+}
+
 export async function getAdminSources(): Promise<AdminSourcesResult> {
-  const [sources, runsBySourceId] = await Promise.all([
+  const [sources, runsBySourceId, rootUrlsBySourceId] = await Promise.all([
     loadAllDataSources(),
     loadRunSummariesByDataSourceId(),
+    loadWebCrawlRootUrls(),
   ]);
 
   if (sources === null || runsBySourceId === null) {
@@ -168,6 +215,7 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       isActive: source.is_active,
       marketplaceName: source.marketplace?.name ?? null,
       marketplaceSlug: source.marketplace?.slug ?? null,
+      rootUrl: rootUrlsBySourceId.get(source.id) ?? null,
       latestRunStatus: latest?.status ?? null,
       latestRunAt: latest?.started_at ?? null,
       latestSuccessAt: source.last_success_at,

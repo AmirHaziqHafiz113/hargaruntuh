@@ -3,15 +3,24 @@
  *
  * The one entry point for actually executing an approved source:
  *
- *   load source -> require active -> require registered & environment-
- *   allowed -> friendly overlap pre-check -> runIngestion() -> (if
- *   succeeded) evaluateDeals() -> typed result
+ *   load source -> require active -> resolve adapter (static registry BY
+ *   SLUG, or — for a `web-crawl` source with no static entry — dynamic
+ *   resolution, see src/ingestion/dynamic-registry.ts) -> friendly overlap
+ *   pre-check -> runIngestion() -> (if succeeded AND deal evaluation is
+ *   allowed for this source) evaluateDeals() -> typed result
  *
  * Deliberately does NOT import requireAdmin(), React, formData, or
  * redirect() — it is callable today from an admin Server Action
- * (src/lib/admin/imports/actions.ts) and, unmodified, from a
- * future Cloudflare scheduled job. The caller owns authentication and
- * presentation; this module owns execution only.
+ * (src/lib/admin/imports/actions.ts, src/lib/admin/retailers/collect-actions.ts)
+ * and, unmodified, from a future Cloudflare scheduled job (already true
+ * today via src/operations/scheduler/run-due-sources.ts). The caller owns
+ * authentication and presentation; this module owns execution only.
+ *
+ * `dealEvaluationAllowed` (from the resolved adapter) is what keeps Phase
+ * 4 web-crawl monitoring from ever calling `evaluateDeals()` — a
+ * dynamically-resolved web-crawl adapter always reports it `false`; every
+ * statically registered source (Shopee, fixture) reports it `true`,
+ * exactly matching this function's PRE-EXISTING behavior for them.
  *
  * Server-only: touches `supabaseAdmin`, the ingestion engine, and the deal
  * evaluator, all of which are themselves server-only.
@@ -21,13 +30,12 @@ import "server-only";
 
 import { evaluateDeals } from "@/deals";
 import { runIngestion } from "@/ingestion";
-import { getRegisteredSource } from "@/ingestion/registry";
+import { resolveAdapterForSource } from "@/ingestion/dynamic-registry";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { recordOperationalEvent } from "@/operations/monitoring/record-event";
 
 import { interpretDealEvaluationResult, shouldEvaluateDealsAfterImport } from "./evaluation-policy";
 import { isOverlapConflict } from "./overlap";
-import { checkSourcePreconditions } from "./preconditions";
 import type { RunSourceResult } from "./types";
 
 interface SourceRow {
@@ -35,13 +43,16 @@ interface SourceRow {
   slug: string;
   name: string;
   is_active: boolean;
+  source_type: string;
+  configuration: unknown;
+  marketplace_id: string | null;
 }
 
 async function loadSourceById(sourceId: string): Promise<SourceRow | null> {
   try {
     const { data, error } = await supabaseAdmin
       .from("data_sources")
-      .select("id, slug, name, is_active")
+      .select("id, slug, name, is_active, source_type, configuration, marketplace_id")
       .eq("id", sourceId)
       .maybeSingle();
 
@@ -56,6 +67,24 @@ async function loadSourceById(sourceId: string): Promise<SourceRow | null> {
     console.error("[run-source] source lookup threw:", error);
 
     return null;
+  }
+}
+
+/** Maps dynamic-registry.ts's slightly wider failure vocabulary onto RunSourceResult's own reason type — the two new web-crawl-only reasons ("invalid_configuration", "no_products_discovered", "marketplace_missing") are surfaced through the existing "source_not_configured" bucket, which already means "this source cannot run right now for a configuration reason" to every caller of this function. */
+function toRejectionReason(
+  reason: "not_registered" | "development_only" | "not_configured" | "invalid_configuration" | "no_products_discovered" | "marketplace_missing"
+): "source_not_registered" | "source_environment_blocked" | "source_not_configured" {
+  switch (reason) {
+    case "not_registered":
+      return "source_not_registered";
+    case "development_only":
+      return "source_environment_blocked";
+    case "not_configured":
+    case "invalid_configuration":
+    case "no_products_discovered":
+    case "marketplace_missing":
+    default:
+      return "source_not_configured";
   }
 }
 
@@ -97,10 +126,22 @@ export async function runRegisteredSource(sourceId: string): Promise<RunSourceRe
     return { status: "error", reason: "source_not_found", inFlightRunId: null };
   }
 
-  const precondition = checkSourcePreconditions({ isActive: source.is_active, slug: source.slug });
+  if (!source.is_active) {
+    return { status: "error", reason: "source_inactive", inFlightRunId: null };
+  }
 
-  if (precondition !== null) {
-    if (precondition === "source_not_configured") {
+  const resolution = await resolveAdapterForSource({
+    id: source.id,
+    slug: source.slug,
+    sourceType: source.source_type,
+    configuration: source.configuration,
+    marketplaceId: source.marketplace_id,
+  });
+
+  if (!resolution.ok) {
+    const reason = toRejectionReason(resolution.reason);
+
+    if (reason === "source_not_configured") {
       // Cooldown-deduped (dedup-policy.ts) — an unconfigured source stays
       // unconfigured across every 5-minute tick until fixed, so this never
       // floods the log the way an un-deduped insert here would.
@@ -111,16 +152,7 @@ export async function runRegisteredSource(sourceId: string): Promise<RunSourceRe
       });
     }
 
-    return { status: "error", reason: precondition, inFlightRunId: null };
-  }
-
-  const registered = getRegisteredSource(source.slug);
-
-  if (!registered) {
-    // Unreachable given checkSourcePreconditions already confirmed
-    // registration — kept for type-safety and defensive clarity, not a
-    // path that should ever actually execute.
-    return { status: "error", reason: "source_not_registered", inFlightRunId: null };
+    return { status: "error", reason, inFlightRunId: null };
   }
 
   const preCheckInFlightId = await findInFlightRunId(source.id);
@@ -132,7 +164,7 @@ export async function runRegisteredSource(sourceId: string): Promise<RunSourceRe
   let ingestionResult;
 
   try {
-    ingestionResult = await runIngestion(registered.createAdapter());
+    ingestionResult = await runIngestion(resolution.createAdapter());
   } catch (error) {
     // runIngestion() is documented to never throw — every outcome comes
     // back as a typed IngestionResult. This is a defensive backstop only,
@@ -164,7 +196,7 @@ export async function runRegisteredSource(sourceId: string): Promise<RunSourceRe
     });
   }
 
-  const dealEvaluation = shouldEvaluateDealsAfterImport(ingestionResult.status)
+  const dealEvaluation = resolution.dealEvaluationAllowed && shouldEvaluateDealsAfterImport(ingestionResult.status)
     ? await (async () => {
         try {
           return interpretDealEvaluationResult(await evaluateDeals());

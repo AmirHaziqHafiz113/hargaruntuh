@@ -27,7 +27,7 @@ import "server-only";
 
 import { validateListing } from "../../validation";
 import type { NormalizedListing, ValidationIssue } from "../../types";
-import { MAX_PRODUCT_PREVIEW_LIMIT, MAX_UNKNOWN_PREVIEW_CANDIDATES } from "./configuration";
+import { MAX_PRODUCT_BATCH_CEILING, MAX_UNKNOWN_PREVIEW_CANDIDATES } from "./configuration";
 import { DEFAULT_DISCOVERY_LIMITS } from "./discovery/config";
 import type { FetchBudget } from "./discovery/fetch";
 import { safeFetchText } from "./discovery/fetch";
@@ -200,13 +200,16 @@ async function selectCandidatePages(dataSourceId: string, limit: number): Promis
 }
 
 /**
- * Collects up to `limit` (hard-capped at MAX_PRODUCT_PREVIEW_LIMIT) page
- * previews for one retailer source, using selectCandidatePages()'s
- * priority order. Individual page failures (fetch, extraction, or
- * validation) never abort the batch.
+ * Collects up to `limit` page previews for one retailer source, using
+ * selectCandidatePages()'s priority order. `limit` is hard-capped at
+ * MAX_PRODUCT_BATCH_CEILING regardless of caller — the SAFE DEFAULT for
+ * any given call is the caller's own concern (MAX_PRODUCT_PREVIEW_LIMIT
+ * for an interactive preview, MAX_PRODUCT_PAGES_PER_MONITORING_RUN for a
+ * real collection run — see configuration.ts). Individual page failures
+ * (fetch, extraction, or validation) never abort the batch.
  */
 export async function collectProductPreview(target: CollectorTarget, limit: number): Promise<CollectProductPreviewResult> {
-  const boundedLimit = Math.max(0, Math.min(limit, MAX_PRODUCT_PREVIEW_LIMIT));
+  const boundedLimit = Math.max(0, Math.min(limit, MAX_PRODUCT_BATCH_CEILING));
 
   const [pages, totalProductResult] = await Promise.all([
     selectCandidatePages(target.dataSourceId, boundedLimit),

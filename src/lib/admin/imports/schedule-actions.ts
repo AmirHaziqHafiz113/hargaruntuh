@@ -34,6 +34,7 @@
 
 import { revalidatePath } from "next/cache";
 
+import { getDynamicSchedulingCapability } from "@/ingestion/dynamic-registry";
 import { isValidUuid } from "@/lib/admin/imports/validation";
 import { requireAdmin } from "@/lib/auth/admin";
 import { isAllowedScheduleInterval } from "@/operations/scheduler/intervals";
@@ -51,6 +52,7 @@ import {
   applyUpdateScheduleInterval,
   loadSourceScheduleSnapshot,
 } from "@/operations/scheduler/schedule-mutations";
+import { isAllowedScheduleIntervalForSource } from "@/operations/scheduler/website-interval-policy";
 
 import type { ScheduleActionState } from "./types";
 
@@ -66,6 +68,10 @@ const STALE: ScheduleActionState = {
   message: "This source's scheduling has changed. Please reload the page.",
 };
 const INVALID_INTERVAL: ScheduleActionState = { status: "error", message: "Invalid interval." };
+const INTERVAL_TOO_SHORT_FOR_WEBSITE: ScheduleActionState = {
+  status: "error",
+  message: "Website sources require an interval of at least 6 hours.",
+};
 
 const ENABLE_FAILURE_MESSAGES: Record<EnableScheduleFailureReason, string> = {
   source_inactive: "This source is not active.",
@@ -144,11 +150,18 @@ export async function enableSourceScheduleAction(
     return LOOKUP_FAILED;
   }
 
-  const failure = checkEnableScheduleEligibility({
-    isActive: snapshot.source.isActive,
-    slug: snapshot.source.slug,
-    scheduleEnabled: snapshot.source.scheduleEnabled,
-  });
+  if (!isAllowedScheduleIntervalForSource(intervalMinutes, snapshot.source.sourceType)) {
+    return INTERVAL_TOO_SHORT_FOR_WEBSITE;
+  }
+
+  const failure = checkEnableScheduleEligibility(
+    {
+      isActive: snapshot.source.isActive,
+      slug: snapshot.source.slug,
+      scheduleEnabled: snapshot.source.scheduleEnabled,
+    },
+    (slug) => getDynamicSchedulingCapability({ slug, sourceType: snapshot.source.sourceType })
+  );
 
   if (failure) {
     return failure === "already_enabled" ? STALE : { status: "error", message: ENABLE_FAILURE_MESSAGES[failure] };
@@ -202,11 +215,18 @@ export async function updateSourceScheduleIntervalAction(
     return LOOKUP_FAILED;
   }
 
-  const failure = checkUpdateIntervalEligibility({
-    isActive: snapshot.source.isActive,
-    slug: snapshot.source.slug,
-    scheduleEnabled: snapshot.source.scheduleEnabled,
-  });
+  if (!isAllowedScheduleIntervalForSource(intervalMinutes, snapshot.source.sourceType)) {
+    return INTERVAL_TOO_SHORT_FOR_WEBSITE;
+  }
+
+  const failure = checkUpdateIntervalEligibility(
+    {
+      isActive: snapshot.source.isActive,
+      slug: snapshot.source.slug,
+      scheduleEnabled: snapshot.source.scheduleEnabled,
+    },
+    (slug) => getDynamicSchedulingCapability({ slug, sourceType: snapshot.source.sourceType })
+  );
 
   if (failure) {
     return failure === "not_enabled" ? STALE : { status: "error", message: UPDATE_INTERVAL_FAILURE_MESSAGES[failure] };

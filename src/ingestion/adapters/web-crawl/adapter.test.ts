@@ -84,4 +84,48 @@ describe("createWebCrawlAdapter", () => {
 
     expect(() => adapter.normalize({ title: "Incomplete" })).toThrow();
   });
+
+  it("load() excludes a merely PROBABLE product even when a listing was produced — isRetailerProductIngestionReady() requires CONFIRMED, never probable", async () => {
+    collectProductPreviewMock.mockResolvedValue({
+      items: [
+        {
+          discoveredPageId: "p1",
+          pageUrl: "u1",
+          status: "ok",
+          // A probable (not confirmed) product with an observable price still
+          // produces a listing at the collector level, but ingestion-gate.ts's
+          // confirmedProduct check keeps ingestionReady false for it.
+          ingestionReady: false,
+          listing: listing({ title: "Maybe A Mouse" }),
+        },
+      ],
+      totalEligiblePages: 1,
+    });
+
+    const adapter = createWebCrawlAdapter({ sourceSlug: "example-retailer-site", target: TARGET });
+    const raw = await adapter.load();
+
+    expect(raw).toHaveLength(0);
+  });
+
+  it("load() includes a ready item that is out of stock but still has an observable price (task item 9 — out-of-stock + price may ingest)", async () => {
+    collectProductPreviewMock.mockResolvedValue({
+      items: [
+        {
+          discoveredPageId: "p1",
+          pageUrl: "u1",
+          status: "ok",
+          ingestionReady: true,
+          listing: listing({ stockStatus: "out_of_stock" }),
+        },
+      ],
+      totalEligiblePages: 1,
+    });
+
+    const adapter = createWebCrawlAdapter({ sourceSlug: "example-retailer-site", target: TARGET });
+    const raw = await adapter.load();
+
+    expect(raw).toHaveLength(1);
+    expect(raw[0]).toMatchObject({ stockStatus: "out_of_stock", currentPrice: 99 });
+  });
 });

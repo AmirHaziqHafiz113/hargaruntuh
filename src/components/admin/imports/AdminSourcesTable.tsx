@@ -1,10 +1,12 @@
 import Link from "next/link";
 
+import { CollectProductsButton } from "@/components/admin/imports/CollectProductsButton";
 import { DiscoverSiteButton } from "@/components/admin/imports/DiscoverSiteButton";
 import { ManageSourceScheduleControls } from "@/components/admin/imports/ManageSourceScheduleControls";
 import { RunSourceButton } from "@/components/admin/imports/RunSourceButton";
 import { Badge } from "@/components/ui/Badge";
-import { getSourceSchedulingCapability, type SourceSchedulingCapabilityReason } from "@/ingestion/registry";
+import { getDynamicSchedulingCapability } from "@/ingestion/dynamic-registry";
+import type { SourceSchedulingCapabilityReason } from "@/ingestion/registry";
 import { SOURCE_HEALTH_LABELS } from "@/lib/admin/imports/health";
 import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminSourceHealth, AdminSourceRow } from "@/lib/admin/imports/types";
@@ -116,7 +118,7 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
               isActive: source.isActive,
               slug: source.slug,
             });
-            const schedulingCapability = getSourceSchedulingCapability(source.slug);
+            const schedulingCapability = getDynamicSchedulingCapability({ slug: source.slug, sourceType: source.sourceType });
 
             return (
               <tr key={source.sourceId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
@@ -216,6 +218,7 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
                     source.rootUrl ? (
                       <div className="space-y-1.5">
                         <DiscoverSiteButton sourceId={source.sourceId} sourceName={source.name} />
+                        <CollectProductsButton sourceId={source.sourceId} sourceName={source.name} />
                         <Link
                           href={`/admin/sources/${source.sourceId}/discovery`}
                           className="block text-[11px] font-semibold text-brand-600 underline"

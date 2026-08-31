@@ -88,11 +88,11 @@ describe("collectProductPreview — page eligibility", () => {
 });
 
 describe("collectProductPreview — bounded batch", () => {
-  it("never requests more than MAX_PRODUCT_PREVIEW_LIMIT even when a larger limit is passed", async () => {
+  it("honors the caller-supplied limit exactly, up to the absolute batch ceiling", async () => {
     mockRepository({ product: [], unknown: [] });
     vi.stubGlobal("fetch", vi.fn());
 
-    await collectProductPreview(TARGET, 999);
+    await collectProductPreview(TARGET, 10);
 
     expect(getDiscoveredPagesMock).toHaveBeenCalledWith(expect.objectContaining({ pageSize: 10 }));
   });
@@ -109,6 +109,26 @@ describe("collectProductPreview — bounded batch", () => {
     const result = await collectProductPreview(TARGET, 1);
 
     expect(result.totalEligiblePages).toBe(47);
+  });
+
+  it("honors a caller-supplied limit larger than the interactive preview default (e.g. a monitoring run), still bounded", async () => {
+    mockRepository({ product: [], unknown: [] });
+    vi.stubGlobal("fetch", vi.fn());
+
+    await collectProductPreview(TARGET, 50);
+
+    expect(getDiscoveredPagesMock).toHaveBeenCalledWith(expect.objectContaining({ pageType: "product", pageSize: 50 }));
+  });
+
+  it("never exceeds the absolute batch ceiling regardless of how large a caller requests", async () => {
+    mockRepository({ product: [], unknown: [] });
+    vi.stubGlobal("fetch", vi.fn());
+
+    await collectProductPreview(TARGET, 100000);
+
+    const productCall = getDiscoveredPagesMock.mock.calls.find((call) => call[0].pageType === "product");
+
+    expect(productCall?.[0].pageSize).toBeLessThanOrEqual(100);
   });
 });
 

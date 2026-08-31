@@ -1,0 +1,176 @@
+/**
+ * Dynamic adapter resolution for source TYPES whose executable identity is
+ * not a fixed, code-reviewed slug in registry.ts's static REGISTRY.
+ *
+ * registry.ts's own doc is explicit: "adding a new runnable source means
+ * adding an entry here, deliberately, in code review" — a design that
+ * assumes one entry per slug, chosen in advance. That assumption holds for
+ * 'shopee-my'/'local-fixture' (fixed, known ahead of time) but NOT for
+ * `web-crawl` sources: Phase 1 onboards an unbounded number of retailer
+ * `data_sources` rows at runtime, each with its OWN unique slug nobody
+ * code-reviewed in advance. Adding one static REGISTRY entry per retailer
+ * is exactly what this module exists to avoid.
+ *
+ * This module is a SIBLING to registry.ts, not a replacement — registry.ts
+ * itself is UNTOUCHED (zero risk to the existing Shopee/fixture behavior
+ * it already governs). `resolveAdapterForSource` below tries the static
+ * registry FIRST (by slug) and only falls through to dynamic web-crawl
+ * resolution when the slug isn't statically registered AND the source's
+ * own `source_type` is `web-crawl` — so a static entry always wins if one
+ * somehow existed for the same slug, and every other source type behaves
+ * exactly as before.
+ */
+
+import "server-only";
+
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
+
+import { createWebCrawlAdapter } from "./adapters/web-crawl/adapter";
+import { MAX_PRODUCT_PAGES_PER_MONITORING_RUN } from "./adapters/web-crawl/configuration";
+import { checkWebCrawlMonitoringReadiness } from "./adapters/web-crawl/monitoring-readiness";
+import {
+  getRegisteredSource,
+  getSourceRunnability,
+  getSourceSchedulingCapability,
+  type SourceRunnability,
+  type SourceSchedulingCapability,
+} from "./registry";
+import type { IngestionAdapter } from "./types";
+
+export interface DynamicSourceInput {
+  id: string;
+  slug: string;
+  sourceType: string;
+  configuration: unknown;
+  marketplaceId: string | null;
+}
+
+export type DynamicResolutionFailureReason =
+  | "not_registered"
+  | "development_only"
+  | "not_configured"
+  | "invalid_configuration"
+  | "no_products_discovered"
+  | "marketplace_missing";
+
+export type DynamicResolution =
+  | {
+      ok: true;
+      createAdapter: () => IngestionAdapter;
+      /** task item 7: Phase 4 web-crawl monitoring must never trigger evaluateDeals(). Always false for the dynamic web-crawl path; always true for a statically registered source (unchanged marketplace behavior). */
+      dealEvaluationAllowed: boolean;
+    }
+  | { ok: false; reason: DynamicResolutionFailureReason };
+
+interface MarketplaceRow {
+  slug: string;
+  name: string;
+}
+
+async function loadMarketplace(marketplaceId: string): Promise<MarketplaceRow | null> {
+  try {
+    const { data, error } = await supabaseAdmin.from("marketplaces").select("slug, name").eq("id", marketplaceId).maybeSingle();
+
+    if (error) {
+      console.error("[dynamic-registry] marketplace lookup failed:", error.message);
+
+      return null;
+    }
+
+    return (data as MarketplaceRow | null) ?? null;
+  } catch (error) {
+    console.error("[dynamic-registry] marketplace lookup threw:", error);
+
+    return null;
+  }
+}
+
+async function resolveWebCrawlAdapter(source: DynamicSourceInput): Promise<DynamicResolution> {
+  const readiness = await checkWebCrawlMonitoringReadiness(source.sourceType, source.configuration, source.id);
+
+  if (readiness.status === "invalid_configuration") {
+    return { ok: false, reason: "invalid_configuration" };
+  }
+
+  if (readiness.status === "no_products_discovered") {
+    return { ok: false, reason: "no_products_discovered" };
+  }
+
+  if (!source.marketplaceId) {
+    return { ok: false, reason: "marketplace_missing" };
+  }
+
+  const marketplace = await loadMarketplace(source.marketplaceId);
+
+  if (!marketplace) {
+    return { ok: false, reason: "marketplace_missing" };
+  }
+
+  const target = {
+    dataSourceId: source.id,
+    hostname: readiness.configuration.hostname,
+    marketplaceSlug: marketplace.slug,
+    merchantName: marketplace.name,
+    // The retailer itself, not a per-page value — same stable-merchant-id
+    // reuse as src/operations/retailers/preview-runner.ts.
+    externalMerchantId: marketplace.slug,
+  };
+
+  return {
+    ok: true,
+    createAdapter: () =>
+      createWebCrawlAdapter({ sourceSlug: source.slug, target, limit: MAX_PRODUCT_PAGES_PER_MONITORING_RUN }),
+    dealEvaluationAllowed: false,
+  };
+}
+
+function toDynamicReason(runnability: Extract<SourceRunnability, { runnable: false }>): DynamicResolutionFailureReason {
+  return runnability.reason;
+}
+
+/**
+ * The one entry point src/operations/imports/run-source.ts uses instead of
+ * calling `getRegisteredSource(slug)` directly. Static sources resolve
+ * EXACTLY as before (same functions, same order); a `web-crawl` source
+ * with no static entry resolves dynamically. Anything else (an
+ * unregistered slug of a non-web-crawl type) reports `not_registered`,
+ * matching `getSourceRunnability`'s own existing behavior.
+ */
+export async function resolveAdapterForSource(source: DynamicSourceInput): Promise<DynamicResolution> {
+  const registered = getRegisteredSource(source.slug);
+
+  if (registered) {
+    const runnability = getSourceRunnability(source.slug);
+
+    if (!runnability.runnable) {
+      return { ok: false, reason: toDynamicReason(runnability) };
+    }
+
+    return { ok: true, createAdapter: registered.createAdapter, dealEvaluationAllowed: true };
+  }
+
+  if (source.sourceType === WEB_CRAWL_SOURCE_TYPE) {
+    return resolveWebCrawlAdapter(source);
+  }
+
+  return { ok: false, reason: "not_registered" };
+}
+
+/**
+ * Dynamic-aware scheduling capability — the SAME question
+ * `getSourceSchedulingCapability` (registry.ts) answers for a static slug,
+ * extended for `web-crawl` sources. A web-crawl source is always REPORTED
+ * schedulable here (real per-run readiness — config validity, eligible
+ * pages — is checked at RUN time by `resolveAdapterForSource` above, the
+ * same "opt-in now, gated at run time" pattern `shopee-my`'s own
+ * `checkConfiguration` already uses). Every other source type defers
+ * entirely to the existing static check — unchanged behavior.
+ */
+export function getDynamicSchedulingCapability(source: { slug: string; sourceType: string }): SourceSchedulingCapability {
+  if (source.sourceType === WEB_CRAWL_SOURCE_TYPE && !getRegisteredSource(source.slug)) {
+    return { schedulable: true };
+  }
+
+  return getSourceSchedulingCapability(source.slug);
+}

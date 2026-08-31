@@ -98,6 +98,14 @@ describe("normalizeRetailerCatalogItem", () => {
     expect(result && !result.ok).toBe(true);
   });
 
+  it("still produces a valid listing when the item is out of stock but a price is observable (task item 9 — out-of-stock + price may ingest)", () => {
+    const listing = normalizeRetailerCatalogItem(item({ availability: "out_of_stock" }), price(), CONTEXT);
+
+    expect(listing).not.toBeNull();
+    expect(listing).toMatchObject({ stockStatus: "out_of_stock", currentPrice: 99 });
+    expect(listing && validateListing(listing).ok).toBe(true);
+  });
+
   it("omits stockStatus when availability is unknown", () => {
     const listing = normalizeRetailerCatalogItem(item({ availability: "unknown" }), price(), CONTEXT);
 

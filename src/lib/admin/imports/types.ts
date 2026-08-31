@@ -180,6 +180,16 @@ export interface AdminSourceRow {
   isActive: boolean;
   marketplaceName: string | null;
   marketplaceSlug: string | null;
+  /**
+   * The retailer root URL for a `source_type: 'web-crawl'` row (Promo
+   * Discovery Phase 1), null otherwise. Extracted from
+   * `data_sources.configuration` by a SEPARATE, narrowly-scoped query
+   * (loadWebCrawlRootUrls in sources.ts) that selects `configuration` ONLY
+   * for `web-crawl` rows — every other source type's `configuration`
+   * (which may hold credentials) is still never fetched by this admin area
+   * at all.
+   */
+  rootUrl: string | null;
   latestRunStatus: ImportRunStatus | null;
   latestRunAt: string | null;
   /** From `data_sources.last_success_at` directly — not derived from `import_runs`. */
