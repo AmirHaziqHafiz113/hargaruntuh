@@ -350,6 +350,19 @@ async function processItem(
   }
 }
 
+export interface RunIngestionOptions {
+  /**
+   * When set, this run has ALREADY been created and atomically claimed as
+   * `running` (see claimQueuedImportRun in repository.ts) — used only by
+   * the Website "Collect Products" manual-collection background flow
+   * (src/operations/scheduler/run-queued-manual-collections.ts). This run
+   * id is used directly instead of calling createImportRun(); every other
+   * caller omits this option and gets the existing behavior completely
+   * unchanged, a brand-new row created here.
+   */
+  existingRunId?: string;
+}
+
 /**
  * Runs one ingestion pass for an adapter.
  *
@@ -366,7 +379,8 @@ async function processItem(
  * stopping are NOT rolled back; see the module doc's partial-import note.
  */
 export async function runIngestion(
-  adapter: IngestionAdapter
+  adapter: IngestionAdapter,
+  options: RunIngestionOptions = {}
 ): Promise<IngestionResult> {
   const sourceSlug = adapter.sourceSlug;
   const counters = emptyCounters();
@@ -405,17 +419,23 @@ export async function runIngestion(
 
   let runId: string;
 
-  try {
-    runId = await createImportRun(dataSource.id);
-  } catch (error) {
-    errors.push({
-      index: null,
-      externalReference: sourceSlug,
-      code: "run_failed",
-      message: toMessage(error),
-    });
+  if (options.existingRunId !== undefined) {
+    // Already created and claimed as `running` by the caller — see
+    // RunIngestionOptions's own doc.
+    runId = options.existingRunId;
+  } else {
+    try {
+      runId = await createImportRun(dataSource.id);
+    } catch (error) {
+      errors.push({
+        index: null,
+        externalReference: sourceSlug,
+        code: "run_failed",
+        message: toMessage(error),
+      });
 
-    return toResult(sourceSlug, null, "failed", counters, errors);
+      return toResult(sourceSlug, null, "failed", counters, errors);
+    }
   }
 
   // An inactive source is not an error, but it must not ingest. The run is

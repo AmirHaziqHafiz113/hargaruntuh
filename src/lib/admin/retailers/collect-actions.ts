@@ -1,51 +1,51 @@
 "use server";
 
 /**
- * "Collect Products" admin action for /admin/sources (Promo Discovery
- * Phase 4 — task item 6). Calls requireAdmin() first — the (protected)
- * route group's layout gates the PAGE, but a Server Action is its own
- * entry point. Everything else is delegated to
- * src/operations/retailers/collect-runner.ts, which owns loading the
- * source/marketplace, running the preview pass for the summary, and
- * running the REAL ingestion pass through the existing pipeline; this
- * file only translates its typed result into a safe display shape.
+ * "Collect Products" admin Server Action for a Website source.
  *
- * Revalidates the same admin surfaces run-source-triggered actions
- * already revalidate (src/lib/admin/imports/actions.ts) — a real
- * ingestion pass here can create/update products/listings/price_history
- * exactly like any other source's "Run Now".
+ * Deliberately thin and fast: validates the id, delegates to
+ * requestProductCollection() (src/operations/retailers/collect-runner.ts),
+ * and returns immediately with a "queued" state — it never waits for a
+ * single retailer page fetch. See that module's doc for why: this action
+ * used to run the full collection synchronously here, which could take
+ * minutes and risked a Cloudflare Worker request timeout.
  */
 
 import { revalidatePath } from "next/cache";
 
 import { isValidUuid } from "@/lib/admin/imports/validation";
 import { requireAdmin } from "@/lib/auth/admin";
-import { runProductCollection } from "@/operations/retailers/collect-runner";
+import { requestProductCollection } from "@/operations/retailers/collect-runner";
 
 import type { CollectProductsActionState } from "./collect-types";
 
 const NOT_FOUND: CollectProductsActionState = { status: "error", message: "Source not found." };
-const NOT_WEB_CRAWL: CollectProductsActionState = { status: "error", message: "This source is not a website source." };
+const NOT_WEB_CRAWL: CollectProductsActionState = {
+  status: "error",
+  message: "This source is not a Website source.",
+};
 const INVALID_CONFIG: CollectProductsActionState = {
   status: "error",
-  message: "This source's website configuration is incomplete.",
+  message: "This source's configuration is incomplete.",
 };
 const NO_PRODUCTS_DISCOVERED: CollectProductsActionState = {
   status: "error",
-  message: "No product pages have been discovered yet — run Discover Site first.",
+  message: 'No product pages have been discovered yet — run "Discover Site" first.',
 };
 const MARKETPLACE_MISSING: CollectProductsActionState = {
   status: "error",
-  message: "This retailer's marketplace record could not be found.",
+  message: "This source has no marketplace configured.",
 };
-const GENERIC_ERROR: CollectProductsActionState = { status: "error", message: "Collection failed. Please try again." };
+const GENERIC_ERROR: CollectProductsActionState = {
+  status: "error",
+  message: "Could not queue collection. Please try again.",
+};
 
-function revalidateAfterCollection(): void {
+/** A newly queued row changes source/import listings immediately; the run itself completes later in the background and its own admin surfaces (already reused, not new) reflect that on their own next load. */
+function revalidateAfterQueueing(): void {
   revalidatePath("/admin");
   revalidatePath("/admin/imports");
   revalidatePath("/admin/sources");
-  revalidatePath("/admin/products");
-  revalidatePath("/admin/listings");
 }
 
 export async function collectProductsAction(
@@ -59,7 +59,7 @@ export async function collectProductsAction(
     return NOT_FOUND;
   }
 
-  const outcome = await runProductCollection(sourceId);
+  const outcome = await requestProductCollection(sourceId);
 
   switch (outcome.status) {
     case "not_found":
@@ -74,26 +74,11 @@ export async function collectProductsAction(
       return MARKETPLACE_MISSING;
     case "error":
       return GENERIC_ERROR;
-    case "ok": {
-      revalidateAfterCollection();
+    case "already_queued":
+      return { status: "already_queued", importRunId: outcome.importRunId };
+    case "queued":
+      revalidateAfterQueueing();
 
-      const { summary, ingestion } = outcome;
-      const ingested = ingestion.status === "ok" ? ingestion.created + ingestion.updated : 0;
-
-      return {
-        status: "ok",
-        summary: {
-          pagesChecked: summary.pagesChecked,
-          confirmedProducts: summary.confirmedProducts,
-          priceObservable: summary.priceObservable,
-          skippedNoPrice: summary.skippedNoPrice,
-          extractionFailures: summary.extractionFailures,
-          errors: summary.errors + (ingestion.status === "error" ? 1 : 0),
-          ingested,
-          qualityFlagged: summary.qualityFlagged,
-          qualityReason: summary.qualityReason,
-        },
-      };
-    }
+      return { status: "queued", importRunId: outcome.importRunId };
   }
 }

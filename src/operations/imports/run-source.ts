@@ -24,12 +24,20 @@
  *
  * Server-only: touches `supabaseAdmin`, the ingestion engine, and the deal
  * evaluator, all of which are themselves server-only.
+ *
+ * `options.existingRunId` (RunRegisteredSourceOptions) is the one addition
+ * for the Website "Collect Products" manual-collection flow: a background
+ * scheduler tick (src/operations/scheduler/run-queued-manual-collections.ts)
+ * that already claimed a `queued` import_runs row passes its id through
+ * here so the resumed run reuses that exact row rather than creating a
+ * second one — every other caller omits it and gets identical behavior to
+ * before.
  */
 
 import "server-only";
 
 import { evaluateDeals } from "@/deals";
-import { runIngestion } from "@/ingestion";
+import { finishImportRun, runIngestion } from "@/ingestion";
 import { resolveAdapterForSource } from "@/ingestion/dynamic-registry";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { recordOperationalEvent } from "@/operations/monitoring/record-event";
@@ -94,8 +102,14 @@ function toRejectionReason(
  * guarantee: two concurrent requests can both pass this check before either
  * inserts. The partial unique index from migration 0007 is the actual
  * guarantee — see isOverlapConflict, which handles that rare race.
+ *
+ * Exported for reuse by the Website "Collect Products" manual-request flow
+ * (src/operations/retailers/collect-runner.ts), which needs the exact same
+ * DB-state check — never an in-memory flag — before queueing a new request,
+ * so a second click while one is already queued/running is rejected up
+ * front rather than launching an overlapping collection.
  */
-async function findInFlightRunId(dataSourceId: string): Promise<string | null> {
+export async function findInFlightRunId(dataSourceId: string): Promise<string | null> {
   try {
     const { data, error } = await supabaseAdmin
       .from("import_runs")
@@ -119,14 +133,64 @@ async function findInFlightRunId(dataSourceId: string): Promise<string | null> {
   }
 }
 
-export async function runRegisteredSource(sourceId: string): Promise<RunSourceResult> {
+export interface RunRegisteredSourceOptions {
+  /**
+   * Set only by the Website "Collect Products" manual-collection background
+   * flow (src/operations/scheduler/run-queued-manual-collections.ts): an
+   * `import_runs` row already exists and was just atomically claimed as
+   * `running` (claimQueuedImportRun). When set, the in-flight pre-check
+   * below is skipped — that claimed row IS the in-flight row it would
+   * otherwise find — and the id is passed straight through to
+   * `runIngestion()`, which uses it instead of creating a new row.
+   */
+  existingRunId?: string;
+}
+
+const ZERO_COUNTERS = {
+  itemsReceived: 0,
+  itemsProcessed: 0,
+  itemsCreated: 0,
+  itemsUpdated: 0,
+  itemsRejected: 0,
+  errorCount: 0,
+};
+
+/**
+ * Only relevant when resuming an already-claimed run via
+ * `options.existingRunId`: every rejection below this point, if left alone,
+ * would abandon that row mid-flight (queued -> running, then never
+ * finalized) until the existing 30-minute Recover Stuck Run path eventually
+ * catches it. Finalizing it here immediately is a small, cheap safety net —
+ * not a new mechanism, just the same finishImportRun() every other run path
+ * already goes through.
+ */
+async function finalizeAbandonedResumedRun(runId: string, status: "failed" | "cancelled"): Promise<void> {
+  try {
+    await finishImportRun(runId, status, ZERO_COUNTERS);
+  } catch (error) {
+    console.error("[run-source] failed to finalize an abandoned resumed run:", error);
+  }
+}
+
+export async function runRegisteredSource(
+  sourceId: string,
+  options: RunRegisteredSourceOptions = {}
+): Promise<RunSourceResult> {
   const source = await loadSourceById(sourceId);
 
   if (!source) {
+    if (options.existingRunId !== undefined) {
+      await finalizeAbandonedResumedRun(options.existingRunId, "cancelled");
+    }
+
     return { status: "error", reason: "source_not_found", inFlightRunId: null };
   }
 
   if (!source.is_active) {
+    if (options.existingRunId !== undefined) {
+      await finalizeAbandonedResumedRun(options.existingRunId, "cancelled");
+    }
+
     return { status: "error", reason: "source_inactive", inFlightRunId: null };
   }
 
@@ -152,24 +216,34 @@ export async function runRegisteredSource(sourceId: string): Promise<RunSourceRe
       });
     }
 
+    if (options.existingRunId !== undefined) {
+      await finalizeAbandonedResumedRun(options.existingRunId, "failed");
+    }
+
     return { status: "error", reason, inFlightRunId: null };
   }
 
-  const preCheckInFlightId = await findInFlightRunId(source.id);
+  if (options.existingRunId === undefined) {
+    const preCheckInFlightId = await findInFlightRunId(source.id);
 
-  if (preCheckInFlightId !== null) {
-    return { status: "error", reason: "source_busy", inFlightRunId: preCheckInFlightId };
+    if (preCheckInFlightId !== null) {
+      return { status: "error", reason: "source_busy", inFlightRunId: preCheckInFlightId };
+    }
   }
 
   let ingestionResult;
 
   try {
-    ingestionResult = await runIngestion(resolution.createAdapter());
+    ingestionResult = await runIngestion(resolution.createAdapter(), { existingRunId: options.existingRunId });
   } catch (error) {
     // runIngestion() is documented to never throw — every outcome comes
     // back as a typed IngestionResult. This is a defensive backstop only,
     // not a path this project's ingestion engine is expected to take.
     console.error("[run-source] runIngestion threw unexpectedly:", error);
+
+    if (options.existingRunId !== undefined) {
+      await finalizeAbandonedResumedRun(options.existingRunId, "failed");
+    }
 
     return { status: "error", reason: "internal_error", inFlightRunId: null };
   }

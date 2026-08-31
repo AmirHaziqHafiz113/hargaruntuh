@@ -14,17 +14,18 @@
  * event at all.
  *
  * Ordering (task's own "deliberate order" instruction): source ingestion
- * work (runDueSources) runs FIRST, then social publishing execution
- * (processDueSocialPosts) — deals must already be evaluated/activated
- * before there is anything meaningful to publish about on any given tick,
- * and social publishing is explicitly a secondary concern layered on top
- * of the core import pipeline, never the other way around. Both are
- * awaited in sequence (never concurrently — this Worker invocation has one
- * shared execution-time budget), and BOTH are best-effort from this
- * function's own point of view: processDueSocialPosts() is documented to
- * never throw (src/social/publishing/outbox-service.ts) and is still
- * wrapped in its own try/catch here as defense-in-depth, so a social
- * publishing failure can never prevent source ingestion's own result from
+ * work (runDueSources) runs FIRST, then queued manual collections
+ * (runQueuedManualCollections — the Website "Collect Products" async flow),
+ * then social publishing execution (processDueSocialPosts) — deals must
+ * already be evaluated/activated before there is anything meaningful to
+ * publish about on any given tick, and social publishing is explicitly a
+ * secondary concern layered on top of the core import pipeline, never the
+ * other way around. All three are awaited in sequence (never concurrently —
+ * this Worker invocation has one shared execution-time budget), and each is
+ * best-effort from this function's own point of view: runQueuedManualCollections()
+ * and processDueSocialPosts() are both documented to never throw and are
+ * still wrapped in their own try/catch here as defense-in-depth, so a
+ * failure in either can never prevent the other passes' own results from
  * being recorded/returned (task's own "one subsystem failure must not
  * prevent the others from running" requirement) — and the reverse already
  * held true before this task (runDueSources() itself never throws either).
@@ -34,6 +35,7 @@ import "server-only";
 
 import { formatSchedulerSummaryLine } from "./log-summary";
 import { runDueSources } from "./run-due-sources";
+import { runQueuedManualCollections } from "./run-queued-manual-collections";
 import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-recorder";
 import { processDueSocialPosts } from "@/social/publishing/outbox-service";
 
@@ -41,6 +43,22 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   const result = await runDueSources();
 
   await recordSchedulerTick(result);
+
+  try {
+    const queuedResult = await runQueuedManualCollections();
+
+    if (queuedResult.status === "ok" && queuedResult.summary.checked > 0) {
+      console.log(
+        `Cheapskit queued manual collections: checked=${queuedResult.summary.checked} claimed=${queuedResult.summary.claimed} ` +
+          `succeeded=${queuedResult.summary.succeeded} failed=${queuedResult.summary.failed} ` +
+          `cancelled=${queuedResult.summary.cancelled} errors=${queuedResult.summary.errors}`
+      );
+    } else if (queuedResult.status === "error") {
+      console.error("[scheduler] queued manual collection pass failed to load requests.");
+    }
+  } catch (error) {
+    console.error("[scheduler] queued manual collection pass threw unexpectedly:", error);
+  }
 
   try {
     await processDueSocialPosts();

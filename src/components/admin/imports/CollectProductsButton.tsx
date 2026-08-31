@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState } from "react";
 
 import { collectProductsAction } from "@/lib/admin/retailers/collect-actions";
@@ -11,11 +12,18 @@ interface CollectProductsButtonProps {
 }
 
 /**
- * Manually triggers src/operations/retailers/collect-runner.ts — the REAL
- * ingestion pass through the existing pipeline (products/listings/
- * price_history), never a second persistence system. Confirms before
- * running (same pattern as RunSourceButton/DiscoverSiteButton) since,
- * unlike Preview/Discover, this WRITES data.
+ * Queues a manual collection request for a Website source — see
+ * src/operations/retailers/collect-runner.ts. The click itself only writes
+ * ONE `queued` `import_runs` row and returns immediately; it never waits
+ * for a single retailer page fetch (a real collection can take several
+ * minutes, which used to make this button — and the whole admin request —
+ * hang, risking a Cloudflare Worker timeout). The actual collection runs
+ * in the background on the next scheduler tick (up to ~5 minutes later,
+ * accepted for MVP) — see run-queued-manual-collections.ts.
+ *
+ * Confirms before queueing (same pattern as RunSourceButton/DiscoverSiteButton)
+ * since this eventually WRITES catalog data, even though the click itself
+ * does not.
  */
 export function CollectProductsButton({ sourceId, sourceName }: CollectProductsButtonProps) {
   const boundAction = collectProductsAction.bind(null, sourceId);
@@ -26,7 +34,7 @@ export function CollectProductsButton({ sourceId, sourceName }: CollectProductsB
       <form
         action={formAction}
         onSubmit={(event) => {
-          if (!window.confirm(`Collect products for "${sourceName}"? This fetches product pages and writes to the catalog.`)) {
+          if (!window.confirm(`Queue a product collection for "${sourceName}"? This will fetch product pages in the background and write to the catalog.`)) {
             event.preventDefault();
           }
         }}
@@ -36,28 +44,20 @@ export function CollectProductsButton({ sourceId, sourceName }: CollectProductsB
           disabled={isPending}
           className="inline-flex h-8 items-center justify-center rounded-lg border border-brand-300 px-3 text-xs font-semibold whitespace-nowrap text-brand-700 hover:bg-brand-50 disabled:opacity-50"
         >
-          {isPending ? "Collecting..." : "Collect Products"}
+          {isPending ? "Queueing..." : "Collect Products"}
         </button>
       </form>
 
       {state.status === "error" ? <p className="mt-1 max-w-52 text-[11px] text-danger-600">{state.message}</p> : null}
 
-      {state.status === "ok" ? (
+      {state.status === "queued" || state.status === "already_queued" ? (
         <div className="mt-1 max-w-52 space-y-0.5 text-[11px] text-ink-500">
-          <p className="font-semibold text-save-700">{state.summary.ingested} ingested</p>
-          <p>
-            {state.summary.pagesChecked} checked · {state.summary.confirmedProducts} confirmed ·{" "}
-            {state.summary.priceObservable} priced
+          <p className="font-semibold text-save-700">
+            {state.status === "queued" ? "Collection queued. You can leave this page." : "Collection already queued/running."}
           </p>
-          <p>
-            {state.summary.skippedNoPrice} no price · {state.summary.extractionFailures} not product ·{" "}
-            {state.summary.errors} errors
-          </p>
-          {state.summary.qualityFlagged ? (
-            <p className="font-semibold text-warn-700" title={state.summary.qualityReason ?? undefined}>
-              Quality check flagged this run — review before trusting it.
-            </p>
-          ) : null}
+          <Link href={`/admin/imports/${state.importRunId}`} className="font-semibold text-brand-600 underline">
+            View Import
+          </Link>
         </div>
       ) : null}
     </div>

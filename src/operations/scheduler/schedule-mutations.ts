@@ -39,6 +39,8 @@ export interface SourceScheduleSnapshot {
   slug: string;
   isActive: boolean;
   scheduleEnabled: boolean;
+  /** `data_sources.source_type` — added so callers (schedule-actions.ts) can apply a source-type-specific interval floor (src/operations/scheduler/website-interval-policy.ts) and pick the right scheduling-capability check (src/ingestion/dynamic-registry.ts) without a second query. */
+  sourceType: string;
 }
 
 export type LoadSourceScheduleSnapshotResult =
@@ -51,7 +53,7 @@ export async function loadSourceScheduleSnapshot(sourceId: string): Promise<Load
   try {
     const { data, error } = await supabaseAdmin
       .from("data_sources")
-      .select("id, slug, is_active, schedule_enabled")
+      .select("id, slug, is_active, schedule_enabled, source_type")
       .eq("id", sourceId)
       .maybeSingle();
 
@@ -65,11 +67,17 @@ export async function loadSourceScheduleSnapshot(sourceId: string): Promise<Load
       return { status: "not_found" };
     }
 
-    const row = data as { id: string; slug: string; is_active: boolean; schedule_enabled: boolean };
+    const row = data as { id: string; slug: string; is_active: boolean; schedule_enabled: boolean; source_type: string };
 
     return {
       status: "ok",
-      source: { id: row.id, slug: row.slug, isActive: row.is_active, scheduleEnabled: row.schedule_enabled },
+      source: {
+        id: row.id,
+        slug: row.slug,
+        isActive: row.is_active,
+        scheduleEnabled: row.schedule_enabled,
+        sourceType: row.source_type,
+      },
     };
   } catch (error) {
     console.error("[schedule-mutations] source lookup threw:", error);

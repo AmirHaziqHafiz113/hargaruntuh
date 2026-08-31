@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { requireAdminMock, runProductCollectionMock, revalidatePathMock } = vi.hoisted(() => ({
+const { requireAdminMock, requestProductCollectionMock, revalidatePathMock } = vi.hoisted(() => ({
   requireAdminMock: vi.fn(),
-  runProductCollectionMock: vi.fn(),
+  requestProductCollectionMock: vi.fn(),
   revalidatePathMock: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/admin", () => ({ requireAdmin: requireAdminMock }));
-vi.mock("@/operations/retailers/collect-runner", () => ({ runProductCollection: runProductCollectionMock }));
+vi.mock("@/operations/retailers/collect-runner", () => ({ requestProductCollection: requestProductCollectionMock }));
 vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
 
 import { collectProductsAction } from "./collect-actions";
@@ -22,7 +22,7 @@ beforeEach(() => {
 
 describe("collectProductsAction", () => {
   it("calls requireAdmin() before doing anything else", async () => {
-    runProductCollectionMock.mockResolvedValue({ status: "not_found" });
+    requestProductCollectionMock.mockResolvedValue({ status: "not_found" });
 
     await collectProductsAction(SOURCE_ID, IDLE_COLLECT_PRODUCTS_STATE, new FormData());
 
@@ -33,111 +33,52 @@ describe("collectProductsAction", () => {
     const result = await collectProductsAction("not-a-uuid", IDLE_COLLECT_PRODUCTS_STATE, new FormData());
 
     expect(result.status).toBe("error");
-    expect(runProductCollectionMock).not.toHaveBeenCalled();
+    expect(requestProductCollectionMock).not.toHaveBeenCalled();
   });
 
-  it("maps a successful collection into a safe summary and revalidates admin surfaces", async () => {
-    runProductCollectionMock.mockResolvedValue({
-      status: "ok",
-      summary: {
-        pagesChecked: 10,
-        confirmedProducts: 7,
-        priceObservable: 5,
-        skippedNoPrice: 2,
-        extractionFailures: 3,
-        errors: 0,
-        qualityFlagged: false,
-        qualityReason: null,
-      },
-      ingestion: { status: "ok", importRunId: "run-1", importStatus: "succeeded", created: 3, updated: 2 },
-    });
+  it("returns queued and revalidates admin surfaces on success, without waiting for any collection", async () => {
+    requestProductCollectionMock.mockResolvedValue({ status: "queued", importRunId: "run-1" });
 
     const result = await collectProductsAction(SOURCE_ID, IDLE_COLLECT_PRODUCTS_STATE, new FormData());
 
-    expect(result).toEqual({
-      status: "ok",
-      summary: {
-        pagesChecked: 10,
-        confirmedProducts: 7,
-        priceObservable: 5,
-        skippedNoPrice: 2,
-        extractionFailures: 3,
-        errors: 0,
-        ingested: 5,
-        qualityFlagged: false,
-        qualityReason: null,
-      },
-    });
-    expect(revalidatePathMock).toHaveBeenCalledWith("/admin/sources");
+    expect(result).toEqual({ status: "queued", importRunId: "run-1" });
     expect(revalidatePathMock).toHaveBeenCalledWith("/admin/imports");
+    expect(revalidatePathMock).toHaveBeenCalledWith("/admin/sources");
   });
 
-  it("reports zero ingested and folds in an ingestion-level error when the real ingestion pass itself fails", async () => {
-    runProductCollectionMock.mockResolvedValue({
-      status: "ok",
-      summary: {
-        pagesChecked: 5,
-        confirmedProducts: 3,
-        priceObservable: 3,
-        skippedNoPrice: 0,
-        extractionFailures: 2,
-        errors: 0,
-        qualityFlagged: false,
-        qualityReason: null,
-      },
-      ingestion: { status: "error", reason: "source_busy", inFlightRunId: "run-2" },
-    });
+  it("returns already_queued without revalidating a second time for a duplicate click", async () => {
+    requestProductCollectionMock.mockResolvedValue({ status: "already_queued", importRunId: "run-1" });
 
     const result = await collectProductsAction(SOURCE_ID, IDLE_COLLECT_PRODUCTS_STATE, new FormData());
 
-    expect(result.status).toBe("ok");
-    if (result.status !== "ok") return;
-
-    expect(result.summary.ingested).toBe(0);
-    expect(result.summary.errors).toBe(1);
-  });
-
-  it("surfaces the quality-guard flag through to the admin summary", async () => {
-    runProductCollectionMock.mockResolvedValue({
-      status: "ok",
-      summary: {
-        pagesChecked: 10,
-        confirmedProducts: 1,
-        priceObservable: 1,
-        skippedNoPrice: 0,
-        extractionFailures: 9,
-        errors: 0,
-        qualityFlagged: true,
-        qualityReason: "Only 1 of 10 checked pages were recognized as products (10%).",
-      },
-      ingestion: { status: "ok", importRunId: "run-1", importStatus: "succeeded", created: 1, updated: 0 },
-    });
-
-    const result = await collectProductsAction(SOURCE_ID, IDLE_COLLECT_PRODUCTS_STATE, new FormData());
-
-    expect(result.status).toBe("ok");
-    if (result.status !== "ok") return;
-
-    expect(result.summary.qualityFlagged).toBe(true);
-    expect(result.summary.qualityReason).toContain("1 of 10");
+    expect(result).toEqual({ status: "already_queued", importRunId: "run-1" });
+    expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 
   it("returns a safe message for a source with no products discovered yet", async () => {
-    runProductCollectionMock.mockResolvedValue({ status: "no_products_discovered" });
+    requestProductCollectionMock.mockResolvedValue({ status: "no_products_discovered" });
 
     const result = await collectProductsAction(SOURCE_ID, IDLE_COLLECT_PRODUCTS_STATE, new FormData());
 
     expect(result).toEqual({
       status: "error",
-      message: "No product pages have been discovered yet — run Discover Site first.",
+      message: 'No product pages have been discovered yet — run "Discover Site" first.',
     });
   });
 
-  it("returns a generic message on an internal error", async () => {
-    runProductCollectionMock.mockResolvedValue({ status: "error" });
+  it("returns a safe message when the source has no marketplace configured", async () => {
+    requestProductCollectionMock.mockResolvedValue({ status: "marketplace_missing" });
 
     const result = await collectProductsAction(SOURCE_ID, IDLE_COLLECT_PRODUCTS_STATE, new FormData());
 
-    expect(result).toEqual({ status: "error", message: "Collection failed. Please try again." });
+    expect(result).toEqual({ status: "error", message: "This source has no marketplace configured." });
+  });
+
+  it("returns a generic message on an internal error", async () => {
+    requestProductCollectionMock.mockResolvedValue({ status: "error" });
+
+    const result = await collectProductsAction(SOURCE_ID, IDLE_COLLECT_PRODUCTS_STATE, new FormData());
+
+    expect(result).toEqual({ status: "error", message: "Could not queue collection. Please try again." });
   });
 });

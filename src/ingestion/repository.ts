@@ -109,6 +109,84 @@ export async function createImportRun(dataSourceId: string): Promise<string> {
 }
 
 /**
+ * Opens a run in the `queued` state — nothing has started yet. Used only by
+ * the Website "Collect Products" manual-request flow
+ * (src/operations/retailers/collect-runner.ts): the admin action creates
+ * this row and returns immediately, without ever fetching a retailer page
+ * itself. A later background scheduler tick claims it (see
+ * claimQueuedImportRun below) and drives it through the exact same
+ * runIngestion() engine every other source uses.
+ *
+ * `heartbeat_at` is left null — no worker has touched this run yet.
+ * src/operations/imports/stale.ts already falls back to `started_at` for a
+ * `queued` row regardless of heartbeat, so this is not a gap: a queued
+ * request that nobody claims for 30+ minutes (e.g. a broken Cron Trigger)
+ * still surfaces as stale, recoverable via the existing Recover Stuck Run
+ * admin action.
+ */
+export async function createQueuedImportRun(dataSourceId: string): Promise<string> {
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await supabaseAdmin
+    .from("import_runs")
+    .insert({
+      data_source_id: dataSourceId,
+      status: "queued" satisfies ImportRunStatus,
+      started_at: nowIso,
+      heartbeat_at: null,
+      cancellation_requested_at: null,
+    })
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    fail("queued import run creation failed", error ?? "no row returned");
+  }
+
+  return (data as { id: string }).id;
+}
+
+/**
+ * Atomically promotes a `queued` row to `running`, stamping the ACTUAL
+ * processing start time (never the earlier moment the admin requested it —
+ * `started_at`/`heartbeat_at` both move forward to now, matching what
+ * createImportRun stamps for a fresh row). Returns `false` (not an error)
+ * when the row no longer matches — already claimed by a concurrent
+ * invocation, or an admin cancelled/recovered the request in the meantime —
+ * the same "zero rows matched, safely no-op" pattern finishImportRun below
+ * already uses. Callers must treat `false` as "skip, someone else has it",
+ * never as a failure of the underlying request.
+ */
+export async function claimQueuedImportRun(runId: string): Promise<boolean> {
+  const nowIso = new Date().toISOString();
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("import_runs")
+      .update({
+        status: "running" satisfies ImportRunStatus,
+        started_at: nowIso,
+        heartbeat_at: nowIso,
+      })
+      .eq("id", runId)
+      .eq("status", "queued" satisfies ImportRunStatus)
+      .select("id");
+
+    if (error) {
+      console.error("[ingestion] queued run claim failed:", error.message);
+
+      return false;
+    }
+
+    return (data ?? []).length > 0;
+  } catch (error) {
+    console.error("[ingestion] queued run claim threw:", error);
+
+    return false;
+  }
+}
+
+/**
  * Terminal-state write, CONDITIONAL on the row still being `running` —
  * this is what closes the race the task describes: an admin's Recover
  * Stuck Run moving a row to `cancelled` must never be silently overwritten
