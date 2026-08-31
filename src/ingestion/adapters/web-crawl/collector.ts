@@ -1,30 +1,32 @@
 /**
- * The product collector (task item 14's "collector/provider"). Selects
- * eligible `discovered_pages` rows (selectCandidatePages, below — hardened
- * after a real Senheng Malaysia test run, see classify.ts's own doc for
- * the root cause), fetches each one's HTML through discovery/fetch.ts's
- * SAME safe-fetch helper discovery itself uses, extracts + normalizes +
- * validates + content-confirms (confirm.ts), and returns a PREVIEW result
- * only.
+ * The product collector. Selects eligible `discovered_pages` rows
+ * (selectCandidatePages, below), fetches each one's HTML through
+ * discovery/fetch.ts's SAME safe-fetch helper discovery itself uses,
+ * extracts + confirms + assesses price observability (extract.ts) +
+ * normalizes + validates, and returns a PREVIEW result only.
  *
- * Every item reports BOTH discovery's own URL-only classification and the
- * content-based confirmation outcome side by side — never one silently
- * replacing the other, and `discovered_pages` is never written back to
- * from here (task item 7).
+ * REWRITTEN alongside extract.ts's core-model split: a page's outcome is
+ * no longer binary "extracted or failed" — it can be a CONFIRMED product
+ * with NO observable price (`status: "monitored"`), never mistaken for a
+ * failure. Every item reports discovery's own URL-only classification
+ * ALONSIDE the content-based confirmation/price/availability outcome —
+ * never one silently replacing the other — and `discovered_pages` is
+ * never written back to from here.
  *
  * NEVER writes to products/listings/price_history/deals/social_posts —
  * this file does not import src/ingestion/repository.ts, src/deals/*, or
  * src/social/* at all, which is what actually guarantees that, not just a
- * convention. `runIngestion()` is never called either: this is Phase 3's
- * whole point (task item 16) — prove extraction + normalization exist and
- * are trustworthy BEFORE anything is allowed to persist.
+ * convention. `runIngestion()` is never called either: this phase proves
+ * extraction + normalization exist and are trustworthy BEFORE anything is
+ * allowed to persist. `isRetailerProductIngestionReady()` (ingestion-gate.ts)
+ * is used only to LABEL which preview rows WOULD be eligible later — never
+ * to actually ingest them.
  */
 
 import "server-only";
 
 import { validateListing } from "../../validation";
 import type { NormalizedListing, ValidationIssue } from "../../types";
-import { confirmProductExtraction } from "./confirm";
 import { MAX_PRODUCT_PREVIEW_LIMIT, MAX_UNKNOWN_PREVIEW_CANDIDATES } from "./configuration";
 import { DEFAULT_DISCOVERY_LIMITS } from "./discovery/config";
 import type { FetchBudget } from "./discovery/fetch";
@@ -32,15 +34,16 @@ import { safeFetchText } from "./discovery/fetch";
 import { getDiscoveredPages, type DiscoveredPageRow } from "./discovery/repository";
 import type { PageType } from "./discovery/types";
 import { extractProductFromHtml } from "./extract";
+import { isRetailerProductIngestionReady } from "./ingestion-gate";
 import { normalizeRetailerCatalogItem } from "./normalize";
-import type { RetailerCatalogItem } from "./types";
+import type { AvailabilityStatus, ExtractionMethod, ProductOutcome } from "./types";
 
 /**
  * A URL discovered via a sitemap whose OWN file name/URL contains this
- * word is stronger evidence than an arbitrary unknown page — task item 8.
- * Deliberately just one generic token, not a growing list: real product
- * sitemaps are near-universally named with "product" somewhere in the
- * URL (`product-sitemap.xml`, `sitemap-products-1.xml`, ...).
+ * word is stronger evidence than an arbitrary unknown page. Deliberately
+ * just one generic token, not a growing list: real product sitemaps are
+ * near-universally named with "product" somewhere in the URL
+ * (`product-sitemap.xml`, `sitemap-products-1.xml`, ...).
  */
 const PRODUCT_SITEMAP_HINT = "product";
 
@@ -52,30 +55,50 @@ export interface CollectorTarget {
   externalMerchantId: string;
 }
 
-export type ProductPreviewStatus = "ok" | "fetch_failed" | "extraction_failed" | "validation_failed";
+/**
+ * `ok` = confirmed/probable product AND a valid NormalizedListing was
+ * produced and validated (ready for Phase 4 ingestion later).
+ * `monitored` = a confirmed/probable product, but no observable price (or
+ * validation failed for a reason OTHER than a missing price) — worth
+ * tracking, not yet ingestible. Never conflated with a failure.
+ * `fetch_failed`/`extraction_failed` reserved for actual failures (task
+ * item 15) — fetch/network errors, or NO meaningful product evidence at
+ * all (confirmation outcome `not_product`).
+ */
+export type ProductPreviewStatus = "ok" | "monitored" | "fetch_failed" | "extraction_failed" | "validation_failed";
 
 export interface ProductPreviewItem {
   discoveredPageId: string;
   pageUrl: string;
   status: ProductPreviewStatus;
-  /**
-   * The DISCOVERY-time classification (discovery/classify.ts's own
-   * page_type/confidence, URL evidence only) — kept alongside the
-   * extraction outcome below so an admin can see BOTH answers side by
-   * side (task item 7's "Discovery: X / Extraction: Y"), e.g. a page
-   * discovery called `unknown` that extraction goes on to CONFIRM as a
-   * real product, or one discovery called a `product` candidate that
-   * extraction finds is NOT actually a product page.
-   */
+  /** Discovery's own URL-only classification (discovery/classify.ts) — shown ALONGSIDE the extraction outcome, never replaced by it. */
   discoveryPageType: PageType;
   discoveryConfidence: number;
-  /** Content-based confirmation (confirm.ts) — true only for JSON-LD Product + valid Offer price evidence. Never mutates `discovered_pages` (task item 7) — this is preview-only, ephemeral output. */
+
+  productOutcome: ProductOutcome;
   confirmedProduct: boolean;
-  confirmationReason: string;
-  /** Present only when status === "ok" — the exact NormalizedListing that WOULD be persisted by the existing ingestion pipeline (task's own "preview, not ingestion" framing). */
+  confirmationConfidence: number;
+  confirmationEvidence: string[];
+
+  priceObservable: boolean;
+  currentPrice: number | null;
+  referencePrice: number | null;
+  currency: string | null;
+  priceReason: string;
+
+  title: string | null;
+  sku: string | null;
+  identity: string | null;
+  availability: AvailabilityStatus | null;
+  brand: string | null;
+  imageUrl: string | null;
+  extractionMethod: ExtractionMethod | null;
+
+  /** True when this item meets isRetailerProductIngestionReady() — informational only; nothing actually ingests it in this phase. */
+  ingestionReady: boolean;
+
+  /** Present only when status === "ok" — the exact NormalizedListing that WOULD be persisted by the existing ingestion pipeline. */
   listing: NormalizedListing | null;
-  /** Present whenever extraction itself succeeded, even if validation later failed — useful for an admin to see what WAS extracted. */
-  catalogItem: RetailerCatalogItem | null;
   reasons: string[];
   validationIssues: ValidationIssue[];
   /** A short, safe summary for a failed status — never a raw fetch error or stack trace. */
@@ -89,24 +112,17 @@ export interface CollectProductPreviewResult {
 }
 
 /**
- * Selects up to `limit` candidate pages to preview, in priority order
- * (task item 6):
+ * Selects up to `limit` candidate pages to preview, in priority order:
  *
  *   1. Strong `product`-typed candidates (discovery/classify.ts's own
- *      structural URL evidence) — the same set Phase 3 originally read.
+ *      structural URL evidence).
  *   2. `unknown`-typed pages discovered via a product-flavored sitemap
- *      (`discovered_from` containing "product" — task item 8's sitemap-
- *      context signal, already persisted on every row with no schema
- *      change needed).
+ *      (`discovered_from` containing "product").
  *   3. Any other `unknown`-typed page, as a last resort.
  *
  * Tiers 2+3 together are hard-capped at MAX_UNKNOWN_PREVIEW_CANDIDATES,
- * independent of how many slots tier 1 left free — classification
- * hardening made `unknown` common and expected (see classify.ts), so this
- * never turns into "fetch a meaningful fraction of the whole site" just
- * because a source has few confidently-typed product pages yet.
- * `category`/`sale`/`sitemap`/`other`/`blocked`/`error` pages are never
- * candidates here.
+ * independent of how many slots tier 1 left free. `category`/`sale`/
+ * `sitemap`/`other`/`blocked`/`error` pages are never candidates here.
  */
 async function selectCandidatePages(dataSourceId: string, limit: number): Promise<DiscoveredPageRow[]> {
   if (limit <= 0) {
@@ -134,7 +150,6 @@ async function selectCandidatePages(dataSourceId: string, limit: number): Promis
     return taken;
   }
 
-  // Tier 1: strong product-typed candidates.
   const productResult = await getDiscoveredPages({
     dataSourceId,
     page: 1,
@@ -153,7 +168,6 @@ async function selectCandidatePages(dataSourceId: string, limit: number): Promis
     return selected;
   }
 
-  // Tier 2: unknown pages discovered via a product-flavored sitemap.
   const sitemapHintedResult = await getDiscoveredPages({
     dataSourceId,
     page: 1,
@@ -170,9 +184,6 @@ async function selectCandidatePages(dataSourceId: string, limit: number): Promis
     return selected;
   }
 
-  // Tier 3: any other unknown page, as a last resort — over-fetch slightly
-  // so filtering out rows already taken in tier 2 still leaves enough to
-  // fill the remaining budget.
   const fallbackResult = await getDiscoveredPages({
     dataSourceId,
     page: 1,
@@ -191,12 +202,8 @@ async function selectCandidatePages(dataSourceId: string, limit: number): Promis
 /**
  * Collects up to `limit` (hard-capped at MAX_PRODUCT_PREVIEW_LIMIT) page
  * previews for one retailer source, using selectCandidatePages()'s
- * priority order above. Never fetches a page that is `blocked`
- * (robots-disallowed) or `error` (a previously failed recheck), and never
- * a `category`/`sale`/`sitemap`/`other` page.
- *
- * Individual page failures (fetch, extraction, or validation) never abort
- * the batch — each page's outcome is isolated in its own ProductPreviewItem.
+ * priority order. Individual page failures (fetch, extraction, or
+ * validation) never abort the batch.
  */
 export async function collectProductPreview(target: CollectorTarget, limit: number): Promise<CollectProductPreviewResult> {
   const boundedLimit = Math.max(0, Math.min(limit, MAX_PRODUCT_PREVIEW_LIMIT));
@@ -247,63 +254,113 @@ async function collectOnePage(page: DiscoveredPageRow, target: CollectorTarget, 
       hostname: target.hostname,
       externalMerchantId: target.externalMerchantId,
     });
-    // Content-based confirmation (task item 5) — computed regardless of
-    // extraction outcome, and NEVER written back to `discovered_pages`
-    // (task item 7): this is preview-only, ephemeral output that reports
-    // discovery's own classification ALONGSIDE it, never replaces it.
-    const confirmation = confirmProductExtraction(extraction);
+    const { item, confirmation, price, reasons } = extraction;
 
-    if (!extraction.ok) {
+    if (confirmation.outcome === "not_product") {
       return {
         discoveredPageId,
         pageUrl,
         status: "extraction_failed",
         discoveryPageType,
         discoveryConfidence,
-        confirmedProduct: confirmation.confirmed,
-        confirmationReason: confirmation.reason,
+        productOutcome: confirmation.outcome,
+        confirmedProduct: false,
+        confirmationConfidence: confirmation.confirmationConfidence,
+        confirmationEvidence: confirmation.confirmationEvidence,
+        priceObservable: false,
+        currentPrice: null,
+        referencePrice: null,
+        currency: null,
+        priceReason: price.priceReason,
+        title: null,
+        sku: null,
+        identity: null,
+        availability: null,
+        brand: null,
+        imageUrl: null,
+        extractionMethod: null,
+        ingestionReady: false,
         listing: null,
-        catalogItem: null,
-        reasons: extraction.reasons,
+        reasons,
         validationIssues: [],
-        message: "No reliable product facts found on this page",
+        message: "No meaningful product evidence found on this page",
       };
     }
 
-    const listing = normalizeRetailerCatalogItem(extraction.item, {
+    const commonFields = {
+      discoveredPageId,
+      pageUrl,
+      discoveryPageType,
+      discoveryConfidence,
+      productOutcome: confirmation.outcome,
+      confirmedProduct: confirmation.confirmedProduct,
+      confirmationConfidence: confirmation.confirmationConfidence,
+      confirmationEvidence: confirmation.confirmationEvidence,
+      priceObservable: price.priceObservable,
+      currentPrice: price.currentPrice,
+      referencePrice: price.referencePrice,
+      currency: price.currency,
+      priceReason: price.priceReason,
+      title: item.title,
+      sku: item.sku,
+      identity: item.externalProductId,
+      availability: item.availability,
+      brand: item.brand,
+      imageUrl: item.imageUrl,
+      extractionMethod: item.extractionMethod,
+      reasons,
+    };
+
+    if (!price.priceObservable) {
+      // A confirmed/probable product with no observable price is
+      // MONITORED inventory, never a failure — task item 17.
+      return {
+        ...commonFields,
+        status: "monitored",
+        ingestionReady: false,
+        listing: null,
+        validationIssues: [],
+        message: null,
+      };
+    }
+
+    const listing = normalizeRetailerCatalogItem(item, price, {
       marketplaceSlug: target.marketplaceSlug,
       merchantName: target.merchantName,
     });
+
+    if (!listing) {
+      // Defensive: normalizeRetailerCatalogItem only returns null when
+      // price.currentPrice is null, already excluded by the branch above.
+      return { ...commonFields, status: "monitored", ingestionReady: false, listing: null, validationIssues: [], message: null };
+    }
+
     const validated = validateListing(listing);
 
     if (!validated.ok) {
       return {
-        discoveredPageId,
-        pageUrl,
+        ...commonFields,
         status: "validation_failed",
-        discoveryPageType,
-        discoveryConfidence,
-        confirmedProduct: confirmation.confirmed,
-        confirmationReason: confirmation.reason,
+        ingestionReady: false,
         listing: null,
-        catalogItem: extraction.item,
-        reasons: extraction.reasons,
         validationIssues: validated.issues,
         message: "Extracted data failed existing listing validation",
       };
     }
 
+    const ingestionReady = isRetailerProductIngestionReady({
+      confirmedProduct: confirmation.confirmedProduct,
+      priceObservable: price.priceObservable,
+      hasStableIdentity: true, // extract.ts always resolves at least the deterministic URL fallback
+      currency: price.currency,
+      productUrl: item.productUrl,
+    });
+
     return {
-      discoveredPageId,
-      pageUrl,
+      ...commonFields,
       status: "ok",
-      discoveryPageType,
-      discoveryConfidence,
-      confirmedProduct: confirmation.confirmed,
-      confirmationReason: confirmation.reason,
+      ingestionReady,
       listing: validated.value,
-      catalogItem: extraction.item,
-      reasons: extraction.reasons,
       validationIssues: [],
       message: null,
     };
@@ -335,10 +392,24 @@ function emptyPreview(
     status,
     discoveryPageType,
     discoveryConfidence,
+    productOutcome: "not_product",
     confirmedProduct: false,
-    confirmationReason: "Not evaluated — page could not be fetched",
+    confirmationConfidence: 0,
+    confirmationEvidence: [],
+    priceObservable: false,
+    currentPrice: null,
+    referencePrice: null,
+    currency: null,
+    priceReason: "Not evaluated",
+    title: null,
+    sku: null,
+    identity: null,
+    availability: null,
+    brand: null,
+    imageUrl: null,
+    extractionMethod: null,
+    ingestionReady: false,
     listing: null,
-    catalogItem: null,
     reasons: [],
     validationIssues: [],
     message,

@@ -1,82 +1,100 @@
 import { describe, expect, it } from "vitest";
 
-import { confirmProductExtraction } from "./confirm";
-import { extractProductFromHtml } from "./extract";
-import {
-  JSON_LD_MISSING_PRICE_HTML,
-  JSON_LD_NO_SKU_HTML,
-  JSON_LD_PRODUCT_HTML,
-  MICRODATA_ONLY_HTML,
-  NO_EVIDENCE_HTML,
-  OG_ONLY_HTML,
-  PURE_MALFORMED_JSON_LD_HTML,
-} from "./test-fixtures";
+import { confirmProduct, type ConfirmationSignals } from "./confirm";
 
-const CONTEXT = { hostname: "www.example.com", externalMerchantId: "merchant-1" };
+function signals(overrides: Partial<ConfirmationSignals> = {}): ConfirmationSignals {
+  return {
+    titlePresent: true,
+    structuredProductType: false,
+    ogTypeProduct: false,
+    strongProductUrl: false,
+    availabilityKnown: false,
+    skuPresent: false,
+    imagePresent: false,
+    ...overrides,
+  };
+}
 
-describe("confirmProductExtraction", () => {
-  it("confirms a JSON-LD Product with a valid Offer price and a SKU", () => {
-    const extraction = extractProductFromHtml(JSON_LD_PRODUCT_HTML, "https://www.example.com/product/wireless-mouse", CONTEXT);
-    const confirmation = confirmProductExtraction(extraction);
+describe("confirmProduct", () => {
+  it("confirms at high confidence for a structured Product type with a SKU", () => {
+    const result = confirmProduct(signals({ structuredProductType: true, skuPresent: true }));
 
-    expect(confirmation.confirmed).toBe(true);
+    expect(result.outcome).toBe("confirmed_product");
+    expect(result.confirmedProduct).toBe(true);
+    expect(result.confirmationConfidence).toBeGreaterThanOrEqual(0.9);
   });
 
-  it("confirms a JSON-LD Product with a valid Offer price even with no SKU (identity falls back to canonical URL)", () => {
-    const extraction = extractProductFromHtml(JSON_LD_NO_SKU_HTML, "https://www.example.com/product/desk-lamp", CONTEXT);
-    const confirmation = confirmProductExtraction(extraction);
+  it("confirms at high confidence for a structured Product type WITHOUT a SKU — SKU is never required", () => {
+    const result = confirmProduct(signals({ structuredProductType: true, skuPresent: false }));
 
-    expect(confirmation.confirmed).toBe(true);
+    expect(result.outcome).toBe("confirmed_product");
+    expect(result.confirmationConfidence).toBeGreaterThanOrEqual(0.8);
   });
 
-  it("does NOT confirm a page whose facts came only from OpenGraph/product meta tags", () => {
-    const extraction = extractProductFromHtml(OG_ONLY_HTML, "https://www.example.com/product/speaker", CONTEXT);
-    const confirmation = confirmProductExtraction(extraction);
+  it("confirms a weaker signal (og:type=product or strong URL) when corroborated by availability, SKU, or an image", () => {
+    const withAvailability = confirmProduct(signals({ ogTypeProduct: true, availabilityKnown: true }));
+    const withUrlAndSku = confirmProduct(signals({ strongProductUrl: true, skuPresent: true }));
+    const withImage = confirmProduct(signals({ ogTypeProduct: true, imagePresent: true }));
 
-    expect(confirmation.confirmed).toBe(false);
+    for (const result of [withAvailability, withUrlAndSku, withImage]) {
+      expect(result.outcome).toBe("confirmed_product");
+      expect(result.confirmationConfidence).toBeGreaterThanOrEqual(0.6);
+      expect(result.confirmationConfidence).toBeLessThan(0.85);
+    }
   });
 
-  it("does NOT confirm a page whose facts came only from the microdata/heuristic fallback", () => {
-    const extraction = extractProductFromHtml(MICRODATA_ONLY_HTML, "https://www.example.com/product/widget", CONTEXT);
-    const confirmation = confirmProductExtraction(extraction);
+  it("matches the task's own worked example: product URL + og:type=product + title + availability -> confirmed", () => {
+    const result = confirmProduct(signals({ strongProductUrl: true, ogTypeProduct: true, availabilityKnown: true }));
 
-    expect(confirmation.confirmed).toBe(false);
+    expect(result.outcome).toBe("confirmed_product");
   });
 
-  it("does NOT confirm a page with no valid current price (not ingestible yet)", () => {
-    const extraction = extractProductFromHtml(JSON_LD_MISSING_PRICE_HTML, "https://www.example.com/product/notebook", CONTEXT);
-    const confirmation = confirmProductExtraction(extraction);
+  it("is only probable — not confirmed — when a weak signal exists with a title but no corroborating signal", () => {
+    const result = confirmProduct(signals({ strongProductUrl: true }));
 
-    expect(extraction.ok).toBe(false);
-    expect(confirmation.confirmed).toBe(false);
+    expect(result.outcome).toBe("probable_product");
+    expect(result.confirmedProduct).toBe(false);
+    expect(result.confirmationConfidence).toBeGreaterThan(0);
+    expect(result.confirmationConfidence).toBeLessThan(0.6);
   });
 
-  it("does NOT confirm, and never throws, when structured data is malformed and no fallback evidence exists", () => {
-    const extraction = extractProductFromHtml(PURE_MALFORMED_JSON_LD_HTML, "https://www.example.com/some-page", CONTEXT);
+  it("matches the task's own worked example: product URL alone (no title) is NOT enough", () => {
+    const result = confirmProduct(signals({ titlePresent: false, strongProductUrl: true }));
 
-    expect(() => confirmProductExtraction(extraction)).not.toThrow();
-    expect(confirmProductExtraction(extraction).confirmed).toBe(false);
+    expect(result.outcome).toBe("not_product");
+    expect(result.confirmationConfidence).toBe(0);
   });
 
-  it("does NOT confirm a page with no product evidence at all — a safe failure, never a throw", () => {
-    const extraction = extractProductFromHtml(NO_EVIDENCE_HTML, "https://www.example.com/about-us", CONTEXT);
+  it("matches the task's own worked example: an article merely containing a product name/price is NOT enough", () => {
+    // Title present (the article has one), but no type/URL signal at all —
+    // price is never one of this function's inputs in the first place.
+    const result = confirmProduct(signals({ titlePresent: true }));
 
-    expect(() => confirmProductExtraction(extraction)).not.toThrow();
-    expect(confirmProductExtraction(extraction).confirmed).toBe(false);
+    expect(result.outcome).toBe("not_product");
   });
 
-  it("an article-shaped page (no JSON-LD Product) that merely mentions a price in text is never confirmed", () => {
-    const articleHtml = `<!doctype html><html><head><title>Best TVs of 2026</title></head><body>
-      <p>The Samsung QA65 retails for RM 3,499.00 and the LG C3 for RM 4,299.00 — both great choices.</p>
-    </body></html>`;
+  it("is not_product whenever there is no title at all, regardless of other signals", () => {
+    const result = confirmProduct(signals({ titlePresent: false, structuredProductType: true, skuPresent: true }));
 
-    const extraction = extractProductFromHtml(articleHtml, "https://www.example.com/best-tv-size-for-every-living-room/", CONTEXT);
-    const confirmation = confirmProductExtraction(extraction);
+    expect(result.outcome).toBe("not_product");
+  });
 
-    // No JSON-LD, no OG price meta, no microdata price — extraction itself
-    // finds no reliable price evidence in free body text (by design, see
-    // extract.ts's own doc: it never scans arbitrary body text for prices).
-    expect(extraction.ok).toBe(false);
-    expect(confirmation.confirmed).toBe(false);
+  it("never reports a confidence of 1 — no signal combination is ever claimed as certain", () => {
+    const combinations: ConfirmationSignals[] = [
+      signals({ structuredProductType: true, skuPresent: true }),
+      signals({ structuredProductType: true }),
+      signals({ ogTypeProduct: true, availabilityKnown: true, skuPresent: true, imagePresent: true }),
+      signals({ strongProductUrl: true }),
+    ];
+
+    for (const combination of combinations) {
+      expect(confirmProduct(combination).confirmationConfidence).toBeLessThan(1);
+    }
+  });
+
+  it("always returns a non-empty evidence list", () => {
+    for (const combination of [signals(), signals({ structuredProductType: true }), signals({ titlePresent: false })]) {
+      expect(confirmProduct(combination).confirmationEvidence.length).toBeGreaterThan(0);
+    }
   });
 });

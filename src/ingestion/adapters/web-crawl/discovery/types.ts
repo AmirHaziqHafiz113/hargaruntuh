@@ -1,0 +1,59 @@
+/**
+ * Shared contracts for retailer site discovery (Promo Discovery Phase 2).
+ * Pure types only — no database, no network.
+ */
+
+/** Matches `discovered_pages_page_type_check` in supabase/migrations/0020_retailer_discovery.sql. */
+export const PAGE_TYPES = ["unknown", "product", "category", "sale", "sitemap", "other"] as const;
+export type PageType = (typeof PAGE_TYPES)[number];
+
+/** Matches `discovered_pages_discovery_status_check`. */
+export const DISCOVERY_STATUSES = ["discovered", "blocked", "error"] as const;
+export type DiscoveryStatus = (typeof DISCOVERY_STATUSES)[number];
+
+/** Matches `discovered_pages_discovery_method_check`. */
+export const DISCOVERY_METHODS = ["root", "sitemap", "link"] as const;
+export type DiscoveryMethod = (typeof DISCOVERY_METHODS)[number];
+
+/** Pure URL-evidence classification result — see classify.ts. Never a claim about the page's actual content, since Phase 2 never fetches/parses a candidate page beyond the small set used for HTML link discovery itself. */
+export interface PageClassification {
+  pageType: PageType;
+  /** 0 (no evidence) to 1 (structural certainty, e.g. a `.xml` sitemap reference) — deliberately capped well below 1 for every content-page guess; see classify.ts's own doc. */
+  confidence: number;
+  reason: string;
+}
+
+/** One candidate URL discovery has resolved enough to persist — the input shape to the repository's upsert. */
+export interface DiscoveredPageCandidate {
+  /** As found in the source (sitemap `<loc>` text, `href` attribute, or the root URL itself) — pre-normalization. */
+  rawUrl: string;
+  normalizedUrl: string;
+  hostname: string;
+  classification: PageClassification;
+  discoveryMethod: DiscoveryMethod;
+  /** Normalized URL of the sitemap/page this was found via, or null for a run's own entry points (root, guessed/declared sitemap). */
+  discoveredFrom: string | null;
+  /** True/false when robots.txt rules were evaluated for this URL, null when unknown (robots unreachable, or never checked). */
+  robotsAllowed: boolean | null;
+  discoveryStatus: DiscoveryStatus;
+}
+
+/** A safe, small, non-fatal issue surfaced from one stage of a discovery run — never a full HTML/XML body, never a stack trace. */
+export interface DiscoveryIssue {
+  stage: "robots" | "sitemap" | "html" | "persist";
+  url: string | null;
+  message: string;
+}
+
+export interface DiscoverRetailerSiteResult {
+  /** Distinct in-scope candidate URLs this run processed (post scope/robots/asset filtering), before the maxUrlsDiscovered cap. */
+  pagesDiscovered: number;
+  pagesInserted: number;
+  pagesUpdated: number;
+  /** Candidate URLs excluded from further use because robots.txt disallows them — still recorded (discovery_status = 'blocked'), never fetched. */
+  blockedByRobots: number;
+  productCandidates: number;
+  categoryCandidates: number;
+  saleCandidates: number;
+  errors: DiscoveryIssue[];
+}

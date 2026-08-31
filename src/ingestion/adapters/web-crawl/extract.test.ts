@@ -4,16 +4,22 @@ import { extractProductFromHtml, parseMoneyAmount } from "./extract";
 import {
   DIFFERENT_CURRENCY_HTML,
   EXTERNAL_CANONICAL_HTML,
+  GENERIC_ARTICLE_WITH_PRICES_HTML,
+  GENERIC_CATEGORY_WITH_PRICES_HTML,
+  GENERIC_EMBEDDED_JSON_PRODUCT_HTML,
+  GENERIC_INSTALLMENT_HEAVY_PRODUCT_HTML,
+  GENERIC_JSONLD_WITH_PRICE_HTML,
+  GENERIC_META_NO_SKU_HTML,
+  GENERIC_MICRODATA_PRODUCT_HTML,
+  GENERIC_OPENGRAPH_PRODUCT_HTML,
+  GENERIC_OUT_OF_STOCK_NO_PRICE_HTML,
   JSON_LD_GRAPH_PRODUCT_HTML,
   JSON_LD_MISSING_PRICE_HTML,
   JSON_LD_NO_SKU_HTML,
   JSON_LD_OFFERS_ARRAY_HTML,
   JSON_LD_PRODUCT_HTML,
   MALFORMED_JSON_LD_THEN_VALID_HTML,
-  MICRODATA_ONLY_HTML,
-  MULTIPLE_UNRELATED_PRICES_HTML,
   NO_EVIDENCE_HTML,
-  OG_ONLY_HTML,
   OLD_PRICE_CLASS_HTML,
   OLD_PRICE_DEL_HTML,
   OUT_OF_STOCK_HTML,
@@ -27,151 +33,192 @@ describe("extractProductFromHtml — JSON-LD (title/price/currency/SKU/brand/ava
   it("extracts a full JSON-LD Product", () => {
     const result = extractProductFromHtml(JSON_LD_PRODUCT_HTML, PAGE_URL, CONTEXT);
 
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-
     expect(result.item.title).toBe("Wireless Mouse");
-    expect(result.item.currentPrice).toBe(99);
-    expect(result.item.currency).toBe("MYR");
+    expect(result.price.currentPrice).toBe(99);
+    expect(result.price.currency).toBe("MYR");
     expect(result.item.sku).toBe("WM-1001");
     expect(result.item.brand).toBe("Acme");
-    expect(result.item.availability).toBe("InStock");
+    expect(result.item.availability).toBe("in_stock");
     expect(result.item.imageUrl).toBe("https://www.example.com/images/wireless-mouse.jpg");
     expect(result.item.category).toBe("Electronics");
     expect(result.item.extractionMethod).toBe("json-ld");
     expect(result.item.externalProductId).toBe("WM-1001");
+    expect(result.confirmation.outcome).toBe("confirmed_product");
+    expect(result.price.status).toBe("observable");
   });
 
   it("accepts an in-scope canonical URL and uses it as productUrl", () => {
     const result = extractProductFromHtml(JSON_LD_PRODUCT_HTML, PAGE_URL, CONTEXT);
 
-    expect(result.ok && result.item.productUrl).toBe("https://www.example.com/product/wireless-mouse");
+    expect(result.item.productUrl).toBe("https://www.example.com/product/wireless-mouse");
   });
 
   it("supports @graph-wrapped Product nodes", () => {
     const result = extractProductFromHtml(JSON_LD_GRAPH_PRODUCT_HTML, "https://www.example.com/product/standing-desk", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.title).toBe("Standing Desk");
-    expect(result.ok && result.item.currentPrice).toBe(599);
-    expect(result.ok && result.item.sku).toBe("SD-2002");
+    expect(result.item.title).toBe("Standing Desk");
+    expect(result.price.currentPrice).toBe(599);
+    expect(result.item.sku).toBe("SD-2002");
   });
 
   it("supports an offers array, using the first offer with a parseable price", () => {
     const result = extractProductFromHtml(JSON_LD_OFFERS_ARRAY_HTML, "https://www.example.com/product/running-shoes", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.currentPrice).toBe(249);
-    expect(result.ok && result.item.availability).toBe("InStock");
+    expect(result.price.currentPrice).toBe(249);
+    expect(result.item.availability).toBe("in_stock");
   });
 
   it("tolerates a malformed JSON-LD script block and still uses a later valid one", () => {
     const result = extractProductFromHtml(MALFORMED_JSON_LD_THEN_VALID_HTML, "https://www.example.com/product/backpack", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.title).toBe("Backpack");
-    expect(result.ok && result.item.currentPrice).toBe(149);
+    expect(result.item.title).toBe("Backpack");
+    expect(result.price.currentPrice).toBe(149);
   });
 
   it("rejects an out-of-scope canonical URL and falls back to the discovered page URL", () => {
     const result = extractProductFromHtml(EXTERNAL_CANONICAL_HTML, "https://www.example.com/product/phone-case", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.productUrl).toBe("https://www.example.com/product/phone-case");
+    expect(result.item.productUrl).toBe("https://www.example.com/product/phone-case");
   });
 
   it("reports out-of-stock availability accurately, not as in-stock", () => {
     const result = extractProductFromHtml(OUT_OF_STOCK_HTML, "https://www.example.com/product/coffee-maker", CONTEXT);
 
-    expect(result.ok && result.item.availability).toBe("OutOfStock");
+    expect(result.item.availability).toBe("out_of_stock");
   });
 
   it("honors an explicit non-MYR currency rather than defaulting to MYR", () => {
     const result = extractProductFromHtml(DIFFERENT_CURRENCY_HTML, "https://www.example.com/product/imported-watch", CONTEXT);
 
-    expect(result.ok && result.item.currency).toBe("USD");
+    expect(result.price.currency).toBe("USD");
   });
 });
 
-describe("extractProductFromHtml — meta tag fallback", () => {
-  it("extracts title/price/currency/image from OpenGraph/product meta tags when no JSON-LD Product exists", () => {
-    const result = extractProductFromHtml(OG_ONLY_HTML, "https://www.example.com/product/speaker", CONTEXT);
+describe("extractProductFromHtml — out-of-stock without a price is a CONFIRMED product, not a failure", () => {
+  it("confirms the product and reports price as unavailable, never fabricating a price", () => {
+    const result = extractProductFromHtml(GENERIC_OUT_OF_STOCK_NO_PRICE_HTML, "https://www.example.com/product/portable-charger", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.title).toBe("Bluetooth Speaker");
-    expect(result.ok && result.item.currentPrice).toBe(129);
-    expect(result.ok && result.item.currency).toBe("MYR");
-    expect(result.ok && result.item.imageUrl).toBe("https://www.example.com/images/speaker.jpg");
-    expect(result.ok && result.item.extractionMethod).toBe("meta");
+    expect(result.confirmation.outcome).toBe("confirmed_product");
+    expect(result.confirmation.confirmedProduct).toBe(true);
+    expect(result.item.title).toBe("Portable Charger");
+    expect(result.item.sku).toBe("PC-2020");
+    expect(result.item.imageUrl).toBe("https://www.example.com/images/portable-charger.jpg");
+    expect(result.item.availability).toBe("out_of_stock");
+    expect(result.price.status).toBe("unavailable");
+    expect(result.price.priceObservable).toBe(false);
+    expect(result.price.currentPrice).toBeNull();
   });
 });
 
-describe("extractProductFromHtml — microdata/heuristic fallback", () => {
-  it("falls back to Microdata itemprop content when neither JSON-LD nor meta tags are present", () => {
-    const result = extractProductFromHtml(MICRODATA_ONLY_HTML, "https://www.example.com/product/widget", CONTEXT);
+describe("extractProductFromHtml — OpenGraph/meta strategy", () => {
+  it("confirms a product from og:type=product + meta price + availability, even with no SKU", () => {
+    const result = extractProductFromHtml(GENERIC_OPENGRAPH_PRODUCT_HTML, "https://www.example.com/random-path/usb-cable", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.title).toBe("Generic Fallback Widget");
-    expect(result.ok && result.item.currentPrice).toBe(45);
-    expect(result.ok && result.item.extractionMethod).toBe("heuristic");
+    expect(result.item.title).toBe("USB Cable");
+    expect(result.item.extractionMethod).toBe("meta");
+    expect(result.price.currentPrice).toBe(19.9);
+    expect(result.item.availability).toBe("in_stock");
+    expect(result.confirmation.outcome).toBe("confirmed_product");
+    expect(result.item.sku).toBeNull();
   });
 
-  it("fails cleanly (ok: false) when no tier has both title and price evidence", () => {
+  it("confirms via a strong /product/ URL + og:type=product + availability, with identity falling back to the canonical URL", () => {
+    const result = extractProductFromHtml(GENERIC_META_NO_SKU_HTML, "https://www.example.com/product/desk-fan", CONTEXT);
+
+    expect(result.confirmation.outcome).toBe("confirmed_product");
+    expect(result.item.sku).toBeNull();
+    expect(result.item.externalProductId).toBe("https://www.example.com/product/desk-fan");
+  });
+});
+
+describe("extractProductFromHtml — schema.org microdata strategy", () => {
+  it("recognizes an explicit itemtype=Product as a strong structured signal", () => {
+    const result = extractProductFromHtml(GENERIC_MICRODATA_PRODUCT_HTML, "https://www.example.com/product/widget", CONTEXT);
+
+    expect(result.item.title).toBe("Generic Fallback Widget");
+    expect(result.price.currentPrice).toBe(45);
+    expect(result.item.extractionMethod).toBe("microdata");
+    expect(result.confirmation.outcome).toBe("confirmed_product");
+    expect(result.confirmation.confirmationConfidence).toBeGreaterThanOrEqual(0.8);
+  });
+});
+
+describe("extractProductFromHtml — generic embedded product JSON strategy", () => {
+  it("recognizes a generically-keyed application/json block as product evidence", () => {
+    const result = extractProductFromHtml(GENERIC_EMBEDDED_JSON_PRODUCT_HTML, "https://www.example.com/some-page", CONTEXT);
+
+    expect(result.item.title).toBe("Mechanical Keyboard");
+    expect(result.item.sku).toBe("MK-3030");
+    expect(result.price.currentPrice).toBe(259);
+    expect(result.item.extractionMethod).toBe("embedded-json");
+  });
+});
+
+describe("extractProductFromHtml — not a product (task item 16 G/H)", () => {
+  it("never confirms an article that merely mentions product names/prices in body text", () => {
+    const result = extractProductFromHtml(GENERIC_ARTICLE_WITH_PRICES_HTML, "https://www.example.com/blog/top-5-budget-gadgets", CONTEXT);
+
+    expect(result.confirmation.outcome).not.toBe("confirmed_product");
+    expect(result.price.status).not.toBe("observable");
+  });
+
+  it("never confirms a category/listing page containing many product prices as a single product", () => {
+    const result = extractProductFromHtml(GENERIC_CATEGORY_WITH_PRICES_HTML, "https://www.example.com/category/headphones", CONTEXT);
+
+    expect(result.confirmation.outcome).not.toBe("confirmed_product");
+  });
+
+  it("fails cleanly (not_product) when no tier has any title/product evidence", () => {
     const result = extractProductFromHtml(NO_EVIDENCE_HTML, "https://www.example.com/about-us", CONTEXT);
 
-    expect(result.ok).toBe(false);
+    expect(result.confirmation.outcome).toBe("not_product");
   });
 
-  it("fails safely, never throwing, when JSON-LD is malformed and no other tier has evidence", () => {
+  it("never throws, even when JSON-LD is malformed and no other tier has evidence", () => {
     let result: ReturnType<typeof extractProductFromHtml> | undefined;
 
     expect(() => {
       result = extractProductFromHtml(PURE_MALFORMED_JSON_LD_HTML, "https://www.example.com/some-page", CONTEXT);
     }).not.toThrow();
 
-    expect(result?.ok).toBe(false);
+    expect(result?.confirmation.outcome).toBe("not_product");
   });
 });
 
 describe("extractProductFromHtml — price safety", () => {
-  it("never mistakes a missing price for zero — extraction fails instead", () => {
+  it("never mistakes a missing price for zero — the product can still be confirmed via structured evidence", () => {
     const result = extractProductFromHtml(JSON_LD_MISSING_PRICE_HTML, "https://www.example.com/product/notebook", CONTEXT);
 
-    expect(result.ok).toBe(false);
+    expect(result.confirmation.outcome).toBe("confirmed_product");
+    expect(result.price.status).not.toBe("observable");
+    expect(result.price.currentPrice).toBeNull();
   });
 
   it("extracts a reference price only from an explicit <del> marker", () => {
     const result = extractProductFromHtml(OLD_PRICE_DEL_HTML, "https://www.example.com/product/blender", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.currentPrice).toBe(89);
-    expect(result.ok && result.item.referencePrice).toBe(129);
+    expect(result.price.currentPrice).toBe(89);
+    expect(result.price.referencePrice).toBe(129);
   });
 
   it("extracts a reference price from an explicit old-price class", () => {
     const result = extractProductFromHtml(OLD_PRICE_CLASS_HTML, "https://www.example.com/product/toaster", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.currentPrice).toBe(59);
-    expect(result.ok && result.item.referencePrice).toBe(79);
+    expect(result.price.currentPrice).toBe(59);
+    expect(result.price.referencePrice).toBe(79);
   });
 
-  it("never treats an installment amount, shipping fee, member price, or an unrelated product's price as the reference price", () => {
-    const result = extractProductFromHtml(MULTIPLE_UNRELATED_PRICES_HTML, "https://www.example.com/product/sofa", CONTEXT);
+  it("never treats an installment amount, shipping fee, member price, or an unrelated product's price as the current or reference price", () => {
+    const result = extractProductFromHtml(GENERIC_INSTALLMENT_HEAVY_PRODUCT_HTML, "https://www.example.com/product/sofa", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.currentPrice).toBe(1999);
-    // No <del>/<s>/was-price/old-price/list-price/rrp marker exists anywhere
-    // in this fixture — every other number on the page (166.58 installment,
-    // 25.00 shipping, 1899.00 member price, 49.00 unrelated product) must
-    // never be picked up as the reference price.
-    expect(result.ok && result.item.referencePrice).toBeNull();
+    expect(result.price.currentPrice).toBe(1999);
+    expect(result.price.referencePrice).toBeNull();
   });
 
   it("leaves referencePrice null when no reference-price evidence exists at all, rather than guessing", () => {
     const result = extractProductFromHtml(JSON_LD_PRODUCT_HTML, PAGE_URL, CONTEXT);
 
-    expect(result.ok && result.item.referencePrice).toBeNull();
+    expect(result.price.referencePrice).toBeNull();
   });
 });
 
@@ -179,15 +226,14 @@ describe("extractProductFromHtml — identity", () => {
   it("prefers the explicit SKU when present", () => {
     const result = extractProductFromHtml(JSON_LD_PRODUCT_HTML, PAGE_URL, CONTEXT);
 
-    expect(result.ok && result.item.externalProductId).toBe("WM-1001");
+    expect(result.item.externalProductId).toBe("WM-1001");
   });
 
   it("falls back to the normalized canonical/page URL when no SKU exists", () => {
     const result = extractProductFromHtml(JSON_LD_NO_SKU_HTML, "https://www.example.com/product/desk-lamp", CONTEXT);
 
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.item.sku).toBeNull();
-    expect(result.ok && result.item.externalProductId).toBe("https://www.example.com/product/desk-lamp");
+    expect(result.item.sku).toBeNull();
+    expect(result.item.externalProductId).toBe("https://www.example.com/product/desk-lamp");
   });
 
   it("maps equivalent URL variants to the same identity when falling back to the URL", () => {
@@ -195,37 +241,37 @@ describe("extractProductFromHtml — identity", () => {
     const withFragment = extractProductFromHtml(JSON_LD_NO_SKU_HTML, "https://www.example.com/product/desk-lamp#reviews", CONTEXT);
     const withDefaultPort = extractProductFromHtml(JSON_LD_NO_SKU_HTML, "https://www.example.com:443/product/desk-lamp", CONTEXT);
 
-    expect(bare.ok && withFragment.ok && withDefaultPort.ok).toBe(true);
-    expect(bare.ok && bare.item.externalProductId).toBe(withFragment.ok ? withFragment.item.externalProductId : null);
-    expect(bare.ok && bare.item.externalProductId).toBe(withDefaultPort.ok ? withDefaultPort.item.externalProductId : null);
+    expect(bare.item.externalProductId).toBe(withFragment.item.externalProductId);
+    expect(bare.item.externalProductId).toBe(withDefaultPort.item.externalProductId);
+  });
+
+  it("confirms a product without requiring a SKU (task item 13)", () => {
+    const result = extractProductFromHtml(JSON_LD_NO_SKU_HTML, "https://www.example.com/product/desk-lamp", CONTEXT);
+
+    expect(result.item.sku).toBeNull();
+    expect(result.confirmation.outcome).toBe("confirmed_product");
   });
 });
 
 describe("extractProductFromHtml — confidence", () => {
-  it("is high for JSON-LD + a stable SKU", () => {
+  it("is high for a structured Product type with a stable SKU", () => {
     const result = extractProductFromHtml(JSON_LD_PRODUCT_HTML, PAGE_URL, CONTEXT);
 
-    expect(result.ok && result.item.extractionConfidence).toBeGreaterThanOrEqual(0.8);
+    expect(result.confirmation.confirmationConfidence).toBeGreaterThanOrEqual(0.8);
   });
 
-  it("is medium for JSON-LD without a SKU (URL-derived identity)", () => {
-    const result = extractProductFromHtml(JSON_LD_NO_SKU_HTML, "https://www.example.com/product/desk-lamp", CONTEXT);
+  it("is lower for structured evidence without a SKU (URL-derived identity)", () => {
+    const withSku = extractProductFromHtml(JSON_LD_PRODUCT_HTML, PAGE_URL, CONTEXT);
+    const withoutSku = extractProductFromHtml(JSON_LD_NO_SKU_HTML, "https://www.example.com/product/desk-lamp", CONTEXT);
 
-    expect(result.ok && result.item.extractionConfidence).toBeGreaterThanOrEqual(0.5);
-    expect(result.ok && result.item.extractionConfidence).toBeLessThan(0.8);
+    expect(withoutSku.confirmation.confirmationConfidence).toBeLessThan(withSku.confirmation.confirmationConfidence);
   });
 
-  it("is low for the microdata/heuristic fallback", () => {
-    const result = extractProductFromHtml(MICRODATA_ONLY_HTML, "https://www.example.com/product/widget", CONTEXT);
-
-    expect(result.ok && result.item.extractionConfidence).toBeLessThan(0.5);
-  });
-
-  it("never reports a confidence of 1 for any tier", () => {
-    for (const html of [JSON_LD_PRODUCT_HTML, OG_ONLY_HTML, MICRODATA_ONLY_HTML]) {
+  it("never reports a confidence of 1 for any strategy", () => {
+    for (const html of [JSON_LD_PRODUCT_HTML, GENERIC_OPENGRAPH_PRODUCT_HTML, GENERIC_MICRODATA_PRODUCT_HTML]) {
       const result = extractProductFromHtml(html, PAGE_URL, CONTEXT);
 
-      expect(result.ok && result.item.extractionConfidence).toBeLessThan(1);
+      expect(result.confirmation.confirmationConfidence).toBeLessThan(1);
     }
   });
 });
@@ -245,5 +291,38 @@ describe("parseMoneyAmount", () => {
 
   it("returns null for text with no number in it", () => {
     expect(parseMoneyAmount("Free shipping!")).toBeNull();
+  });
+});
+
+// Confirms the item-16 fixture list's own "(A)-(F)/(J) can be recognized
+// appropriately" summary requirement in one place.
+describe("extractProductFromHtml — cross-retailer generic fixture sweep (task item 16)", () => {
+  it.each([
+    ["JSON-LD + Offer + price", GENERIC_JSONLD_WITH_PRICE_HTML],
+    ["JSON-LD + OutOfStock + no price", GENERIC_OUT_OF_STOCK_NO_PRICE_HTML],
+    ["OpenGraph product + price meta", GENERIC_OPENGRAPH_PRODUCT_HTML],
+    ["schema.org microdata Product", GENERIC_MICRODATA_PRODUCT_HTML],
+    ["product URL + meta, no SKU", GENERIC_META_NO_SKU_HTML],
+    ["embedded structured JSON", GENERIC_EMBEDDED_JSON_PRODUCT_HTML],
+  ])("recognizes a product from: %s", (_label, html) => {
+    const result = extractProductFromHtml(html, "https://www.example.com/product/generic-item", CONTEXT);
+
+    expect(result.confirmation.outcome).not.toBe("not_product");
+  });
+
+  it.each([
+    ["article with prices", GENERIC_ARTICLE_WITH_PRICES_HTML],
+    ["category page with many prices", GENERIC_CATEGORY_WITH_PRICES_HTML],
+  ])("never confirms a single product from: %s", (_label, html) => {
+    const result = extractProductFromHtml(html, "https://www.example.com/blog/some-page", CONTEXT);
+
+    expect(result.confirmation.outcome).not.toBe("confirmed_product");
+  });
+
+  it("never mistakes a monthly installment payment for the current price", () => {
+    const result = extractProductFromHtml(GENERIC_INSTALLMENT_HEAVY_PRODUCT_HTML, "https://www.example.com/product/sofa", CONTEXT);
+
+    expect(result.price.currentPrice).toBe(1999);
+    expect(result.price.currentPrice).not.toBe(166.58);
   });
 });

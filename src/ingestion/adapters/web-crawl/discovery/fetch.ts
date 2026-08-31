@@ -1,0 +1,236 @@
+/**
+ * Controlled, SSRF-resistant fetch for site discovery. The ONE place every
+ * outbound request this feature makes goes through — robots.txt, sitemap
+ * files, and HTML fallback pages all call `safeFetchText()`, never the raw
+ * global `fetch`.
+ *
+ * Protections applied:
+ *   - timeout (AbortController, same mechanism as
+ *     src/social/providers/shared/fetch-with-timeout.ts)
+ *   - manual redirect handling: every hop's Location is re-validated with
+ *     the SAME hostname-literal check normalizeRootUrl already applies
+ *     (localhost/loopback/private-IP/disallowed-scheme), so a redirect can
+ *     never walk somewhere a direct request would have been refused
+ *   - response body capped mid-stream at `maxResponseBytes` — never
+ *     buffered in full before the check
+ *   - content-type allowlisted per caller-declared purpose
+ *   - fixed User-Agent; no cookies, no Authorization, no caller-supplied
+ *     headers of any kind
+ *   - caller supplies a `requestBudget` object it owns — this module only
+ *     decrements it and refuses to fetch once exhausted, it never resets it
+ *
+ * KNOWN, DOCUMENTED GAP — read before relying on this for anything beyond
+ * Phase 2's own discovery scope: this project runs on Cloudflare Workers
+ * (see wrangler.jsonc), whose `fetch()` gives no hook to inspect or
+ * constrain the IP address a hostname actually resolves to before — or
+ * even after — the connection is made. A hostname that passes the literal
+ * checks below (not `localhost`, not a literal private/loopback IP) can
+ * still resolve to an internal address via DNS at request time (DNS
+ * rebinding, or simply a misconfigured retailer DNS record), and this
+ * module cannot detect or prevent that. This is a genuine, currently
+ * unavoidable limitation of the runtime, not an oversight — every
+ * protection that IS achievable without a DNS/IP hook (literal-hostname
+ * rejection, scope checks, redirect re-validation, no credential/cookie
+ * forwarding) is applied here and nowhere weakened to compensate.
+ */
+
+import { CRAWLER_USER_AGENT } from "./config";
+import { isWithinSourceScope, normalizeCandidateUrl } from "./url";
+
+export interface FetchBudget {
+  /** Requests remaining in the current discovery run — see config.ts's maxRequestsPerRun. Mutated in place by spend(). */
+  remaining: number;
+}
+
+export function spend(budget: FetchBudget): boolean {
+  if (budget.remaining <= 0) {
+    return false;
+  }
+
+  budget.remaining -= 1;
+
+  return true;
+}
+
+export type SafeFetchFailureReason =
+  | "budget_exhausted"
+  | "invalid_url"
+  | "out_of_scope"
+  | "too_many_redirects"
+  | "redirect_out_of_scope"
+  | "redirect_missing_location"
+  | "timeout"
+  | "network_error"
+  | "http_error"
+  | "unsupported_content_type"
+  | "response_too_large";
+
+export type SafeFetchResult =
+  | { ok: true; url: string; contentType: string; text: string }
+  | { ok: false; reason: SafeFetchFailureReason; httpStatus?: number };
+
+export interface SafeFetchOptions {
+  /** URL to fetch — MUST already be a normalizeRootUrl-validated href (this function re-validates anyway, defense in depth). */
+  url: string;
+  /** The retailer's configured hostname — every hop (initial request and every redirect) must stay in scope for it; see url.ts's isWithinSourceScope. Pass null to skip the scope check (used for the initial robots.txt/root fetch, which IS the scope anchor itself). */
+  scopeHostname: string | null;
+  /** Content-type prefixes this request will accept (e.g. ["text/plain"] for robots.txt, ["text/xml", "application/xml"] for a sitemap). A response with any other content-type is rejected unread. */
+  acceptedContentTypes: string[];
+  budget: FetchBudget;
+  timeoutMs: number;
+  maxRedirects: number;
+  maxResponseBytes: number;
+}
+
+function isAcceptedContentType(contentType: string, accepted: string[]): boolean {
+  const lower = contentType.toLowerCase();
+
+  return accepted.some((prefix) => lower.startsWith(prefix));
+}
+
+/** Reads a response body up to `maxBytes`, aborting the read (not just flagging it after the fact) once exceeded — never buffers an oversized body in full first. */
+async function readBodyWithLimit(response: Response, maxBytes: number): Promise<{ ok: true; text: string } | { ok: false }> {
+  const contentLengthHeader = response.headers.get("content-length");
+
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false };
+    }
+  }
+
+  if (!response.body) {
+    const text = await response.text();
+
+    return text.length > maxBytes ? { ok: false } : { ok: true, text };
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+
+    if (done) {
+      break;
+    }
+
+    total += value.byteLength;
+
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+
+      return { ok: false };
+    }
+
+    chunks.push(value);
+  }
+
+  const combined = new Uint8Array(total);
+  let offset = 0;
+
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return { ok: true, text: new TextDecoder("utf-8").decode(combined) };
+}
+
+/**
+ * Fetches ONE resource (following redirects itself, manually) with every
+ * protection described in this module's own doc. Never throws.
+ */
+export async function safeFetchText(options: SafeFetchOptions): Promise<SafeFetchResult> {
+  let currentUrl = options.url;
+
+  for (let hop = 0; hop <= options.maxRedirects; hop += 1) {
+    const validated = normalizeCandidateUrl(currentUrl, currentUrl);
+
+    if (!validated.ok) {
+      return { ok: false, reason: "invalid_url" };
+    }
+
+    if (options.scopeHostname !== null && !isWithinSourceScope(validated.value.hostname, options.scopeHostname)) {
+      return { ok: false, reason: hop === 0 ? "out_of_scope" : "redirect_out_of_scope" };
+    }
+
+    if (!spend(options.budget)) {
+      return { ok: false, reason: "budget_exhausted" };
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs);
+
+    let response: Response;
+
+    try {
+      response = await fetch(validated.value.href, {
+        method: "GET",
+        redirect: "manual",
+        credentials: "omit",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": CRAWLER_USER_AGENT,
+          Accept: options.acceptedContentTypes.join(", ") || "*/*",
+        },
+      });
+    } catch (error) {
+      const isTimeout = error instanceof Error && error.name === "AbortError";
+
+      return { ok: false, reason: isTimeout ? "timeout" : "network_error" };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    // `redirect: "manual"` surfaces a redirect as an opaqueredirect-shaped
+    // response in a browser, but in the Workers/undici fetch implementation
+    // this project runs on it comes back as a normal 3xx with a readable
+    // Location header — handled explicitly rather than relying on either
+    // behavior blindly.
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+
+      if (!location) {
+        return { ok: false, reason: "redirect_missing_location" };
+      }
+
+      if (hop === options.maxRedirects) {
+        return { ok: false, reason: "too_many_redirects" };
+      }
+
+      let resolvedLocation: string;
+
+      try {
+        resolvedLocation = new URL(location, validated.value.href).href;
+      } catch {
+        return { ok: false, reason: "redirect_out_of_scope" };
+      }
+
+      currentUrl = resolvedLocation;
+      continue;
+    }
+
+    if (!response.ok) {
+      return { ok: false, reason: "http_error", httpStatus: response.status };
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+
+    if (!isAcceptedContentType(contentType, options.acceptedContentTypes)) {
+      return { ok: false, reason: "unsupported_content_type" };
+    }
+
+    const body = await readBodyWithLimit(response, options.maxResponseBytes);
+
+    if (!body.ok) {
+      return { ok: false, reason: "response_too_large" };
+    }
+
+    return { ok: true, url: validated.value.href, contentType, text: body.text };
+  }
+
+  return { ok: false, reason: "too_many_redirects" };
+}

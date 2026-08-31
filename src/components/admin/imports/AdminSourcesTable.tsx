@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { DiscoverSiteButton } from "@/components/admin/imports/DiscoverSiteButton";
 import { ManageSourceScheduleControls } from "@/components/admin/imports/ManageSourceScheduleControls";
 import { RunSourceButton } from "@/components/admin/imports/RunSourceButton";
 import { Badge } from "@/components/ui/Badge";
@@ -9,6 +10,12 @@ import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminSourceHealth, AdminSourceRow } from "@/lib/admin/imports/types";
 import { formatDateTime } from "@/lib/format";
 import { checkSourcePreconditions, type SourcePreconditionFailure } from "@/operations/imports/preconditions";
+import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
+
+/** Friendlier label for a raw `source_type` value, shown instead of it — today only `web-crawl` (Promo Discovery) has a nicer name; every other type still renders its raw value, unchanged. */
+const SOURCE_TYPE_LABEL: Partial<Record<string, string>> = {
+  [WEB_CRAWL_SOURCE_TYPE]: "Website",
+};
 
 /** Maps the 6-value admin source-health vocabulary onto the shared status-badge tones (src/lib/admin/status-badge.ts). */
 const HEALTH_STATUS_KEY: Record<AdminSourceHealth, string> = {
@@ -49,6 +56,11 @@ const SCHEDULING_CAPABILITY_LABEL: Record<SourceSchedulingCapabilityReason, stri
   scheduling_not_allowed: "Manual development source — scheduling unavailable",
 };
 
+/** Only ever true for a value this admin area itself wrote via src/operations/retailers/url.ts, which accepts nothing but http(s) — checked again here anyway before ever rendering it as a link, never trusting stored data by itself. */
+function isSafeHttpUrl(value: string): boolean {
+  return value.startsWith("https://") || value.startsWith("http://");
+}
+
 interface AdminSourcesTableProps {
   sources: AdminSourceRow[];
   /** Whether the CURRENTLY SIGNED-IN admin is super_admin — drives whether schedule mutation controls render at all. Never used as the actual authorization boundary: every action re-checks requireAdmin() + the role itself, server-side. */
@@ -78,11 +90,12 @@ interface AdminSourcesTableProps {
 export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTableProps) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[1900px] text-left text-sm">
+      <table className="w-full min-w-[2100px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
             <th scope="col" className="py-2 pr-4 font-medium">Source</th>
             <th scope="col" className="py-2 pr-4 font-medium">Marketplace</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Root URL</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
             <th scope="col" className="py-2 pr-4 font-medium">Health</th>
             <th scope="col" className="py-2 pr-4 font-medium">Last Run</th>
@@ -114,9 +127,27 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
                   >
                     {source.name}
                   </Link>
-                  <p className="text-xs text-ink-500">{source.sourceType}</p>
+                  <p className="text-xs text-ink-500">{SOURCE_TYPE_LABEL[source.sourceType] ?? source.sourceType}</p>
                 </td>
                 <td className="py-2.5 pr-4 text-ink-500">{source.marketplaceName ?? "—"}</td>
+                <td className="max-w-56 truncate py-2.5 pr-4 text-xs text-ink-500">
+                  {source.rootUrl ? (
+                    isSafeHttpUrl(source.rootUrl) ? (
+                      <a
+                        href={source.rootUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="truncate hover:text-brand-600 hover:underline"
+                      >
+                        {source.rootUrl}
+                      </a>
+                    ) : (
+                      source.rootUrl
+                    )
+                  ) : (
+                    "—"
+                  )}
+                </td>
                 <td className="py-2.5 pr-4">
                   <span className={source.isActive ? "font-medium text-save-600" : "font-medium text-ink-400"}>
                     {source.isActive ? "Active" : "Inactive"}
@@ -181,7 +212,21 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
                   )}
                 </td>
                 <td className="py-2.5">
-                  {capabilityFailure === null ? (
+                  {source.sourceType === WEB_CRAWL_SOURCE_TYPE ? (
+                    source.rootUrl ? (
+                      <div className="space-y-1.5">
+                        <DiscoverSiteButton sourceId={source.sourceId} sourceName={source.name} />
+                        <Link
+                          href={`/admin/sources/${source.sourceId}/discovery`}
+                          className="block text-[11px] font-semibold text-brand-600 underline"
+                        >
+                          View Discovered Pages
+                        </Link>
+                      </div>
+                    ) : (
+                      <p className="max-w-40 text-[11px] text-ink-400">Configuration incomplete</p>
+                    )
+                  ) : capabilityFailure === null ? (
                     <RunSourceButton sourceId={source.sourceId} sourceName={source.name} />
                   ) : (
                     <p className="max-w-40 text-[11px] text-ink-400">

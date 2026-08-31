@@ -1,51 +1,102 @@
 /**
- * Content-based product confirmation (task item 5) — the distinction
- * between "the URL LOOKS like it might be a product" (discovery/classify.ts,
- * evidence-free of page content) and "extraction found CREDIBLE evidence
- * this page actually IS a product" (this module, reusing the Phase 3
- * extractor's own result).
+ * Product-page confirmation (task item A/2) — pure, multi-signal, and
+ * DELIBERATELY independent of price: a page is (or isn't) a real product
+ * based on structural evidence alone. This is what fixes the root problem
+ * a real cross-retailer test exposed — see extract.ts's own doc for the
+ * full story — where "no valid price" used to mean "not a product" even
+ * for a genuine, confirmed out-of-stock listing.
  *
- * A page is a CONFIRMED PRODUCT only when extraction succeeded via the
- * `json-ld` tier — the one tier that, by extract.ts's own construction,
- * only ever succeeds when a schema.org/JSON-LD `Product` node AND a valid
- * `Offer` price were both found (see extract.ts's tier-1 logic). SKU is
- * NOT required for confirmation (extract.ts's json-ld tier already falls
- * back to a canonical-URL identity without one) — but a confirmation DOES
- * carry the same confidence tiering extract.ts already computes (0.9 with
- * a SKU/productID, 0.6 without one), so a confirmed product's caller can
- * still tell which evidence backed it.
+ * Every signal here is STRUCTURAL (a type declaration, a URL shape, a
+ * presence/absence check) — never raw price text. "Article containing a
+ * product name/price" and "category page containing many product prices"
+ * both correctly fail to confirm here, because price is never one of the
+ * inputs at all.
  *
- * `meta`/`heuristic` tier extractions are deliberately NOT confirmations —
- * OpenGraph tags and microdata are real signals (Phase 3 still extracts
- * from them), but they are not the schema.org Product+Offer evidence this
- * task's confirmation bar specifically requires. An article that merely
- * mentions a product/price in its text, with no JSON-LD Product node, is
- * exactly the case this is designed to keep OUT of "confirmed".
+ * Confidence tiers (task item 2's own worked examples):
+ *
+ *   0.85–0.95  confirmed_product — an explicit STRUCTURED product-type
+ *              declaration (JSON-LD `@type: Product` or schema.org
+ *              microdata `itemtype=".../Product"`) was found. +0.1 when a
+ *              SKU/productID also exists, capped at 0.95 — this is the
+ *              strongest evidence a static page can offer, but even this
+ *              is never asserted as certain.
+ *   0.7        confirmed_product — no structured type declaration, but a
+ *              WEAKER type signal (`og:type=product`) or a strong
+ *              `/product/`-shaped URL is corroborated by at least one
+ *              supporting signal (availability known, SKU present, or a
+ *              product image found) alongside a title. Task's own worked
+ *              example: "Product URL + og:type=product + product title +
+ *              availability -> potentially strong enough".
+ *   0.4        probable_product — a weak type signal or strong product URL
+ *              with a title, but NO corroborating signal at all. Not
+ *              confident enough to confirm, not nothing either.
+ *   0          not_product — no title at all, OR no type/URL signal
+ *              whatsoever. Task's own examples: "Product URL alone -> NOT
+ *              enough" (no title); "article mentioning a product ->
+ *              NOT enough" (title present, but no type/URL signal).
  */
 
-import type { ExtractPageResult } from "./types";
+import type { ProductConfirmation, ProductOutcome } from "./types";
 
-export interface ProductConfirmation {
-  confirmed: boolean;
-  reason: string;
+export interface ConfirmationSignals {
+  titlePresent: boolean;
+  /** JSON-LD `@type: Product` or schema.org microdata `itemtype=".../Product"` — an explicit, structured "this IS a product" declaration. */
+  structuredProductType: boolean;
+  /** `<meta property="og:type" content="product">` — a real but weaker type declaration than structured data. */
+  ogTypeProduct: boolean;
+  /** discovery/classify.ts's own strong `/product/`, `/products/`, `/p/` URL evidence for this exact page. */
+  strongProductUrl: boolean;
+  availabilityKnown: boolean;
+  skuPresent: boolean;
+  imagePresent: boolean;
 }
 
-export function confirmProductExtraction(extraction: ExtractPageResult): ProductConfirmation {
-  if (!extraction.ok) {
-    return { confirmed: false, reason: "Extraction failed — no reliable title/price evidence found" };
+const STRUCTURED_BASE_CONFIDENCE = 0.85;
+const STRUCTURED_WITH_SKU_CONFIDENCE = 0.95;
+const CORROBORATED_WEAK_SIGNAL_CONFIDENCE = 0.7;
+const PROBABLE_CONFIDENCE = 0.4;
+
+function result(outcome: ProductOutcome, confidence: number, evidence: string[]): ProductConfirmation {
+  return { outcome, confirmedProduct: outcome === "confirmed_product", confirmationConfidence: confidence, confirmationEvidence: evidence };
+}
+
+export function confirmProduct(signals: ConfirmationSignals): ProductConfirmation {
+  if (!signals.titlePresent) {
+    return result("not_product", 0, ["No product title could be determined"]);
   }
 
-  if (extraction.item.extractionMethod !== "json-ld") {
-    return {
-      confirmed: false,
-      reason: `Extraction used the "${extraction.item.extractionMethod}" tier, not a schema.org/JSON-LD Product + Offer — not confident enough to confirm`,
-    };
+  if (signals.structuredProductType) {
+    const evidence = ["Explicit structured Product type declaration (JSON-LD or schema.org microdata)"];
+
+    if (signals.skuPresent) {
+      evidence.push("SKU/productID present");
+
+      return result("confirmed_product", STRUCTURED_WITH_SKU_CONFIDENCE, evidence);
+    }
+
+    return result("confirmed_product", STRUCTURED_BASE_CONFIDENCE, evidence);
   }
 
-  return {
-    confirmed: true,
-    reason: extraction.item.sku
-      ? "JSON-LD Product node with a valid Offer price and a retailer SKU"
-      : "JSON-LD Product node with a valid Offer price (identity fell back to the canonical URL)",
-  };
+  const weakTypeSignal = signals.ogTypeProduct || signals.strongProductUrl;
+
+  if (weakTypeSignal) {
+    const evidence: string[] = [];
+
+    if (signals.ogTypeProduct) evidence.push("og:type=product declared");
+    if (signals.strongProductUrl) evidence.push("Strong /product/-shaped URL");
+
+    const supporting: string[] = [];
+
+    if (signals.availabilityKnown) supporting.push("availability signal present");
+    if (signals.skuPresent) supporting.push("SKU present");
+    if (signals.imagePresent) supporting.push("product image present");
+
+    if (supporting.length > 0) {
+      return result("confirmed_product", CORROBORATED_WEAK_SIGNAL_CONFIDENCE, [...evidence, ...supporting]);
+    }
+
+    return result("probable_product", PROBABLE_CONFIDENCE, [...evidence, "no corroborating signal (availability/SKU/image) found"]);
+  }
+
+  return result("not_product", 0, ["No structured product-type, og:type=product, or strong product-URL evidence found"]);
 }
