@@ -6,6 +6,8 @@
 
 export { evaluateDeals } from "./evaluate";
 export { assessDeal, findPreviousDistinctPrice } from "./score";
+export { applyDealEvaluationPolicy, getDealEvaluationPolicy } from "./source-policy";
+export type { DealEvaluationPolicy } from "./source-policy";
 export {
   DEAL_ALGORITHM_VERSION,
   dealActivation,

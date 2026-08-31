@@ -80,7 +80,7 @@ describe("resolveAdapterForSource — existing static sources unchanged", () => 
 });
 
 describe("resolveAdapterForSource — dynamic web-crawl resolution", () => {
-  it("resolves a web-crawl source with no static entry to the generic adapter, with deal evaluation disallowed", async () => {
+  it("resolves a web-crawl source with no static entry to the generic adapter, with deal evaluation allowed (Phase 5 — automatic ACTIVATION is a separate, per-listing decision in src/deals/source-policy.ts)", async () => {
     checkWebCrawlMonitoringReadinessMock.mockResolvedValue({
       status: "ready",
       configuration: { version: 1, rootUrl: "https://www.example.com/", hostname: "www.example.com" },
@@ -99,7 +99,7 @@ describe("resolveAdapterForSource — dynamic web-crawl resolution", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    expect(result.dealEvaluationAllowed).toBe(false);
+    expect(result.dealEvaluationAllowed).toBe(true);
 
     result.createAdapter();
     expect(createWebCrawlAdapterMock).toHaveBeenCalledWith(

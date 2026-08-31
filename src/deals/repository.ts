@@ -61,7 +61,7 @@ function toNullableNumber(value: unknown): number | null {
 export async function loadActiveListings(): Promise<ListingForEvaluation[]> {
   const { data, error } = await supabaseAdmin
     .from("listings")
-    .select("id, current_price, rating, review_count")
+    .select("id, marketplace_id, current_price, rating, review_count")
     .eq("is_active", true);
 
   if (error) {
@@ -70,6 +70,7 @@ export async function loadActiveListings(): Promise<ListingForEvaluation[]> {
 
   const rows = (data ?? []) as Array<{
     id: string;
+    marketplace_id: string;
     current_price: number | string;
     rating: number | string | null;
     review_count: number | null;
@@ -77,10 +78,43 @@ export async function loadActiveListings(): Promise<ListingForEvaluation[]> {
 
   return rows.map((row) => ({
     listingId: row.id,
+    marketplaceId: row.marketplace_id,
     currentPrice: toNumber(row.current_price),
     rating: toNullableNumber(row.rating),
     reviewCount: toNullableNumber(row.review_count),
   }));
+}
+
+/**
+ * `marketplace_id` values belonging to a `web-crawl` `data_sources` row —
+ * used only to decide, per listing, whether automatic deal activation is
+ * allowed (see source-policy.ts). Loaded ONCE per evaluation pass, not per
+ * listing — the same "load once, index in JS" shape src/ingestion/ingest.ts
+ * already uses for `loadMarketplaceIds()`/`loadCategoryIds()`.
+ *
+ * The literal `"web-crawl"` here must match
+ * `WEB_CRAWL_SOURCE_TYPE` (src/operations/retailers/types.ts) — not
+ * imported directly to avoid src/deals/* depending on a specific
+ * retailer-onboarding feature module; the two are kept in sync by the tests
+ * for each.
+ */
+export async function loadWebCrawlMarketplaceIds(): Promise<Set<string>> {
+  const { data, error } = await supabaseAdmin
+    .from("data_sources")
+    .select("marketplace_id")
+    .eq("source_type", "web-crawl");
+
+  if (error) {
+    fail("web-crawl marketplace lookup failed", error);
+  }
+
+  const rows = (data ?? []) as Array<{ marketplace_id: string | null }>;
+
+  return new Set(
+    rows
+      .map((row) => row.marketplace_id)
+      .filter((marketplaceId): marketplaceId is string => marketplaceId !== null)
+  );
 }
 
 /**

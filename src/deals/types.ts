@@ -47,6 +47,8 @@ export interface PriceObservation {
 /** The listing fields the engine needs. Nothing else is read. */
 export interface ListingForEvaluation {
   listingId: string;
+  /** Which `marketplaces` row this listing belongs to — used only to decide the source's deal evaluation policy (see source-policy.ts), never for scoring itself. */
+  marketplaceId: string;
   currentPrice: number;
   rating: number | null;
   reviewCount: number | null;

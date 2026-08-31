@@ -16,11 +16,15 @@
  * today via src/operations/scheduler/run-due-sources.ts). The caller owns
  * authentication and presentation; this module owns execution only.
  *
- * `dealEvaluationAllowed` (from the resolved adapter) is what keeps Phase
- * 4 web-crawl monitoring from ever calling `evaluateDeals()` — a
- * dynamically-resolved web-crawl adapter always reports it `false`; every
- * statically registered source (Shopee, fixture) reports it `true`,
- * exactly matching this function's PRE-EXISTING behavior for them.
+ * `dealEvaluationAllowed` (from the resolved adapter) decides whether
+ * `evaluateDeals()` runs at all after this import. As of Phase 5, a
+ * dynamically-resolved web-crawl adapter reports this `true` — the same as
+ * every statically registered source (Shopee, fixture) — so a successful
+ * website collection now feeds the deal engine too. This flag is NOT what
+ * keeps a qualifying website price drop from auto-activating, though: that
+ * is a separate, per-listing decision evaluateDeals() itself makes (see
+ * src/deals/source-policy.ts), because one evaluation pass walks every
+ * active listing across every source, not just the one that just imported.
  *
  * Server-only: touches `supabaseAdmin`, the ingestion engine, and the deal
  * evaluator, all of which are themselves server-only.

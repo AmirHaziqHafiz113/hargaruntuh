@@ -7,6 +7,14 @@
  * Detection is based on Cheapskit's OWN observations. `listings.original_price`
  * is never consulted here: a marketplace's "was" price is a claim, not evidence,
  * and may later serve as supporting context but not as the reference price.
+ * This already applies identically to every source, web-crawl included — Phase
+ * 5 needed no change here.
+ *
+ * Phase 5: a web-crawl-sourced listing may now qualify a deal exactly like
+ * any other, but source-policy.ts's DealEvaluationPolicy keeps it from ever
+ * auto-activating — it lands as `candidate` and waits for Phase 6
+ * verification, even at a score that would otherwise go straight to
+ * `active`. Every other source's behavior is unchanged.
  *
  * Server-only: reaches the database through repository.ts.
  */
@@ -20,9 +28,11 @@ import {
   findExistingDeal,
   loadActiveListings,
   loadRecentPriceHistory,
+  loadWebCrawlMarketplaceIds,
   upsertQualifyingDeal,
 } from "./repository";
 import { assessDeal, findPreviousDistinctPrice } from "./score";
+import { applyDealEvaluationPolicy, getDealEvaluationPolicy, type DealEvaluationPolicy } from "./source-policy";
 import type {
   DealEvaluationIssue,
   DealEvaluationResult,
@@ -57,9 +67,17 @@ interface Tally {
  * the clean integration point (task section 3): it runs only after
  * upsertQualifyingDeal() has actually succeeded, so a deal that failed to
  * write is never queued for social either.
+ *
+ * `policy` (source-policy.ts) is applied to the ALREADY-qualifying status
+ * below, downgrading `active` to `candidate` for a web-crawl-sourced
+ * listing. Because that downgrade happens BEFORE the `status === "active"`
+ * check that feeds `activatedDeals`, a website candidate can never reach
+ * `activatedDeals` and therefore can never generate an automatic social
+ * candidate either (task section 7) — no separate check needed there.
  */
 async function evaluateListing(
   listing: ListingForEvaluation,
+  policy: DealEvaluationPolicy,
   tally: Tally,
   activatedDeals: ActivatedDealForAutoSocial[]
 ): Promise<void> {
@@ -114,7 +132,7 @@ async function evaluateListing(
     return;
   }
 
-  const status = assessment.status ?? "candidate";
+  const status = applyDealEvaluationPolicy(assessment.status ?? "candidate", policy);
 
   const dealId = await upsertQualifyingDeal(
     {
@@ -176,9 +194,10 @@ export async function evaluateDeals(): Promise<DealEvaluationResult> {
   const activatedDeals: ActivatedDealForAutoSocial[] = [];
 
   let listings: ListingForEvaluation[];
+  let webCrawlMarketplaceIds: Set<string>;
 
   try {
-    listings = await loadActiveListings();
+    [listings, webCrawlMarketplaceIds] = await Promise.all([loadActiveListings(), loadWebCrawlMarketplaceIds()]);
   } catch (error) {
     errors.push({
       listingId: null,
@@ -199,7 +218,9 @@ export async function evaluateDeals(): Promise<DealEvaluationResult> {
 
   for (const listing of listings) {
     try {
-      await evaluateListing(listing, tally, activatedDeals);
+      const policy = getDealEvaluationPolicy(webCrawlMarketplaceIds.has(listing.marketplaceId));
+
+      await evaluateListing(listing, policy, tally, activatedDeals);
     } catch (error) {
       errors.push({
         listingId: listing.listingId,

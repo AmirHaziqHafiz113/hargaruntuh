@@ -50,8 +50,8 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("runRegisteredSource — deal-evaluation isolation (task item 7)", () => {
-  it("never calls evaluateDeals() for a dynamically-resolved web-crawl source, even on a successful import", async () => {
+describe("runRegisteredSource — dealEvaluationAllowed mechanism (generic, source-agnostic)", () => {
+  it("never calls evaluateDeals() when the resolved adapter reports dealEvaluationAllowed: false, even on a successful import — the general run-source.ts mechanism, exercised here with a hypothetical not-yet-trusted source", async () => {
     mockSourceRow({
       id: "s1",
       slug: "example-retailer-site",
@@ -100,7 +100,7 @@ describe("runRegisteredSource — deal-evaluation isolation (task item 7)", () =
     expect(result.status === "ok" && result.dealEvaluation.status).toBe("succeeded");
   });
 
-  it("never calls evaluateDeals() for a web-crawl source even when the import itself fails", async () => {
+  it("never calls evaluateDeals() when dealEvaluationAllowed is false and the import itself fails", async () => {
     mockSourceRow({
       id: "s3",
       slug: "example-retailer-site",
@@ -157,6 +157,55 @@ describe("runRegisteredSource — deal-evaluation isolation (task item 7)", () =
     expect(result).toEqual({ status: "error", reason: "source_not_configured", inFlightRunId: null });
     expect(runIngestionMock).not.toHaveBeenCalled();
     expect(recordOperationalEventMock).toHaveBeenCalledWith(expect.objectContaining({ eventType: "source_not_configured" }));
+  });
+});
+
+describe("runRegisteredSource — Phase 5: web-crawl deal evaluation is now allowed", () => {
+  it("invokes evaluateDeals() after a successful web-crawl ingestion — dynamic-registry.ts now reports dealEvaluationAllowed: true for web-crawl", async () => {
+    mockSourceRow({
+      id: "s6",
+      slug: "example-retailer-site",
+      name: "Example Retailer",
+      is_active: true,
+      source_type: "web-crawl",
+      configuration: {},
+      marketplace_id: "m1",
+    });
+    resolveAdapterForSourceMock.mockResolvedValue({
+      ok: true,
+      createAdapter: () => ({ sourceSlug: "example-retailer-site", load: vi.fn(), normalize: vi.fn() }),
+      dealEvaluationAllowed: true,
+    });
+    runIngestionMock.mockResolvedValue(SUCCEEDED_INGESTION);
+    evaluateDealsMock.mockResolvedValue({ evaluated: 1, qualifying: 1, activated: 0, candidates: 1, expired: 0, unchanged: 0, errors: [] });
+
+    const result = await runRegisteredSource("s6");
+
+    expect(result.status).toBe("ok");
+    expect(evaluateDealsMock).toHaveBeenCalledTimes(1);
+    expect(result.status === "ok" && result.dealEvaluation.status).toBe("succeeded");
+  });
+
+  it("does not invoke evaluateDeals() when the web-crawl import itself fails, even though dealEvaluationAllowed is now true", async () => {
+    mockSourceRow({
+      id: "s7",
+      slug: "example-retailer-site",
+      name: "Example Retailer",
+      is_active: true,
+      source_type: "web-crawl",
+      configuration: {},
+      marketplace_id: "m1",
+    });
+    resolveAdapterForSourceMock.mockResolvedValue({
+      ok: true,
+      createAdapter: () => ({ sourceSlug: "example-retailer-site", load: vi.fn(), normalize: vi.fn() }),
+      dealEvaluationAllowed: true,
+    });
+    runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, status: "failed", errorCount: 1 });
+
+    await runRegisteredSource("s7");
+
+    expect(evaluateDealsMock).not.toHaveBeenCalled();
   });
 });
 

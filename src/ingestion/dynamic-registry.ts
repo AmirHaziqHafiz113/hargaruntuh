@@ -58,7 +58,16 @@ export type DynamicResolution =
   | {
       ok: true;
       createAdapter: () => IngestionAdapter;
-      /** task item 7: Phase 4 web-crawl monitoring must never trigger evaluateDeals(). Always false for the dynamic web-crawl path; always true for a statically registered source (unchanged marketplace behavior). */
+      /**
+       * Phase 5: a successful web-crawl import now DOES trigger
+       * evaluateDeals() — always true here, same as a statically registered
+       * source. This only controls whether the evaluator RUNS at all after
+       * this import; it is NOT what keeps a qualifying website deal from
+       * auto-activating. That is a separate, per-listing decision made
+       * inside evaluateDeals() itself (src/deals/source-policy.ts), because
+       * one evaluation pass walks every active listing across every source
+       * regardless of which import just triggered it.
+       */
       dealEvaluationAllowed: boolean;
     }
   | { ok: false; reason: DynamicResolutionFailureReason };
@@ -121,7 +130,7 @@ async function resolveWebCrawlAdapter(source: DynamicSourceInput): Promise<Dynam
     ok: true,
     createAdapter: () =>
       createWebCrawlAdapter({ sourceSlug: source.slug, target, limit: MAX_PRODUCT_PAGES_PER_MONITORING_RUN }),
-    dealEvaluationAllowed: false,
+    dealEvaluationAllowed: true,
   };
 }
 
