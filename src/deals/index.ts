@@ -8,6 +8,16 @@ export { evaluateDeals } from "./evaluate";
 export { assessDeal, findPreviousDistinctPrice } from "./score";
 export { applyDealEvaluationPolicy, getDealEvaluationPolicy } from "./source-policy";
 export type { DealEvaluationPolicy } from "./source-policy";
+export { verifyWebsiteDealCandidate } from "./verify-website-candidate";
+export type {
+  VerificationEligibilityFailureReason,
+  VerificationFacts,
+  VerificationOutcome,
+  VerificationResult,
+  VerifyWebsiteDealCandidateResult,
+} from "./verify-website-candidate";
+/** `loadWebCrawlMarketplaceIds` is also reused by the admin deals list (src/lib/admin/deals/queries.ts) to know which rows to show a "Verify Deal" action for. */
+export { loadWebCrawlMarketplaceIds } from "./repository";
 export {
   DEAL_ALGORITHM_VERSION,
   dealActivation,

@@ -31,5 +31,14 @@ export type {
  * an already-claimed run — finalizing it (finishImportRun). See
  * src/operations/retailers/collect-runner.ts and
  * src/operations/scheduler/run-queued-manual-collections.ts.
+ *
+ * `persistListing`/`insertPriceHistory`/`resolveMerchantId` are exported for
+ * the ONE Phase 6 case that needs the real persistence path directly rather
+ * than through a full IngestionAdapter/runIngestion() pass: website deal
+ * verification finding the price has moved even further since the
+ * candidate was created (src/deals/verify-website-candidate.ts) — reusing
+ * these exact functions is what "record/update price through the existing
+ * ingestion path" means; a second write path is never built for this.
  */
-export { claimQueuedImportRun, createQueuedImportRun, finishImportRun } from "./repository";
+export { claimQueuedImportRun, createQueuedImportRun, finishImportRun, insertPriceHistory, persistListing, resolveMerchantId } from "./repository";
+export type { MerchantInput, PersistListingContext, PersistListingResult } from "./repository";

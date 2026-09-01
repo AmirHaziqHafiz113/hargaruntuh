@@ -370,3 +370,229 @@ export async function expireDeal(deal: ExistingDealRow): Promise<void> {
     fail("deal expiry failed", error);
   }
 }
+
+// -----------------------------------------------------------------------------
+// Website deal verification (Phase 6) — reads/writes ADDED to the existing
+// deals repository, never a second table. See src/deals/verify-website-candidate.ts
+// for the orchestration that uses these.
+// -----------------------------------------------------------------------------
+
+/**
+ * Everything verifyWebsiteDealCandidate() needs about ONE candidate deal,
+ * loaded fresh (never trusted from a stale admin page render). Returns null
+ * when the deal doesn't exist, its listing chain doesn't resolve, or the
+ * listing has no `data_sources` row at all (should not happen for a
+ * web-crawl-sourced listing, but this function never assumes it).
+ *
+ * The literal `"web-crawl"` mirrors the same soft-coupling already used by
+ * loadWebCrawlMarketplaceIds() above — kept in sync by each module's own
+ * tests, not a shared import, so src/deals/* never depends on the retailer
+ * onboarding feature module.
+ */
+export interface WebsiteCandidateForVerification {
+  dealId: string;
+  dealStatus: string;
+  managementSource: ManagementSource;
+  /** Passed straight through to expireDeal() (ExistingDealRow.startsAt) if verification determines the price has recovered — expireDeal() itself never reads it, but the shared type requires it. */
+  dealStartsAt: string;
+  dealCurrentPrice: number;
+  /** Cheapskit's own previously observed price this candidate was created from — `deals.reference_price`. Never the retailer's RRP. */
+  previousObservedPrice: number | null;
+  listingId: string;
+  listingIsActive: boolean;
+  listingExternalProductId: string;
+  listingProductUrl: string;
+  listingCurrency: string;
+  rating: number | null;
+  reviewCount: number | null;
+  marketplaceId: string;
+  marketplaceSlug: string;
+  marketplaceName: string;
+  sourceType: string;
+  sourceIsActive: boolean;
+  /** `data_sources.configuration` — parsed by the caller via checkWebCrawlSourceReadiness, same as everywhere else this column is read. */
+  sourceConfiguration: unknown;
+}
+
+interface RawVerificationDealRow {
+  id: string;
+  status: string;
+  management_source: ManagementSource;
+  starts_at: string;
+  current_price: number | string;
+  reference_price: number | string | null;
+  listing: {
+    id: string;
+    is_active: boolean;
+    external_product_id: string;
+    product_url: string;
+    currency: string;
+    rating: number | string | null;
+    review_count: number | null;
+    marketplace: { id: string; slug: string; name: string } | null;
+  } | null;
+}
+
+interface RawSourceRow {
+  source_type: string;
+  is_active: boolean;
+  configuration: unknown;
+}
+
+export async function loadWebsiteCandidateForVerification(
+  dealId: string
+): Promise<WebsiteCandidateForVerification | null> {
+  const { data, error } = await supabaseAdmin
+    .from("deals")
+    .select(
+      `
+        id,
+        status,
+        management_source,
+        starts_at,
+        current_price,
+        reference_price,
+        listing:listings!inner (
+          id,
+          is_active,
+          external_product_id,
+          product_url,
+          currency,
+          rating,
+          review_count,
+          marketplace:marketplaces!inner ( id, slug, name )
+        )
+      `
+    )
+    .eq("id", dealId)
+    .maybeSingle();
+
+  if (error) {
+    fail("verification candidate lookup failed", error);
+  }
+
+  if (!data) {
+    return null;
+  }
+
+  const row = data as unknown as RawVerificationDealRow;
+
+  if (!row.listing || !row.listing.marketplace) {
+    return null;
+  }
+
+  const { data: sourceData, error: sourceError } = await supabaseAdmin
+    .from("data_sources")
+    .select("source_type, is_active, configuration")
+    .eq("marketplace_id", row.listing.marketplace.id)
+    .maybeSingle();
+
+  if (sourceError) {
+    fail("verification source lookup failed", sourceError);
+  }
+
+  if (!sourceData) {
+    return null;
+  }
+
+  const source = sourceData as RawSourceRow;
+
+  return {
+    dealId: row.id,
+    dealStatus: row.status,
+    managementSource: row.management_source,
+    dealStartsAt: row.starts_at,
+    dealCurrentPrice: toNumber(row.current_price),
+    previousObservedPrice: toNullableNumber(row.reference_price),
+    listingId: row.listing.id,
+    listingIsActive: row.listing.is_active,
+    listingExternalProductId: row.listing.external_product_id,
+    listingProductUrl: row.listing.product_url,
+    listingCurrency: row.listing.currency,
+    rating: toNullableNumber(row.listing.rating),
+    reviewCount: toNullableNumber(row.listing.review_count),
+    marketplaceId: row.listing.marketplace.id,
+    marketplaceSlug: row.listing.marketplace.slug,
+    marketplaceName: row.listing.marketplace.name,
+    sourceType: source.source_type,
+    sourceIsActive: source.is_active,
+    sourceConfiguration: source.configuration,
+  };
+}
+
+/**
+ * The facts promoteVerifiedCandidateToActive() needs to hand to
+ * autoQueueSocialCandidatesForActivatedDeals() — the SAME shared social
+ * helper evaluateDeals() already calls, reused here rather than duplicated
+ * (task item 8/9).
+ */
+export interface PromotedDealForSocial {
+  dealId: string;
+  score: number;
+  discountPercent: number | null;
+  savingsAmount: number | null;
+  currentPrice: number;
+  referencePrice: number | null;
+}
+
+/**
+ * Atomically promotes a candidate to `active`, CONDITIONAL on it still being
+ * `candidate` AND still `management_source = 'automated'` — the race-safe
+ * guard: if an admin manually moderated it (or it was already promoted by a
+ * concurrent verification) in the gap between the eligibility read and this
+ * write, zero rows match and this returns null rather than overwriting
+ * whatever it became. `management_source` stays `'automated'` (never
+ * flipped to `'manual'`) so the promoted deal is indistinguishable from a
+ * normally-automated activation to the social pipeline — see
+ * queue-service.ts's own policy check, which hardcodes
+ * `managementSource: "automated"` for exactly this reason.
+ *
+ * `starts_at` is left untouched — this is a verified CONTINUATION of the
+ * existing candidate's own lifecycle, not a new qualifying event (task
+ * item 8: "preserve existing deal fields"). `expires_at` is cleared, the
+ * same "qualifying again, not expired" convention upsertQualifyingDeal()
+ * already uses.
+ */
+export async function promoteVerifiedCandidateToActive(dealId: string): Promise<PromotedDealForSocial | null> {
+  const now = new Date().toISOString();
+
+  const { data, error } = await supabaseAdmin
+    .from("deals")
+    .update({
+      status: "active",
+      expires_at: null,
+      last_evaluated_at: now,
+      updated_at: now,
+    })
+    .eq("id", dealId)
+    .eq("status", "candidate")
+    .eq("management_source", "automated" satisfies ManagementSource)
+    .select("id, score, discount_percent, savings_amount, current_price, reference_price")
+    .maybeSingle();
+
+  if (error) {
+    fail("candidate promotion failed", error);
+  }
+
+  if (!data) {
+    return null;
+  }
+
+  const row = data as {
+    id: string;
+    score: number | string;
+    discount_percent: number | string | null;
+    savings_amount: number | string | null;
+    current_price: number | string;
+    reference_price: number | string | null;
+  };
+
+  return {
+    dealId: row.id,
+    score: toNumber(row.score),
+    discountPercent: toNullableNumber(row.discount_percent),
+    savingsAmount: toNullableNumber(row.savings_amount),
+    currentPrice: toNumber(row.current_price),
+    referencePrice: toNullableNumber(row.reference_price),
+  };
+}

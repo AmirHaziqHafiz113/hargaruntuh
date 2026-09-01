@@ -121,3 +121,17 @@ export function listingPriceStillMatchesDeal(
 ): boolean {
   return dealCurrentPrice === listingCurrentPrice;
 }
+
+/**
+ * Whether the "Verify Deal" action (src/deals/verify-website-candidate.ts)
+ * should even be OFFERED for a row — presentation only, mirroring
+ * isDealActionAllowed's own split: the server action re-checks every
+ * eligibility rule itself against fresh state regardless of what this
+ * says. Only a `candidate` deal on a `web-crawl`-sourced listing is ever
+ * offered verification — every other status/source combination (active,
+ * expired, rejected, hidden, or a trusted marketplace candidate) never
+ * shows the button at all.
+ */
+export function canVerifyWebsiteDealCandidate(status: DealStatus, isWebsiteSource: boolean): boolean {
+  return isWebsiteSource && status === "candidate";
+}

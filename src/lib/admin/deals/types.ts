@@ -87,6 +87,8 @@ export interface AdminDealRow {
   expiresAt: string | null;
   /** The newest social_posts row for this deal, if any — see src/lib/admin/social/queries.ts's loadSocialPostSummariesForDeals (one batched lookup per page, never one query per row). Null when no social post has ever been generated for this deal. */
   socialPost: { id: string; status: string } | null;
+  /** True when this listing's marketplace is backed by a `web-crawl` data source (Phase 5/6) — drives whether the "Verify Deal" action (src/components/admin/deals/VerifyDealButton.tsx) can render for this row. Never a UI redesign signal beyond that one conditional. */
+  isWebsiteSource: boolean;
 }
 
 export type AdminDealsPageResult =
@@ -111,3 +113,28 @@ export type AdminDealAction =
 export type DealActionState = { status: "idle" } | { status: "ok" } | { status: "error"; message: string };
 
 export const IDLE_DEAL_ACTION_STATE: DealActionState = { status: "idle" };
+
+/**
+ * Result of the "Verify Deal" action (src/lib/admin/deals/verify-actions.ts)
+ * — see src/deals/verify-website-candidate.ts for the outcome/fact shapes
+ * this mirrors. `not_eligible` covers every eligibility rejection (already-
+ * active/manual/trusted-marketplace/etc.) with one safe, generic message —
+ * the action re-checks eligibility itself regardless of which button the
+ * admin happened to see.
+ */
+export type VerifyDealActionState =
+  | { status: "idle" }
+  | {
+      status: "result";
+      outcome: "verified" | "failed" | "inconclusive";
+      reason: string;
+      previousObservedPrice: number | null;
+      candidatePrice: number;
+      refetchedPrice: number | null;
+      productConfirmed: boolean | null;
+      identityMatched: boolean | null;
+    }
+  | { status: "not_eligible"; message: string }
+  | { status: "error"; message: string };
+
+export const IDLE_VERIFY_DEAL_ACTION_STATE: VerifyDealActionState = { status: "idle" };

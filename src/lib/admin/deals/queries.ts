@@ -32,6 +32,7 @@
 
 import "server-only";
 
+import { loadWebCrawlMarketplaceIds } from "@/deals";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { DealStatus, ManagementSource } from "@/deals/types";
 import { loadSocialPostSummariesForDeals } from "@/lib/admin/social/queries";
@@ -186,7 +187,7 @@ const ADMIN_DEAL_SELECT = `
     id,
     title,
     current_price,
-    marketplace:marketplaces!inner ( name, slug ),
+    marketplace:marketplaces!inner ( id, name, slug ),
     merchant:merchants ( name ),
     product:products!inner ( slug )
   )
@@ -208,7 +209,7 @@ interface RawAdminDealRow {
     id: string;
     title: string;
     current_price: number | string;
-    marketplace: { name: string; slug: string } | null;
+    marketplace: { id: string; name: string; slug: string } | null;
     merchant: { name: string } | null;
     product: { slug: string | null } | null;
   } | null;
@@ -216,7 +217,8 @@ interface RawAdminDealRow {
 
 function mapAdminDealRow(
   row: RawAdminDealRow,
-  socialPosts: Map<string, { postId: string; status: string }>
+  socialPosts: Map<string, { postId: string; status: string }>,
+  webCrawlMarketplaceIds: Set<string>
 ): AdminDealRow | null {
   if (!row.listing || !row.listing.marketplace) {
     return null;
@@ -244,6 +246,7 @@ function mapAdminDealRow(
     startsAt: row.starts_at,
     expiresAt: row.expires_at,
     socialPost: socialPost ? { id: socialPost.postId, status: socialPost.status } : null,
+    isWebsiteSource: webCrawlMarketplaceIds.has(row.listing.marketplace.id),
   };
 }
 
@@ -360,11 +363,16 @@ export async function getAdminDealsPage(
     }
 
     const rows = (data ?? []) as unknown as RawAdminDealRow[];
-    // ONE extra query for the whole page (never one per row) — see
-    // loadSocialPostSummariesForDeals's own doc.
-    const socialPosts = await loadSocialPostSummariesForDeals(rows.map((row) => row.id));
+    // Two small extra queries for the WHOLE page (never one per row) — see
+    // loadSocialPostSummariesForDeals's own doc; loadWebCrawlMarketplaceIds
+    // is the same "load once, index in JS" shape src/deals/evaluate.ts
+    // already uses for the identical question.
+    const [socialPosts, webCrawlMarketplaceIds] = await Promise.all([
+      loadSocialPostSummariesForDeals(rows.map((row) => row.id)),
+      loadWebCrawlMarketplaceIds(),
+    ]);
     const deals = rows
-      .map((row) => mapAdminDealRow(row, socialPosts))
+      .map((row) => mapAdminDealRow(row, socialPosts, webCrawlMarketplaceIds))
       .filter((row): row is AdminDealRow => row !== null);
 
     return { status: "ok", deals, page, pageSize: filters.pageSize, total, totalPages };

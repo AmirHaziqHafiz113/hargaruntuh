@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { DealActionButton } from "@/components/admin/deals/DealActionButton";
+import { VerifyDealButton } from "@/components/admin/deals/VerifyDealButton";
 import { GenerateSocialPostButton } from "@/components/admin/social/GenerateSocialPostButton";
 import { Badge } from "@/components/ui/Badge";
 import {
@@ -12,7 +13,7 @@ import {
 } from "@/lib/admin/deals/actions";
 import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminDealAction, AdminDealRow } from "@/lib/admin/deals/types";
-import { getAvailableDealActions } from "@/lib/admin/deals/validation";
+import { canVerifyWebsiteDealCandidate, getAvailableDealActions } from "@/lib/admin/deals/validation";
 import { formatDateTime, formatPrice } from "@/lib/format";
 
 const STATUS_LABELS: Record<AdminDealRow["status"], string> = {
@@ -94,6 +95,7 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
           {deals.map((deal) => {
             const priceMismatch = deal.dealCurrentPrice !== deal.listingCurrentPrice;
             const actions = getAvailableDealActions(deal.status, deal.managementSource);
+            const showVerifyDeal = canVerifyWebsiteDealCandidate(deal.status, deal.isWebsiteSource);
 
             return (
               <tr key={deal.dealId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
@@ -118,7 +120,14 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                   ) : null}
                 </td>
 
-                <td className="py-2.5 pr-4 text-ink-700">{deal.marketplaceName}</td>
+                <td className="py-2.5 pr-4 text-ink-700">
+                  {deal.marketplaceName}
+                  {deal.isWebsiteSource ? (
+                    <span className="ml-1.5 rounded border border-line px-1 py-0.5 text-[10px] font-semibold text-ink-500">
+                      Website
+                    </span>
+                  ) : null}
+                </td>
 
                 <td className="py-2.5 pr-4 text-right tabular-nums">
                   <p className="font-semibold text-ink-900">{formatPrice(deal.dealCurrentPrice)}</p>
@@ -176,6 +185,7 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
 
                 <td className="py-2.5">
                   <div className="flex flex-col gap-1.5">
+                    {showVerifyDeal ? <VerifyDealButton dealId={deal.dealId} /> : null}
                     {actions.map((action) => {
                       const config = ACTION_CONFIG[action];
 
@@ -190,7 +200,7 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
                         />
                       );
                     })}
-                    {actions.length === 0 ? (
+                    {actions.length === 0 && !showVerifyDeal ? (
                       <span className="text-xs text-ink-400">No actions</span>
                     ) : null}
                   </div>
