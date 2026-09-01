@@ -32,6 +32,9 @@ const WATCHER_SOURCE_FILES = [
   "known-listing-prices.ts",
   "fingerprint.ts",
   "url-normalize.ts",
+  "inspect-watch-page.ts",
+  "jsonld-entity-count.ts",
+  "rendering-classification.ts",
 ];
 
 const SCHEDULER_WATCHER_FILES = ["run-due-deal-watch-pages.ts"];

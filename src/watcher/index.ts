@@ -13,9 +13,18 @@ export { loadDueWatchTargets, type DueWatchTarget } from "./due-watch-targets";
 export { computeProductStateFingerprint, isCurrentFingerprintVersion, type FingerprintableProductState } from "./fingerprint";
 export { handOffDealWatchCandidates, type DealWatchHandoffTarget } from "./handoff";
 export { inspectCandidateProductPage } from "./inspect-candidate";
+export { inspectWatchPage, type WatchPageDiagnosticResult, type WatchPageDiagnosticSignal } from "./inspect-watch-page";
+export { countJsonLdEntities, type JsonLdEntityCounts } from "./jsonld-entity-count";
 export { loadKnownListingPrices } from "./known-listing-prices";
 export { processOneWatchTarget, type ProcessWatchTargetResult } from "./process-watch-target";
 export { extractDealPageProductSignals, type DealPageProductSignals } from "./product-card-extractor";
+export {
+  auditEmbeddedProductData,
+  classifyWatchPageRendering,
+  type EmbeddedDataAudit,
+  type RenderingAssessment,
+  type RenderingClassification,
+} from "./rendering-classification";
 export { runDealWatchCheck, type DealWatchCheckSummary, type RunDealWatchCheckOptions } from "./run-deal-watch-check";
 export type {
   DealJudge,

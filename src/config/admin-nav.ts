@@ -56,6 +56,7 @@ export const adminNavGroups: AdminNavGroup[] = [
       { label: "Imports", href: "/admin/imports", icon: ImportsIcon, enabled: true },
       { label: "Sources", href: "/admin/sources", icon: SourcesIcon, enabled: true },
       { label: "Operations", href: "/admin/operations", icon: OperationsIcon, enabled: true },
+      { label: "Watch Diagnostic", href: "/admin/watcher/diagnostic", icon: OperationsIcon, enabled: true },
     ],
   },
   {
