@@ -243,14 +243,23 @@ function priceOrNegativeInfinity(item: ProductSearchResultItem): number {
  * Deterministic comparator for /products' sort modes. Same tiebreak
  * philosophy as compareForSort above (always ends in a `productId`
  * tiebreaker), just without a text query to rank relevance against — there
- * is no "relevance" mode here, and "best-deal" (products with an active
- * deal first, highest score first) is unique to the catalog.
+ * is no "relevance" mode here, and "best-deal" (highest score first; every
+ * item reaching this comparator already has an active deal, see
+ * public-product-catalog.ts) is unique to the catalog.
+ *
+ * `affiliateAvailableByProductId` is an optional MERCHANDISING-only
+ * tie-break: when two products are otherwise equal under the chosen sort
+ * (e.g. the same deal score), the one with an affiliate-monetizable listing
+ * sorts first. It never runs before the sort's own primary comparison and
+ * never affects which products qualify for the page — that qualification
+ * happens earlier, at the query/filter level.
  */
 export function compareForCatalogSort(
   a: ProductSearchResultItem,
   b: ProductSearchResultItem,
   sort: ProductCatalogSort,
-  products: Map<string, PublicProduct>
+  products: Map<string, PublicProduct>,
+  affiliateAvailableByProductId?: Map<string, boolean>
 ): number {
   switch (sort) {
     case "name": {
@@ -293,6 +302,15 @@ export function compareForCatalogSort(
 
       if (diff !== 0) return diff;
       break;
+    }
+  }
+
+  if (affiliateAvailableByProductId) {
+    const aAffiliate = affiliateAvailableByProductId.get(a.productId) ?? false;
+    const bAffiliate = affiliateAvailableByProductId.get(b.productId) ?? false;
+
+    if (aAffiliate !== bAffiliate) {
+      return aAffiliate ? -1 : 1;
     }
   }
 

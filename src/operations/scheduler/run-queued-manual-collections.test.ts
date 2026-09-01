@@ -11,6 +11,7 @@ vi.mock("@/ingestion", () => ({ claimQueuedImportRun: claimQueuedImportRunMock }
 vi.mock("@/operations/imports/run-source", () => ({ runRegisteredSource: runRegisteredSourceMock }));
 
 import { runQueuedManualCollections } from "./run-queued-manual-collections";
+import { MAX_WEBSITE_CHUNKS_PER_TICK, WEBSITE_WORK_BUDGET_MS } from "./config";
 
 function mockQueuedRows(rows: Record<string, unknown>[]) {
   fromSpy.mockImplementation(() => ({
@@ -29,6 +30,27 @@ const WEB_CRAWL_ROW = {
   data_source_id: "source-1",
   data_source: { slug: "example-retailer-site", name: "Example Retailer", source_type: "web-crawl" },
 };
+
+/** One RunSourceOutcome-shaped resolved value for the mocked runRegisteredSource — every field a real chunk always carries, with `moreChunksRemain` set per scenario. */
+function chunkResult(overrides: Partial<Record<string, unknown>> = {}) {
+  return {
+    status: "ok",
+    sourceId: "source-1",
+    sourceSlug: "example-retailer-site",
+    sourceName: "Example Retailer",
+    importRunId: "run-1",
+    importStatus: "succeeded",
+    received: 5,
+    processed: 5,
+    created: 5,
+    updated: 0,
+    rejected: 0,
+    errorCount: 0,
+    dealEvaluation: { status: "skipped" },
+    moreChunksRemain: false,
+    ...overrides,
+  };
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -154,5 +176,143 @@ describe("runQueuedManualCollections", () => {
     if (result.status !== "ok") return;
     expect(result.summary.results[0]).toMatchObject({ outcome: "run_error" });
     expect(result.summary.errors).toBe(1);
+  });
+});
+
+describe("runQueuedManualCollections — multi-chunk work loop (production speed-up)", () => {
+  it("processes multiple chunks of the SAME row in one tick, re-claiming it each time, while it keeps reporting more chunks remain", async () => {
+    mockQueuedRows([WEB_CRAWL_ROW]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock
+      .mockResolvedValueOnce(chunkResult({ moreChunksRemain: true }))
+      .mockResolvedValueOnce(chunkResult({ moreChunksRemain: true }))
+      .mockResolvedValueOnce(chunkResult({ moreChunksRemain: false }));
+
+    const result = await runQueuedManualCollections();
+
+    expect(runRegisteredSourceMock).toHaveBeenCalledTimes(3);
+    expect(claimQueuedImportRunMock).toHaveBeenCalledTimes(3);
+    // Every call re-claims and resumes the EXACT same row — never a second row/run id.
+    for (let i = 1; i <= 3; i += 1) {
+      expect(claimQueuedImportRunMock).toHaveBeenNthCalledWith(i, "run-1");
+      expect(runRegisteredSourceMock).toHaveBeenNthCalledWith(i, "source-1", { existingRunId: "run-1" });
+    }
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.checked).toBe(3);
+  });
+
+  it("marks the final chunk succeeded and stops the loop instead of re-claiming again", async () => {
+    mockQueuedRows([WEB_CRAWL_ROW]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock
+      .mockResolvedValueOnce(chunkResult({ moreChunksRemain: true }))
+      .mockResolvedValueOnce(chunkResult({ moreChunksRemain: false }));
+
+    const result = await runQueuedManualCollections();
+
+    expect(runRegisteredSourceMock).toHaveBeenCalledTimes(2);
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.results.at(-1)).toMatchObject({ outcome: "succeeded" });
+    expect(result.summary.succeeded).toBe(2); // both chunks individually report a succeeded ingestion outcome — a per-chunk count, unrelated to which one was final (unchanged pre-existing semantics, see run-source.ts).
+  });
+
+  it("respects MAX_WEBSITE_CHUNKS_PER_TICK even when every chunk keeps reporting more remain and the time budget has room left", async () => {
+    mockQueuedRows([WEB_CRAWL_ROW]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock.mockResolvedValue(chunkResult({ moreChunksRemain: true }));
+
+    const result = await runQueuedManualCollections();
+
+    expect(runRegisteredSourceMock).toHaveBeenCalledTimes(MAX_WEBSITE_CHUNKS_PER_TICK);
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.checked).toBe(MAX_WEBSITE_CHUNKS_PER_TICK);
+    // The cap stopped the loop, not exhaustion of work — this row still had
+    // more chunks remaining and is simply left `queued` (run-source.ts's own
+    // responsibility, already covered there) for the next scheduler tick.
+  });
+
+  it("the authoritative time budget stops the loop from starting another chunk, even with chunks remaining under the count cap", async () => {
+    mockQueuedRows([WEB_CRAWL_ROW]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock.mockResolvedValue(chunkResult({ moreChunksRemain: true }));
+
+    const realNow = Date.now();
+    let call = 0;
+
+    // Call 1 = tickStartedAt. Call 2 = the budget check before the FIRST
+    // chunk (must still be within budget, so that chunk is allowed to
+    // start). Call 3+ = the budget check before every chunk after that —
+    // jumped past WEBSITE_WORK_BUDGET_MS, so no second chunk is ever
+    // started even though moreChunksRemain keeps coming back true and the
+    // MAX_WEBSITE_CHUNKS_PER_TICK count cap has not been reached.
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      call += 1;
+
+      return call <= 2 ? realNow : realNow + WEBSITE_WORK_BUDGET_MS + 1;
+    });
+
+    const result = await runQueuedManualCollections();
+
+    expect(runRegisteredSourceMock).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.checked).toBe(1);
+
+    vi.restoreAllMocks();
+  });
+
+  it("moves on to the next distinct queued row once the current one finishes, within the same tick's shared budget/cap", async () => {
+    const secondRow = {
+      id: "run-2",
+      data_source_id: "source-2",
+      data_source: { slug: "another-retailer-site", name: "Another Retailer", source_type: "web-crawl" },
+    };
+
+    mockQueuedRows([WEB_CRAWL_ROW, secondRow]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock
+      .mockResolvedValueOnce(chunkResult({ moreChunksRemain: false }))
+      .mockResolvedValueOnce(chunkResult({ sourceId: "source-2", importRunId: "run-2", moreChunksRemain: false }));
+
+    const result = await runQueuedManualCollections();
+
+    expect(claimQueuedImportRunMock).toHaveBeenNthCalledWith(1, "run-1");
+    expect(claimQueuedImportRunMock).toHaveBeenNthCalledWith(2, "run-2");
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.checked).toBe(2);
+  });
+
+  it("crash/resume: a row left mid-collection (cap reached, more chunks remain) is picked up fresh and re-claimed on the NEXT invocation, exactly like a brand-new queued row", async () => {
+    mockQueuedRows([WEB_CRAWL_ROW]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock.mockResolvedValue(chunkResult({ moreChunksRemain: true }));
+
+    // Invocation 1 ("tick N"): hits the count cap with the row still unfinished.
+    const first = await runQueuedManualCollections();
+
+    expect(runRegisteredSourceMock).toHaveBeenCalledTimes(MAX_WEBSITE_CHUNKS_PER_TICK);
+    expect(first.status).toBe("ok");
+
+    vi.clearAllMocks();
+    mockQueuedRows([WEB_CRAWL_ROW]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock.mockResolvedValueOnce(chunkResult({ moreChunksRemain: false }));
+
+    // Invocation 2 ("tick N+1", a fresh Worker invocation — indistinguishable
+    // from one that resumes after the previous invocation crashed mid-chunk):
+    // the row is claimed again from scratch via the exact same atomic claim,
+    // and this time finishes.
+    const second = await runQueuedManualCollections();
+
+    expect(claimQueuedImportRunMock).toHaveBeenCalledWith("run-1");
+    expect(runRegisteredSourceMock).toHaveBeenCalledWith("source-1", { existingRunId: "run-1" });
+    expect(second.status).toBe("ok");
+    if (second.status !== "ok") return;
+    expect(second.summary.results[0]).toMatchObject({ outcome: "succeeded" });
   });
 });

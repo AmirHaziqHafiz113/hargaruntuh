@@ -137,24 +137,20 @@ export const ms: Dictionary = {
   },
 
   products: {
-    pageTitle: "Semua Produk",
-    pageDescription: (siteName) => `Setiap produk yang dijejak ${siteName} — dengan atau tanpa tawaran aktif buat masa ini.`,
+    pageTitle: "Produk Dalam Tawaran",
+    pageDescription: (siteName) => `Produk yang sedang dalam tawaran sekarang, dijejak oleh ${siteName} di kedai atas talian yang disokong.`,
     category: "Kategori",
     allCategories: "Semua Kategori",
     marketplace: "Marketplace",
     allMarketplaces: "Semua Marketplace",
-    dealStatus: "Status Tawaran",
-    dealStatusAll: "Semua Produk",
-    dealStatusActive: "Ada Tawaran Aktif",
-    dealStatusNone: "Tiada Tawaran Aktif",
     sortNewest: "Terbaru",
     sortName: "Nama A-Z",
     sortLowestPrice: "Harga Terendah",
     sortHighestPrice: "Harga Tertinggi",
     sortBestDeal: "Tawaran Terbaik",
     resultCount: (from, to, total) => `Menunjukkan ${from}–${to} daripada ${total} produk`,
-    emptyDefault: "Belum ada produk aktif dijejak buat masa ini.",
-    emptyFiltered: "Tiada produk yang sepadan dengan filter ini.",
+    emptyDefault: "Tiada produk dalam tawaran buat masa ini. Kami sedang memantau penurunan harga.",
+    emptyFiltered: "Tiada produk tawaran yang sepadan dengan filter ini.",
   },
 
   search: {

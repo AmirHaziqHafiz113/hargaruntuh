@@ -14,6 +14,7 @@ const BASE_OK = {
   rejected: 0,
   errorCount: 0,
   dealEvaluation: { status: "skipped" as const },
+  moreChunksRemain: false,
 };
 
 describe("interpretRunResultForScheduler", () => {

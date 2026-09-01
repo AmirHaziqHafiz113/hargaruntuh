@@ -55,3 +55,42 @@ export const CANDIDATE_FETCH_LIMIT = 50;
  * MIN_SCHEDULE_INTERVAL_MINUTES above).
  */
 export const RECOMMENDED_SCHEDULER_TRIGGER_MINUTES = 5;
+
+/**
+ * Multi-chunk work-loop speed-up for resumable website collection
+ * (production observation: one 5-page chunk per 5-minute tick meant a full
+ * MAX_PRODUCT_PAGES_PER_MONITORING_RUN=50-page collection could take ~10
+ * ticks / ~45–50 minutes to finish). One scheduler invocation may now
+ * process up to MAX_WEBSITE_CHUNKS_PER_TICK chunks — of the same resumed
+ * import, one immediately after another, or across several distinct queued
+ * imports — see run-queued-manual-collections.ts's work loop. This does NOT
+ * change MAX_WEBSITE_PAGES_PER_CHUNK (src/ingestion/adapters/web-crawl/configuration.ts)
+ * or the 5-page durable chunk boundary itself; it only lets one Worker
+ * invocation walk through several of those already-existing chunk
+ * boundaries back to back instead of doing exactly one and stopping.
+ *
+ * Conservative: 3 chunks/tick turns the worst case from ~10 ticks down to
+ * ~4, while still leaving every OTHER queued/due source (see
+ * MAX_SOURCES_PER_INVOCATION above, and runDueSources's own per-tick cap)
+ * a fair share of the same invocation's time.
+ */
+export const MAX_WEBSITE_CHUNKS_PER_TICK = 3;
+
+/**
+ * Conservative wall-clock work BUDGET (ms), checked before starting every
+ * new chunk within one scheduler invocation — the AUTHORITATIVE stop
+ * condition: once elapsed time reaches this budget, no further chunk is
+ * ever started this tick, regardless of MAX_WEBSITE_CHUNKS_PER_TICK. A
+ * chunk already in flight always finishes on its own terms (bounded by
+ * MAX_WEBSITE_PAGES_PER_CHUNK's own ~40s worst case, itself bounded by each
+ * page's existing fetch timeout) — this budget is never used to abort a
+ * chunk mid-flight, only to decide whether to START the next one.
+ *
+ * 90s comfortably covers two full worst-case chunks (2 * ~40s = ~80s) with
+ * margin, while still stopping well short of what three worst-case chunks
+ * would take (~120s) — MAX_WEBSITE_CHUNKS_PER_TICK is a second, independent
+ * bound, not redundant with this one: most real chunks finish well under
+ * their worst case, so the chunk cap is what typically limits a fast tick,
+ * and this budget is what protects a tick full of slow/timing-out pages.
+ */
+export const WEBSITE_WORK_BUDGET_MS = 90_000;

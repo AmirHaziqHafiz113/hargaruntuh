@@ -138,24 +138,20 @@ export const en: Dictionary = {
   },
 
   products: {
-    pageTitle: "All Products",
-    pageDescription: (siteName) => `Every product ${siteName} tracks — with or without an active deal right now.`,
+    pageTitle: "Products on Deal",
+    pageDescription: (siteName) => `Products on deal right now, tracked by ${siteName} across supported online stores.`,
     category: "Category",
     allCategories: "All Categories",
     marketplace: "Marketplace",
     allMarketplaces: "All Marketplaces",
-    dealStatus: "Deal Status",
-    dealStatusAll: "All Products",
-    dealStatusActive: "Has Active Deal",
-    dealStatusNone: "No Active Deal",
     sortNewest: "Newest",
     sortName: "Name A-Z",
     sortLowestPrice: "Lowest Price",
     sortHighestPrice: "Highest Price",
     sortBestDeal: "Best Deal",
     resultCount: (from, to, total) => `Showing ${from}–${to} of ${total} products`,
-    emptyDefault: "No active products tracked right now.",
-    emptyFiltered: "No products match these filters.",
+    emptyDefault: "No products are on deal right now. We're watching for price drops.",
+    emptyFiltered: "No deal products match these filters.",
   },
 
   search: {

@@ -9,12 +9,9 @@ import type { RawSearchParams } from "@/lib/deals/filters";
 
 import {
   DEFAULT_PRODUCT_CATALOG_SORT,
-  DEFAULT_PRODUCT_DEAL_FILTER,
   PRODUCT_CATALOG_SORT_MODES,
-  PRODUCT_DEAL_FILTER_MODES,
   type ProductCatalogFilters,
   type ProductCatalogSort,
-  type ProductDealFilter,
 } from "./types";
 
 function firstValue(value: string | string[] | undefined): string | undefined {
@@ -36,14 +33,6 @@ function readSort(raw: string | string[] | undefined): ProductCatalogSort {
     : DEFAULT_PRODUCT_CATALOG_SORT;
 }
 
-function readDealFilter(raw: string | string[] | undefined): ProductDealFilter {
-  const value = firstValue(raw);
-
-  return (PRODUCT_DEAL_FILTER_MODES as readonly string[]).includes(value ?? "")
-    ? (value as ProductDealFilter)
-    : DEFAULT_PRODUCT_DEAL_FILTER;
-}
-
 /** A positive integer, or 1. Does not know about `totalPages` — the query layer clamps that. */
 function readPage(raw: string | string[] | undefined): number {
   const value = firstValue(raw);
@@ -58,7 +47,6 @@ export function parseProductCatalogFilters(
   return {
     categorySlug: readSlug(searchParams.category),
     marketplaceSlug: readSlug(searchParams.marketplace),
-    dealFilter: readDealFilter(searchParams.deal),
     sort: readSort(searchParams.sort),
     page: readPage(searchParams.page),
   };

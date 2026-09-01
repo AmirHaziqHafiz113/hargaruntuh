@@ -63,6 +63,17 @@ export interface RunSourceOutcome {
   rejected: number;
   errorCount: number;
   dealEvaluation: DealEvaluationOutcome;
+  /**
+   * True only for a chunked (web-crawl) run whose just-processed chunk was
+   * NOT the final one — i.e. `import_runs` was left `queued` with an
+   * advanced cursor, not finalized. False for every non-chunked source, and
+   * false for a chunked run's failed/cancelled/final chunk. This is what
+   * lets a caller (see src/operations/scheduler/run-queued-manual-collections.ts's
+   * multi-chunk work loop) decide whether to immediately claim/process
+   * another chunk of the SAME run within the same scheduler invocation,
+   * without a second database read.
+   */
+  moreChunksRemain: boolean;
 }
 
 export type RunSourceResult = RunSourceOutcome | RunSourceRejection;

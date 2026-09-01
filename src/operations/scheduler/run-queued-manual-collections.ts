@@ -38,6 +38,35 @@
  * exact same `import_runs` row (visible on /admin/imports, the SAME as
  * "Run Now") and the exact same `recordOperationalEvent` calls
  * runRegisteredSource() already makes on failure/misconfiguration.
+ *
+ * -----------------------------------------------------------------------------
+ * Multi-chunk work loop (speed-up over one chunk per tick)
+ * -----------------------------------------------------------------------------
+ * Production observation: `runRegisteredSource()` processes exactly ONE
+ * MAX_WEBSITE_PAGES_PER_CHUNK-sized chunk per call (see its own doc), and
+ * this module used to call it exactly once per queued row per invocation —
+ * so a full MAX_PRODUCT_PAGES_PER_MONITORING_RUN=50-page collection needed
+ * ~10 scheduler ticks (~45–50 minutes at the recommended 5-minute cadence)
+ * to finish, even though nothing was actually wrong: every chunk completed
+ * safely, there just weren't enough of them per tick.
+ *
+ * `runQueuedManualCollections()` below now keeps claiming/processing chunks
+ * for a row — immediately re-claiming the SAME row for its next chunk when
+ * `moreChunksRemain` comes back true — until EITHER cap is hit:
+ * MAX_WEBSITE_CHUNKS_PER_TICK (a simple count) or WEBSITE_WORK_BUDGET_MS (an
+ * elapsed-time budget, checked before every new chunk — see config.ts for
+ * why the time budget is the authoritative one). Once a row's chunk reports
+ * `moreChunksRemain: false` (finished, failed, or cancelled), this loop
+ * moves on to the NEXT queued row instead — so within one invocation's
+ * shared budget, several distinct in-flight collections can each get
+ * pushed forward, not just the first one encountered.
+ *
+ * This is still exactly the same "claim -> run -> queued or terminal"
+ * per-chunk unit as before, just repeated in a bounded loop within one
+ * function call — no new claim mechanism, no new terminal states, and
+ * between any two chunks (including the last chunk before this loop stops
+ * for the tick) the row sits at `queued`, never `running`, for exactly the
+ * same crash-safety reason the original one-chunk-per-tick design had.
  */
 
 import "server-only";
@@ -47,7 +76,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { runRegisteredSource } from "@/operations/imports/run-source";
 import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 
-import { MAX_SOURCES_PER_INVOCATION } from "./config";
+import { MAX_SOURCES_PER_INVOCATION, MAX_WEBSITE_CHUNKS_PER_TICK, WEBSITE_WORK_BUDGET_MS } from "./config";
 import { interpretRunResultForScheduler } from "./interpret-run-result";
 import type { SchedulerSourceOutcome, SchedulerSourceResult } from "./types";
 
@@ -93,7 +122,14 @@ async function loadQueuedRequests(): Promise<QueuedRequestRow[] | null> {
   }
 }
 
-async function processQueuedRequest(row: QueuedRequestRow): Promise<SchedulerSourceResult> {
+interface ProcessedChunk {
+  result: SchedulerSourceResult;
+  /** True only when this row's just-processed chunk was NOT the final one — see RunSourceOutcome.moreChunksRemain's own doc. Always false for claim_lost/run_error, since neither reached a real chunk outcome. */
+  moreChunksRemain: boolean;
+}
+
+/** One chunk's worth of work for one queued row: claim, run, interpret. Called once per chunk — the work loop in runQueuedManualCollections below calls this repeatedly for the SAME row when `moreChunksRemain` comes back true. */
+async function processQueuedRequest(row: QueuedRequestRow): Promise<ProcessedChunk> {
   const base = {
     sourceId: row.data_source_id,
     sourceSlug: row.data_source?.slug ?? "unknown",
@@ -103,21 +139,22 @@ async function processQueuedRequest(row: QueuedRequestRow): Promise<SchedulerSou
   const claimed = await claimQueuedImportRun(row.id);
 
   if (!claimed) {
-    return { ...base, outcome: "claim_lost", importRunId: null };
+    return { result: { ...base, outcome: "claim_lost", importRunId: null }, moreChunksRemain: false };
   }
 
   try {
     const runResult = await runRegisteredSource(row.data_source_id, { existingRunId: row.id });
     const interpreted = interpretRunResultForScheduler(runResult);
+    const moreChunksRemain = runResult.status === "ok" && runResult.moreChunksRemain;
 
-    return { ...base, outcome: interpreted.outcome, importRunId: interpreted.importRunId };
+    return { result: { ...base, outcome: interpreted.outcome, importRunId: interpreted.importRunId }, moreChunksRemain };
   } catch (error) {
     // runRegisteredSource() is documented to never throw — defensive
     // backstop only, mirroring the same defensive catch in
     // run-due-sources.ts's processCandidate.
     console.error("[scheduler] runRegisteredSource threw unexpectedly (queued manual collection):", error);
 
-    return { ...base, outcome: "run_error", importRunId: null };
+    return { result: { ...base, outcome: "run_error", importRunId: null }, moreChunksRemain: false };
   }
 }
 
@@ -177,11 +214,25 @@ function summarize(results: SchedulerSourceResult[]): QueuedManualCollectionsSum
 
 /**
  * Sequential by design, matching run-due-sources.ts — this is a background
- * tick, not a latency-sensitive path, and processing one slow web-crawl
- * collection at a time avoids launching several against external retailer
- * sites simultaneously from one Worker invocation. Never throws: every
- * failure mode (the query, the claim, the run itself) is caught and
- * surfaced as a typed per-request outcome or an overall "error" result.
+ * tick, not a latency-sensitive path, and processing one chunk at a time
+ * (never concurrently) avoids launching several fetches against external
+ * retailer sites simultaneously from one Worker invocation — the multi-chunk
+ * work loop below adds MORE chunks per invocation, never more CONCURRENT
+ * ones. Never throws: every failure mode (the query, the claim, the run
+ * itself) is caught and surfaced as a typed per-request outcome or an
+ * overall "error" result.
+ *
+ * Work loop (see this module's own doc above for the full rationale): for
+ * each queued web-crawl row, oldest first, keep processing that SAME row's
+ * next chunk for as long as it reports `moreChunksRemain` — then move on to
+ * the next row. Both caps are checked BEFORE starting any new chunk, never
+ * used to interrupt one already running: `chunksProcessed` (a plain count,
+ * MAX_WEBSITE_CHUNKS_PER_TICK) and elapsed wall-clock time since this
+ * function started (WEBSITE_WORK_BUDGET_MS — the authoritative one; see
+ * config.ts). Hitting either cap stops the ENTIRE loop for this invocation,
+ * not just the current row — remaining rows (and remaining chunks of the
+ * current row) simply stay `queued` for the next scheduler tick, exactly
+ * like today when only one chunk was ever attempted.
  */
 export async function runQueuedManualCollections(): Promise<RunQueuedManualCollectionsResult> {
   const requests = await loadQueuedRequests();
@@ -193,9 +244,27 @@ export async function runQueuedManualCollections(): Promise<RunQueuedManualColle
   const webCrawlRequests = requests.filter((row) => row.data_source?.source_type === WEB_CRAWL_SOURCE_TYPE);
 
   const results: SchedulerSourceResult[] = [];
+  const tickStartedAt = Date.now();
+  let chunksProcessed = 0;
 
-  for (const request of webCrawlRequests) {
-    results.push(await processQueuedRequest(request));
+  rows: for (const request of webCrawlRequests) {
+    // Depth-first on one row at a time: immediately re-claim/process the
+    // SAME row's next chunk while it still needs one and the shared
+    // per-tick budget allows, before ever moving on to the next queued row.
+    for (;;) {
+      if (chunksProcessed >= MAX_WEBSITE_CHUNKS_PER_TICK || Date.now() - tickStartedAt >= WEBSITE_WORK_BUDGET_MS) {
+        break rows;
+      }
+
+      const { result, moreChunksRemain } = await processQueuedRequest(request);
+
+      results.push(result);
+      chunksProcessed += 1;
+
+      if (!moreChunksRemain) {
+        break;
+      }
+    }
   }
 
   return { status: "ok", summary: summarize(results) };

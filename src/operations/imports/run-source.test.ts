@@ -353,6 +353,10 @@ describe("runRegisteredSource — resumable chunked website collection (producti
     expect(markImportRunResumableMock).toHaveBeenCalledWith("run-mid", { cursor: 5, total: 50 });
     expect(evaluateDealsMock).not.toHaveBeenCalled();
     expect(result.status === "ok" && result.dealEvaluation).toEqual({ status: "skipped" });
+    // The multi-chunk work loop (run-queued-manual-collections.ts) reads
+    // exactly this field to decide whether to immediately claim/process
+    // another chunk of this SAME run within the same scheduler tick.
+    expect(result.status === "ok" && result.moreChunksRemain).toBe(true);
   });
 
   it("marks the final chunk complete (leaves the terminal 'succeeded' status alone) and DOES evaluate deals once the whole batch is examined", async () => {
@@ -368,6 +372,7 @@ describe("runRegisteredSource — resumable chunked website collection (producti
     expect(recordFinalWebsiteCollectionProgressMock).toHaveBeenCalledWith("run-final", { cursor: 50, total: 50 });
     expect(evaluateDealsMock).toHaveBeenCalledTimes(1);
     expect(result.status === "ok" && result.dealEvaluation.status).toBe("succeeded");
+    expect(result.status === "ok" && result.moreChunksRemain).toBe(false);
   });
 
   it("treats zero pages examined (nothing left to look at) as the final chunk too, even if the recorded total is technically higher", async () => {
@@ -403,10 +408,13 @@ describe("runRegisteredSource — resumable chunked website collection (producti
     mockChunkedWebCrawlResolution(5, 50);
     runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, runId: "run-failed", status: "failed" });
 
-    await runRegisteredSource("s10", { existingRunId: "run-failed" });
+    const result = await runRegisteredSource("s10", { existingRunId: "run-failed" });
 
     expect(markImportRunResumableMock).not.toHaveBeenCalled();
     expect(evaluateDealsMock).not.toHaveBeenCalled();
+    // A failed chunk is never treated as "more chunks remain" — the work
+    // loop must not immediately re-claim and retry it in the same tick.
+    expect(result.status === "ok" && result.moreChunksRemain).toBe(false);
   });
 
   it("leaves a non-chunked (static registry) source's flow completely untouched — no progress read/write of any kind", async () => {
@@ -428,11 +436,12 @@ describe("runRegisteredSource — resumable chunked website collection (producti
     runIngestionMock.mockResolvedValue(SUCCEEDED_INGESTION);
     evaluateDealsMock.mockResolvedValue({ evaluated: 1, qualifying: 0, activated: 0, candidates: 0, expired: 0, unchanged: 1, errors: [] });
 
-    await runRegisteredSource("s2");
+    const result = await runRegisteredSource("s2");
 
     expect(loadImportRunProgressMock).not.toHaveBeenCalled();
     expect(markImportRunResumableMock).not.toHaveBeenCalled();
     expect(recordFinalWebsiteCollectionProgressMock).not.toHaveBeenCalled();
     expect(evaluateDealsMock).toHaveBeenCalledTimes(1);
+    expect(result.status === "ok" && result.moreChunksRemain).toBe(false);
   });
 });

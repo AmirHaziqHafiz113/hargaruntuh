@@ -136,24 +136,20 @@ export const zhCN: Dictionary = {
   },
 
   products: {
-    pageTitle: "全部商品",
-    pageDescription: (siteName) => `${siteName} 追踪的所有商品——无论当前是否有有效优惠。`,
+    pageTitle: "特惠商品",
+    pageDescription: (siteName) => `${siteName} 追踪的当前正在优惠的商品，覆盖多个支持的网店。`,
     category: "分类",
     allCategories: "全部分类",
     marketplace: "平台",
     allMarketplaces: "全部平台",
-    dealStatus: "优惠状态",
-    dealStatusAll: "全部商品",
-    dealStatusActive: "有有效优惠",
-    dealStatusNone: "暂无优惠",
     sortNewest: "最新",
     sortName: "名称 A-Z",
     sortLowestPrice: "价格从低到高",
     sortHighestPrice: "价格从高到低",
     sortBestDeal: "最佳优惠",
     resultCount: (from, to, total) => `显示第 ${from}–${to} 项，共 ${total} 件商品`,
-    emptyDefault: "目前暂无追踪中的商品。",
-    emptyFiltered: "没有符合筛选条件的商品。",
+    emptyDefault: "目前没有正在优惠的商品，我们正在关注降价信息。",
+    emptyFiltered: "没有符合筛选条件的优惠商品。",
   },
 
   search: {

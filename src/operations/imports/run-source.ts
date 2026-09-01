@@ -303,8 +303,13 @@ export async function runRegisteredSource(
 
   // Resumable chunked website collection — production incident fix: a
   // web-crawl run that has not yet examined its full planned batch is left
-  // `queued` (never `running`) between chunks, so no single Worker
-  // invocation can ever be on the hook for the whole batch. `runIngestion()`
+  // `queued` (never `running`) between chunks, so no single call to THIS
+  // function can ever be on the hook for more than one chunk's worth of
+  // work. Whether one Worker invocation makes MULTIPLE such calls back to
+  // back is a decision made entirely by the caller (see
+  // src/operations/scheduler/run-queued-manual-collections.ts's work loop,
+  // which reads `moreChunksRemain` below) — this function itself always
+  // processes exactly one chunk per call, unchanged. `runIngestion()`
   // itself has no concept of chunking — it always finalizes to a terminal
   // status for the chunk it was just given; this either leaves that
   // terminal write alone (final chunk, or nothing left to examine) or
@@ -373,5 +378,6 @@ export async function runRegisteredSource(
     rejected: ingestionResult.rejected,
     errorCount: ingestionResult.errorCount,
     dealEvaluation,
+    moreChunksRemain: !isFinalChunk,
   };
 }

@@ -20,8 +20,8 @@ import {
   NOINDEX_FOLLOW,
 } from "@/lib/seo/metadata";
 
-const PRODUCTS_TITLE = "Products & Price Tracking";
-const PRODUCTS_DESCRIPTION = `Every product ${siteConfig.name} tracks across supported online stores — current price, marketplace count and active deals in one place.`;
+const PRODUCTS_TITLE = "Products on Deal";
+const PRODUCTS_DESCRIPTION = `Products on deal right now on ${siteConfig.name} — current price, discount and marketplace for each active deal.`;
 
 /** Same clean-canonical + conditional-noindex policy as /deals (see that page's own generateMetadata doc). */
 export async function generateMetadata(props: PageProps<"/products">): Promise<Metadata> {
@@ -50,11 +50,9 @@ export default async function ProductsPage(props: PageProps<"/products">) {
     getDictionary(),
   ]);
 
-  const activeFilterCount = [
-    filters.categorySlug,
-    filters.marketplaceSlug,
-    filters.dealFilter !== "all" ? filters.dealFilter : undefined,
-  ].filter((value) => value !== undefined).length;
+  const activeFilterCount = [filters.categorySlug, filters.marketplaceSlug].filter(
+    (value) => value !== undefined
+  ).length;
   const hasActiveFilters = activeFilterCount > 0;
 
   return (

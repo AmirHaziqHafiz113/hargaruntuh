@@ -1,7 +1,10 @@
 /**
- * Public product catalog for /products — every currently available tracked
- * canonical product (not just ones with an active deal), optionally filtered
- * by category/marketplace/deal-status.
+ * Public product catalog for /products — deal-first: every product returned
+ * here currently has at least one active deal on at least one active
+ * listing. Cheapskit is a deal-discovery surface, not a general product
+ * catalogue, so there is no "browse every tracked product" mode; a product
+ * that loses its only active deal simply stops appearing (its detail page
+ * at /products/[slug] is unaffected — see public-product.ts).
  *
  * Uses the browser/public-safe `supabase` client (the publishable key), never
  * `supabaseAdmin` — same RLS-constrained posture as every other file in this
@@ -11,29 +14,29 @@
  * MVP query strategy — documented tradeoff, please read before changing
  * -----------------------------------------------------------------------------
  * PostgREST cannot sort/paginate parent `products` rows by an aggregate
- * (MIN/MAX) over child `listings.current_price`, nor by "does this product
- * have an active deal, and if so, its highest score" — both are per-product
- * DERIVED values, not plain columns, and expressing either at the database
- * level would need a view, a materialized column, or an RPC, none of which
- * this task allows.
+ * (MIN/MAX) over child `listings.current_price`, nor by "this product's
+ * highest deal score" — both are per-product DERIVED values, not plain
+ * columns, and expressing either at the database level would need a view, a
+ * materialized column, or an RPC, none of which this task allows.
  *
  * Instead: category/marketplace filters and the "has at least one active
- * listing" eligibility rule ARE pushed down to the database (via `!inner`
- * joins — see buildCatalogSelect), bounding the candidate set to at most
- * MAX_CATALOG_CANDIDATES matching products (ordered `created_at DESC`, so if
- * that cap is ever hit, the NEWEST matching products are the ones kept, not
- * an arbitrary cut). Deal-status filtering, price aggregation, sorting and
- * pagination all then happen in application code over that already-fetched,
- * bounded set — reusing buildSearchResultItem/compareForCatalogSort from
- * search-query.ts, the exact same helpers /search itself uses.
+ * listing with an active deal" eligibility rule ARE pushed down to the
+ * database (via `!inner` joins — see buildCatalogSelect), bounding the
+ * candidate set to at most MAX_CATALOG_CANDIDATES matching products (ordered
+ * `created_at DESC`, so if that cap is ever hit, the NEWEST matching
+ * products are the ones kept, not an arbitrary cut). Price aggregation,
+ * sorting and pagination all then happen in application code over that
+ * already-fetched, bounded set — reusing buildSearchResultItem/
+ * compareForCatalogSort from search-query.ts, the exact same helpers
+ * /search itself uses.
  *
  * This means: a catalog matching more than MAX_CATALOG_CANDIDATES distinct
- * products will silently only rank/filter/paginate over the newest
- * MAX_CATALOG_CANDIDATES of them. At today's fixture scale (~19 products)
- * this cap is nowhere close to being reached; it exists so this endpoint
- * never scans the entire table as the catalog grows. Revisit with a proper
- * materialized "lowest active price" column/view or an RPC if the real
- * catalog ever approaches this limit.
+ * deal-qualifying products will silently only rank/paginate over the newest
+ * MAX_CATALOG_CANDIDATES of them. At today's fixture scale this cap is
+ * nowhere close to being reached; it exists so this endpoint never scans the
+ * entire table as the catalog grows. Revisit with a proper materialized
+ * "best active deal score" column/view or an RPC if the real catalog ever
+ * approaches this limit.
  */
 
 import { supabase } from "@/lib/supabase";
@@ -54,21 +57,38 @@ const MAX_CATALOG_CANDIDATES = 500;
 
 /**
  * Same columns/nesting as PRODUCT_SELECT (public-product.ts) — same
- * RawProductRow/mapProduct on the other end — but `listings:listings!inner`
- * instead of a plain embed. The product PAGE deliberately keeps `listings`
- * non-inner so a product with zero active listings still renders its
- * identity (see public-product.ts); the CATALOG deliberately does the
- * opposite, per this task's eligibility rule: a product with no active
- * listing must not appear at all. `!inner` is what turns
- * `.eq("listings.is_active", true)` (and, when given,
- * `.eq("listings.marketplace.slug", ...)`) from a mere JOIN condition into a
- * real per-PRODUCT filter — the same "!inner makes a nested filter behave
- * like a WHERE, not just a JOIN condition" caveat already documented in
- * src/lib/deals/public-deals.ts.
+ * RawProductRow/mapProduct on the other end — with two deliberate
+ * differences from the product-detail page's own select:
+ *
+ * 1. `listings:listings!inner` (the product page keeps this a plain embed so
+ *    a product with zero active listings still renders its identity).
+ * 2. `deals!inner`, nested inside that already-`!inner` `listings` embed.
+ *    PostgREST turns a nested `!inner` embed's `.eq()` into a genuine
+ *    parent-row-restricting filter, not merely a narrowing of the returned
+ *    array — the same "!inner makes a nested filter behave like a WHERE, not
+ *    just a JOIN condition" convention already documented in
+ *    src/lib/deals/public-deals.ts. Combined with
+ *    `.eq("listings.deals.status", "active")` below, this is what makes the
+ *    catalog deal-first AT THE DATABASE LEVEL: a listing with no active deal
+ *    is dropped from the embed entirely, and a product left with zero
+ *    listings as a result never comes back as a row at all (same `!inner`
+ *    propagation `listings!inner` already relies on for "no active
+ *    listing = not returned"). A candidate, expired, rejected or hidden deal
+ *    never reaches this query in the first place — the exact same
+ *    `status = 'active'` gate every other public deal read in this codebase
+ *    uses, not a reimplementation of deal validity.
  *
  * `category` toggles inner/plain exactly like buildDealSelect() in
  * public-deals.ts, for the identical reason: filtering `category.slug`
  * without `!inner` narrows the embed, not the parent rows.
+ *
+ * `affiliate_url` is selected only to compute a MERCHANDISING tie-break in
+ * sorting (see buildAffiliateAvailabilityMap/compareForCatalogSort) — it is
+ * never returned to the client and never factors into whether a product
+ * qualifies for this page. The product page's own CTAs resolve through
+ * /go/{listingId} rather than trusting a client-visible affiliate URL; this
+ * file reads the column server-side for the same reason but never exposes
+ * it, for the same reason documented in public-product.ts.
  */
 function buildCatalogSelect(filterByCategory: boolean): string {
   const categoryRelation = filterByCategory
@@ -95,22 +115,51 @@ function buildCatalogSelect(filterByCategory: boolean): string {
       rating,
       review_count,
       stock_status,
+      affiliate_url,
       marketplace:marketplaces!inner ( name, slug ),
       merchant:merchants ( name ),
-      deals ( id, score, current_price, reference_price, savings_amount, discount_percent, detected_at )
+      deals!inner ( id, score, current_price, reference_price, savings_amount, discount_percent, detected_at )
     )
   `;
 }
 
+interface RawAffiliateListingRow {
+  affiliate_url: string | null;
+}
+
+interface RawAffiliateProductRow {
+  id: string;
+  listings: RawAffiliateListingRow[] | null;
+}
+
 /**
- * The full public catalog, filtered/sorted/paginated per `filters`.
+ * Whether each product has at least one listing with an affiliate URL — a
+ * separate, narrow read off the same already-fetched rows, kept out of
+ * RawProductRow/mapProduct/PublicProduct so the shared /products/[slug]
+ * shape never carries affiliate_url. Merchandising-only, per
+ * compareForCatalogSort's own doc: it can only break a tie, never decide
+ * whether a product appears.
+ */
+function buildAffiliateAvailabilityMap(rows: RawAffiliateProductRow[]): Map<string, boolean> {
+  return new Map(
+    rows.map((row) => [
+      row.id,
+      (row.listings ?? []).some((listing) => Boolean(listing.affiliate_url)),
+    ])
+  );
+}
+
+/**
+ * The deal-first public catalog, filtered/sorted/paginated per `filters`.
+ * Every returned item has at least one currently active deal — see
+ * buildCatalogSelect's doc for how that's enforced at the query level.
  *
  * `filters.marketplaceSlug`, when given, also scopes which of a product's
  * listings feed its summary (lowest price / listing count / marketplace
  * count / active deal) — showing "Shopee products" with a price or listing
  * count that quietly includes non-Shopee listings would be misleading in
- * that filtered view. Without a marketplace filter, every active listing
- * across every marketplace counts, exactly like the product page.
+ * that filtered view. Without a marketplace filter, every active,
+ * deal-bearing listing across every marketplace counts.
  */
 export async function getPublicProductsPage(
   filters: ProductCatalogFilters
@@ -143,33 +192,30 @@ export async function getPublicProductsPage(
       return { status: "error" };
     }
 
-    const rows = (data ?? []) as unknown as RawProductRow[];
+    const rawRows = data ?? [];
+    const rows = rawRows as unknown as RawProductRow[];
     const products = rows.map(mapProduct);
 
     const productsById = new Map<string, PublicProduct>(
       products.map((product) => [product.id, product])
     );
 
-    let items = products
-      .map(buildSearchResultItem)
-      .filter((item): item is ProductSearchResultItem => item !== null);
-
-    // Deal-status filtering happens here, in application code, rather than
-    // at the database level: PostgREST has no clean way to express "this
-    // product has NO row matching X" (an anti-join) through the embed-filter
-    // mechanism used everywhere else in this file, and `activeDeal` is
-    // already computed above regardless — reusing it for both directions
-    // (active/none) is simpler and more consistent than special-casing one
-    // of them with a join trick and the other with this filter.
-    if (filters.dealFilter === "active") {
-      items = items.filter((item) => item.activeDeal !== null);
-    } else if (filters.dealFilter === "none") {
-      items = items.filter((item) => item.activeDeal === null);
-    }
-
-    items = [...items].sort((a, b) =>
-      compareForCatalogSort(a, b, filters.sort, productsById)
+    const affiliateAvailableByProductId = buildAffiliateAvailabilityMap(
+      rawRows as unknown as RawAffiliateProductRow[]
     );
+
+    // buildCatalogSelect's `deals!inner` already makes the database itself
+    // only return products with a currently active deal; this filter is a
+    // defense-in-depth invariant check (the same posture mapListing already
+    // takes on `listing.marketplace` in public-product.ts), not the primary
+    // qualification mechanism — a no-deal product should never reach this
+    // line, but /products must never show one even if it did.
+    const items = products
+      .map(buildSearchResultItem)
+      .filter((item): item is ProductSearchResultItem => item !== null && item.activeDeal !== null)
+      .sort((a, b) =>
+        compareForCatalogSort(a, b, filters.sort, productsById, affiliateAvailableByProductId)
+      );
 
     const total = items.length;
     const totalPages = Math.max(1, Math.ceil(total / CATALOG_PAGE_SIZE));

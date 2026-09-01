@@ -141,29 +141,24 @@ export type PublicProductSearchPageResult =
   | { status: "error" };
 
 /**
- * View models for /products (the full catalog — every currently available
- * tracked product, not just active deals). Query/ranking logic lives in
+ * View models for /products — deal-first: every item returned by
+ * public-product-catalog.ts already has at least one currently active deal,
+ * there is no "browse the full catalogue" mode. Query/ranking logic lives in
  * src/lib/products/search-query.ts (pure, shared with /search) and
  * src/lib/products/public-product-catalog.ts (Supabase access).
  */
 
 export const PRODUCT_CATALOG_SORT_MODES = [
+  "best-deal",
   "newest",
   "name",
   "lowest-price",
   "highest-price",
-  "best-deal",
 ] as const;
 
 export type ProductCatalogSort = (typeof PRODUCT_CATALOG_SORT_MODES)[number];
 
-export const DEFAULT_PRODUCT_CATALOG_SORT: ProductCatalogSort = "newest";
-
-export const PRODUCT_DEAL_FILTER_MODES = ["all", "active", "none"] as const;
-
-export type ProductDealFilter = (typeof PRODUCT_DEAL_FILTER_MODES)[number];
-
-export const DEFAULT_PRODUCT_DEAL_FILTER: ProductDealFilter = "all";
+export const DEFAULT_PRODUCT_CATALOG_SORT: ProductCatalogSort = "best-deal";
 
 /**
  * A fully validated, safe-to-query set of catalog filters — the output of
@@ -172,7 +167,6 @@ export const DEFAULT_PRODUCT_DEAL_FILTER: ProductDealFilter = "all";
 export interface ProductCatalogFilters {
   categorySlug?: string;
   marketplaceSlug?: string;
-  dealFilter: ProductDealFilter;
   sort: ProductCatalogSort;
   /** >= 1. May still exceed the true last page — the query layer clamps it. */
   page: number;

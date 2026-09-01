@@ -5,10 +5,8 @@ import { realMarketplaces } from "@/config/marketplaces";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import {
   PRODUCT_CATALOG_SORT_MODES,
-  PRODUCT_DEAL_FILTER_MODES,
   type ProductCatalogFilters,
   type ProductCatalogSort,
-  type ProductDealFilter,
 } from "@/lib/products/types";
 
 function buildSortLabels(dictionary: Dictionary): Record<ProductCatalogSort, string> {
@@ -18,14 +16,6 @@ function buildSortLabels(dictionary: Dictionary): Record<ProductCatalogSort, str
     "lowest-price": dictionary.products.sortLowestPrice,
     "highest-price": dictionary.products.sortHighestPrice,
     "best-deal": dictionary.products.sortBestDeal,
-  };
-}
-
-function buildDealFilterLabels(dictionary: Dictionary): Record<ProductDealFilter, string> {
-  return {
-    all: dictionary.products.dealStatusAll,
-    active: dictionary.products.dealStatusActive,
-    none: dictionary.products.dealStatusNone,
   };
 }
 
@@ -44,13 +34,12 @@ interface ProductCatalogFormProps {
  */
 export function ProductCatalogForm({ filters, dictionary }: ProductCatalogFormProps) {
   const sortLabels = buildSortLabels(dictionary);
-  const dealFilterLabels = buildDealFilterLabels(dictionary);
 
   return (
     <form
       method="get"
       action="/products"
-      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-4 lg:items-end lg:gap-4"
+      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:items-end lg:gap-4"
     >
       <div>
         <label htmlFor="catalog-category" className="mb-1 block text-xs font-medium text-ink-500">
@@ -91,24 +80,6 @@ export function ProductCatalogForm({ filters, dictionary }: ProductCatalogFormPr
       </div>
 
       <div>
-        <label htmlFor="catalog-deal" className="mb-1 block text-xs font-medium text-ink-500">
-          {dictionary.products.dealStatus}
-        </label>
-        <select
-          id="catalog-deal"
-          name="deal"
-          defaultValue={filters.dealFilter}
-          className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
-        >
-          {PRODUCT_DEAL_FILTER_MODES.map((mode) => (
-            <option key={mode} value={mode}>
-              {dealFilterLabels[mode]}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div>
         <label htmlFor="catalog-sort" className="mb-1 block text-xs font-medium text-ink-500">
           {dictionary.common.sortBy}
         </label>
@@ -126,7 +97,7 @@ export function ProductCatalogForm({ filters, dictionary }: ProductCatalogFormPr
         </select>
       </div>
 
-      <div className="col-span-2 flex items-center gap-3 sm:col-span-4">
+      <div className="col-span-2 flex items-center gap-3 sm:col-span-3">
         <button
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"

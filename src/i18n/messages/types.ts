@@ -144,10 +144,6 @@ export interface Dictionary {
     allCategories: string;
     marketplace: string;
     allMarketplaces: string;
-    dealStatus: string;
-    dealStatusAll: string;
-    dealStatusActive: string;
-    dealStatusNone: string;
     sortNewest: string;
     sortName: string;
     sortLowestPrice: string;
