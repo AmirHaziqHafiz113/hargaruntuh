@@ -3,6 +3,7 @@ import Link from "next/link";
 import { AddWatchUrlForm } from "@/components/admin/imports/AddWatchUrlForm";
 import { CollectProductsButton } from "@/components/admin/imports/CollectProductsButton";
 import { DiscoverSiteButton } from "@/components/admin/imports/DiscoverSiteButton";
+import { FindDealPagesButton } from "@/components/admin/imports/FindDealPagesButton";
 import { ManageSourceScheduleControls } from "@/components/admin/imports/ManageSourceScheduleControls";
 import { RunSourceButton } from "@/components/admin/imports/RunSourceButton";
 import { Badge } from "@/components/ui/Badge";
@@ -219,6 +220,7 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
                     source.rootUrl ? (
                       <div className="space-y-1.5">
                         <DiscoverSiteButton sourceId={source.sourceId} sourceName={source.name} />
+                        <FindDealPagesButton sourceId={source.sourceId} sourceName={source.name} />
                         <AddWatchUrlForm sourceId={source.sourceId} />
                         <CollectProductsButton sourceId={source.sourceId} sourceName={source.name} />
                         <Link
