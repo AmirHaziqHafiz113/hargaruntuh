@@ -115,8 +115,16 @@ export function parseMoneyAmount(raw: unknown): number | null {
   return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
 }
 
-/** Schema.org URLs (`https://schema.org/OutOfStock`) and common generic text equivalents both collapse to these five values (task item 12). Never throws, never guesses beyond a clear textual match. */
-function normalizeAvailability(raw: string | null): AvailabilityStatus {
+/**
+ * Schema.org URLs (`https://schema.org/OutOfStock`) and common generic text
+ * equivalents both collapse to these five values (task item 12). Never
+ * throws, never guesses beyond a clear textual match.
+ *
+ * Exported for reuse by src/watcher/product-card-extractor.ts, which needs
+ * the exact same raw-availability-text normalization for a listing page's
+ * many embedded Product/Offer nodes — never re-derived independently.
+ */
+export function normalizeAvailability(raw: string | null): AvailabilityStatus {
   if (!raw) {
     return "unknown";
   }
@@ -279,7 +287,15 @@ interface StrategyFacts {
 
 const JSON_LD_SCRIPT_PATTERN = /<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
 
-function extractJsonLdBlocks(html: string): string[] {
+/**
+ * Exported for reuse by src/watcher/product-card-extractor.ts, which needs
+ * the SAME raw JSON-LD script-block extraction to build its own node
+ * collector (one that additionally unwraps `ItemList.itemListElement`, a
+ * shape this single-product extractor has no reason to handle) — never a
+ * second regex pattern for the same `<script type="application/ld+json">`
+ * scan.
+ */
+export function extractJsonLdBlocks(html: string): string[] {
   const blocks: string[] = [];
   let match: RegExpExecArray | null;
 
@@ -331,8 +347,14 @@ function collectJsonLdNodes(root: unknown, out: unknown[]): void {
  * Finds every JSON-LD `Product` node across every script block on the
  * page. A malformed block (invalid JSON) is skipped, never fails the
  * whole extraction.
+ *
+ * Exported for reuse by src/watcher/product-card-extractor.ts, which reuses
+ * this exact same "one Product JSON-LD block per card" pattern (very common
+ * on real listing/deal pages) as its primary product-card signal source —
+ * it separately also handles the ItemList-wrapped variant, which this
+ * single-product-page extractor never needs.
  */
-function findJsonLdProductNodes(html: string): Array<Record<string, unknown>> {
+export function findJsonLdProductNodes(html: string): Array<Record<string, unknown>> {
   const products: Array<Record<string, unknown>> = [];
 
   for (const block of extractJsonLdBlocks(html)) {
@@ -358,7 +380,7 @@ function findJsonLdProductNodes(html: string): Array<Record<string, unknown>> {
   return products;
 }
 
-interface OfferFacts {
+export interface OfferFacts {
   price: number | null;
   priceCurrency: string | null;
   /** Raw, un-normalized. */
@@ -375,7 +397,14 @@ interface OfferFacts {
  * (a conservative, documented policy, not an attempt to guess "best" or
  * "in stock").
  */
-function extractOfferFacts(offersRaw: unknown): OfferFacts {
+/**
+ * Exported for reuse by src/watcher/product-card-extractor.ts — the SAME
+ * strict, single-vs-array-tolerant Offer price/availability parsing this
+ * file's own single-product JSON-LD strategy uses, never a second,
+ * independently-written price reader (task item 4's own "reuse existing
+ * strict price parsing" instruction).
+ */
+export function extractOfferFacts(offersRaw: unknown): OfferFacts {
   const candidates = Array.isArray(offersRaw) ? offersRaw : [offersRaw];
 
   let price: number | null = null;

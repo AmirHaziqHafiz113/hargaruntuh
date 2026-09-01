@@ -13,11 +13,13 @@
  * retailers within one shared per-tick budget — see that module's own doc
  * for why per-source looping alone would not respect a global due-order.
  *
- * `"baseline"` and `"unchanged"` checkDealWatchPage() results both do NO
- * further work here (task item 5: a baseline must never look like a wave
- * of new deals; item 3: unchanged must never inspect products) — only
+ * `"baseline"`, `"unchanged"`, and `"not_watchable"` checkDealWatchPage()
+ * results all do NO further work here (task item 5: a baseline must never
+ * look like a wave of new deals; item 3: unchanged must never inspect
+ * products; a not-watchable page is never inspected at all) — only
  * `"changed"` proceeds past this point, and even then only for the
- * `newProductUrls` it reports, never a full re-scan.
+ * `newUrls`/`priceChangedUrls` it reports (task item 7), never a full
+ * re-scan of every product on the page.
  */
 
 import "server-only";
@@ -62,10 +64,11 @@ export async function processOneWatchTarget(
     return result;
   }
 
-  // Bounded even though checkDealWatchPage already caps its own
-  // newProductUrls — belt-and-braces, and documents the bound at the point
-  // it actually matters (how much work THIS target does).
-  const boundedUrls = checkResult.newProductUrls.slice(0, MAX_NEW_PRODUCTS_PER_WATCH_CHECK);
+  // Task item 7: inspect a URL only when it's new (7A) or its deal-page
+  // price differs from Cheapskit's own stored listing price (7B) — never
+  // every product on a changed page. New URLs take priority over
+  // price-changed ones when the combined set exceeds the per-check bound.
+  const boundedUrls = [...checkResult.newUrls, ...checkResult.priceChangedUrls].slice(0, MAX_NEW_PRODUCTS_PER_WATCH_CHECK);
 
   for (const url of boundedUrls) {
     const candidate = await inspectCandidateProductPage(url, context, checkResult.watchUrl);

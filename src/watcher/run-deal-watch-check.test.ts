@@ -77,7 +77,7 @@ beforeEach(() => {
 describe("runDealWatchCheck — unchanged deal page produces no product fetches (task item 14)", () => {
   it("never calls inspectCandidateProductPage when the watch page is unchanged", async () => {
     loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: TARGET.normalizedUrl });
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: TARGET.normalizedUrl, productsSeen: 1 });
 
     const summary = await runDealWatchCheck(CONTEXT);
 
@@ -92,7 +92,10 @@ describe("runDealWatchCheck — AI interface receives only filtered candidates (
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget"],
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/widget"],
+      priceChangedUrls: [],
+      removedUrls: [],
     });
     // No trustworthy discount at all (no reference price) — must never reach the judge.
     inspectCandidateProductPageMock.mockResolvedValue(candidate({ referencePrice: null }));
@@ -110,7 +113,10 @@ describe("runDealWatchCheck — AI interface receives only filtered candidates (
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget"],
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/widget"],
+      priceChangedUrls: [],
+      removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
 
@@ -128,7 +134,10 @@ describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget"],
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/widget"],
+      priceChangedUrls: [],
+      removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
 
@@ -145,7 +154,10 @@ describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget"],
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/widget"],
+      priceChangedUrls: [],
+      removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
 
@@ -162,7 +174,10 @@ describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget"],
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/widget"],
+      priceChangedUrls: [],
+      removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
 
@@ -180,7 +195,10 @@ describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget"],
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/widget"],
+      priceChangedUrls: [],
+      removedUrls: [],
     });
     // Only a retailer reference price is known so far — a genuine, first,
     // trustworthy discount signal, but Cheapskit's OWN deal truth (whether
@@ -204,7 +222,10 @@ describe("runDealWatchCheck — affiliate availability affects priority only, no
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget"],
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/widget"],
+      priceChangedUrls: [],
+      removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(
       candidate({ listing: { ...candidate().listing!, affiliateUrl: "https://affiliate.example.com/widget" } })
@@ -227,7 +248,10 @@ describe("runDealWatchCheck — no external AI API called end to end (task item 
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget"],
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/widget"],
+      priceChangedUrls: [],
+      removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
 
@@ -246,7 +270,14 @@ describe("runDealWatchCheck — watcher execution bounded (task item 13/14)", ()
 
     loadWatchTargetsMock.mockResolvedValue([TARGET]);
     const manyUrls = Array.from({ length: MAX_NEW_PRODUCTS_PER_WATCH_CHECK + 5 }, (_, i) => `https://www.example.com/product/${i}`);
-    checkDealWatchPageMock.mockResolvedValue({ status: "changed", watchUrl: TARGET.normalizedUrl, newProductUrls: manyUrls });
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: TARGET.normalizedUrl,
+      productsSeen: manyUrls.length,
+      newUrls: manyUrls,
+      priceChangedUrls: [],
+      removedUrls: [],
+    });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
 
     await runDealWatchCheck(CONTEXT, { judge: scriptedJudge([{ verdict: "WATCH", score: 40, reason: "n/a" }]) });

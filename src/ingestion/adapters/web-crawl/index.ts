@@ -3,7 +3,15 @@ export { createWebCrawlAdapter, type WebCrawlAdapterOptions } from "./adapter";
 export { collectProductPreview, type CollectorTarget, type CollectProductPreviewResult, type ProductPreviewItem, type ProductPreviewStatus } from "./collector";
 export { checkWebCrawlSourceReadiness, MAX_PRODUCT_PREVIEW_LIMIT, MAX_UNKNOWN_PREVIEW_CANDIDATES, type WebCrawlSourceReadiness } from "./configuration";
 export { confirmProduct, type ConfirmationSignals } from "./confirm";
-export { extractProductFromHtml, type ExtractionContext } from "./extract";
+export {
+  extractJsonLdBlocks,
+  extractOfferFacts,
+  extractProductFromHtml,
+  findJsonLdProductNodes,
+  normalizeAvailability,
+  type ExtractionContext,
+  type OfferFacts,
+} from "./extract";
 export { isRetailerProductIngestionReady, type IngestionReadinessInput } from "./ingestion-gate";
 export { normalizeRetailerCatalogItem, type WebCrawlNormalizeContext } from "./normalize";
 export { assessPriceObservability, type PriceFacts } from "./price";

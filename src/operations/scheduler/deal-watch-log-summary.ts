@@ -1,8 +1,9 @@
 /**
  * Pure, safe-to-log formatting for the deal-watcher scheduler pass (task
- * item 7: "concise structured logs per target... Do not log one message
- * per extracted HTML element"). No database, no network — mirrors
- * log-summary.ts's own "pure formatter, caller logs it" split.
+ * item 12: "concise structured logs per target... This should replace
+ * ambiguity like: changed linksAdded=0 candidatesInspected=0"). No
+ * database, no network — mirrors log-summary.ts's own "pure formatter,
+ * caller logs it" split.
  *
  * One line per TARGET (formatDealWatchTargetLogLine) plus one aggregate
  * line per TICK (formatDealWatchTickSummaryLine) — never per-link,
@@ -10,29 +11,16 @@
  * a stack trace, or source configuration/credentials.
  */
 
-import type { DealWatchTickSummary } from "./run-due-deal-watch-pages";
+import type { DealWatchTargetOutcome, DealWatchTickSummary } from "./run-due-deal-watch-pages";
 
-export interface DealWatchTargetLogInput {
-  sourceSlug: string;
-  watchUrl: string;
-  status: "unchanged" | "baseline" | "changed" | "error";
-  /** New product links registered this check — a baseline's own productCount, or a changed check's newProductUrls.length. Always 0 for unchanged/error. */
-  linksAdded: number;
-  candidatesInspected: number;
-  candidatesFilteredOut: number;
-  handedOff: number;
-  durationMs: number;
-  /** Set only for status === "error" — safeFetchText's own short reason vocabulary (e.g. "timeout", "network_error") or "snapshot_lookup_failed"/"unexpected_error" — never a raw error message/stack. */
-  failureReason?: string;
-}
-
-export function formatDealWatchTargetLogLine(input: DealWatchTargetLogInput): string {
+export function formatDealWatchTargetLogLine(outcome: DealWatchTargetOutcome): string {
   const base =
-    `[watcher] source=${input.sourceSlug} url=${input.watchUrl} status=${input.status} ` +
-    `linksAdded=${input.linksAdded} candidatesInspected=${input.candidatesInspected} ` +
-    `candidatesFilteredOut=${input.candidatesFilteredOut} handedOff=${input.handedOff} durationMs=${input.durationMs}`;
+    `[watcher] source=${outcome.sourceSlug} url=${outcome.watchUrl} status=${outcome.status} ` +
+    `productsSeen=${outcome.productsSeen} productsNew=${outcome.productsNew} pricesChanged=${outcome.pricesChanged} ` +
+    `productsRemoved=${outcome.productsRemoved} candidatesInspected=${outcome.candidatesInspected} ` +
+    `filteredOut=${outcome.filteredOut} handedOff=${outcome.handedOff} durationMs=${outcome.durationMs}`;
 
-  return input.failureReason ? `${base} reason=${input.failureReason}` : base;
+  return outcome.reason ? `${base} reason=${outcome.reason}` : base;
 }
 
 export function formatDealWatchStartLogLine(sourceSlug: string, watchUrl: string): string {
@@ -41,9 +29,10 @@ export function formatDealWatchStartLogLine(sourceSlug: string, watchUrl: string
 
 export function formatDealWatchTickSummaryLine(summary: DealWatchTickSummary): string {
   return (
-    `Cheapskit deal watcher: checked=${summary.checked} unchanged=${summary.unchanged} ` +
-    `baselined=${summary.baselined} changed=${summary.changed} errors=${summary.errors} ` +
-    `candidatesInspected=${summary.candidatesInspected} candidatesFilteredOut=${summary.candidatesFilteredOut} ` +
-    `handedOff=${summary.handedOff}`
+    `Cheapskit deal watcher: checked=${summary.checked} unchanged=${summary.unchanged} baselined=${summary.baselined} ` +
+    `changed=${summary.changed} notWatchable=${summary.notWatchable} errors=${summary.errors} ` +
+    `productsSeen=${summary.productsSeen} productsNew=${summary.productsNew} pricesChanged=${summary.pricesChanged} ` +
+    `productsRemoved=${summary.productsRemoved} candidatesInspected=${summary.candidatesInspected} ` +
+    `filteredOut=${summary.filteredOut} handedOff=${summary.handedOff}`
   );
 }

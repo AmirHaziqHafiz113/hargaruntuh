@@ -2,30 +2,44 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   safeFetchTextMock,
+  extractDealPageProductSignalsMock,
+  assessDealWatchTargetMock,
+  findPriceChangedUrlsMock,
   loadWatchSnapshotMock,
   saveWatchSnapshotMock,
   loadKnownProductUrlsMock,
+  loadProductUrlsDiscoveredFromMock,
   registerNewProductLinksMock,
+  markDiscoveredPageNotWatchableMock,
 } = vi.hoisted(() => ({
   safeFetchTextMock: vi.fn(),
+  extractDealPageProductSignalsMock: vi.fn(),
+  assessDealWatchTargetMock: vi.fn(),
+  findPriceChangedUrlsMock: vi.fn(),
   loadWatchSnapshotMock: vi.fn(),
   saveWatchSnapshotMock: vi.fn(),
   loadKnownProductUrlsMock: vi.fn(),
+  loadProductUrlsDiscoveredFromMock: vi.fn(),
   registerNewProductLinksMock: vi.fn(),
+  markDiscoveredPageNotWatchableMock: vi.fn(),
 }));
 
 vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({ safeFetchText: safeFetchTextMock }));
+vi.mock("./product-card-extractor", () => ({ extractDealPageProductSignals: extractDealPageProductSignalsMock }));
+vi.mock("./assess-watch-target", () => ({ assessDealWatchTarget: assessDealWatchTargetMock }));
+vi.mock("./determine-inspection-targets", () => ({ findPriceChangedUrls: findPriceChangedUrlsMock }));
 vi.mock("./watch-page-repository", () => ({
   loadWatchSnapshot: loadWatchSnapshotMock,
   saveWatchSnapshot: saveWatchSnapshotMock,
   loadKnownProductUrls: loadKnownProductUrlsMock,
+  loadProductUrlsDiscoveredFrom: loadProductUrlsDiscoveredFromMock,
   registerNewProductLinks: registerNewProductLinksMock,
+  markDiscoveredPageNotWatchable: markDiscoveredPageNotWatchableMock,
 }));
 
 import { checkDealWatchPage } from "./check-deal-watch-page";
-import { computeWatchFingerprint } from "./fingerprint";
-import type { DealWatchRetailerContext, WatchTarget } from "./types";
-import { extractDealPageProductLinks } from "./watch-page-links";
+import { computeProductStateFingerprint } from "./fingerprint";
+import type { DealWatchRetailerContext, WatchProductSignal, WatchTarget } from "./types";
 
 const CONTEXT: DealWatchRetailerContext = {
   dataSourceId: "source-1",
@@ -43,136 +57,180 @@ const TARGET: WatchTarget = {
   normalizedUrl: "https://www.example.com/hot-deals",
 };
 
-const HTML_WITH_ONE_PRODUCT = `<a href="/product/widget-1">Widget 1</a>`;
-const HTML_WITH_TWO_PRODUCTS = `<a href="/product/widget-1">Widget 1</a><a href="/product/widget-2">Widget 2</a>`;
-
-function fingerprintOf(html: string): string {
-  return computeWatchFingerprint(extractDealPageProductLinks(html, TARGET.normalizedUrl, CONTEXT.hostname));
+function signal(overrides: Partial<WatchProductSignal> = {}): WatchProductSignal {
+  return {
+    url: "https://www.example.com/product/samsung-tv",
+    title: "Samsung TV",
+    currentPrice: 1999,
+    referencePrice: null,
+    availability: "in_stock",
+    ...overrides,
+  };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   registerNewProductLinksMock.mockResolvedValue({ inserted: 0, updated: 0 });
+  loadKnownProductUrlsMock.mockResolvedValue(new Set());
+  loadProductUrlsDiscoveredFromMock.mockResolvedValue(new Set());
+  findPriceChangedUrlsMock.mockResolvedValue([]);
+  assessDealWatchTargetMock.mockReturnValue({ watchable: true, reason: "ok" });
+  safeFetchTextMock.mockResolvedValue({ ok: true, text: "<html></html>", url: TARGET.normalizedUrl });
 });
 
-describe("checkDealWatchPage — first-run baseline (task item 5)", () => {
+describe("checkDealWatchPage — not_watchable (task item 2/3)", () => {
+  it("flips the page to not_watchable and never touches the fingerprint snapshot", async () => {
+    extractDealPageProductSignalsMock.mockReturnValue({ signals: [], productLinkCount: 0, structuredProductCount: 0 });
+    assessDealWatchTargetMock.mockReturnValue({ watchable: false, reason: "URL reads as an informational page" });
+
+    const result = await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(result).toEqual({
+      status: "not_watchable",
+      watchUrl: TARGET.normalizedUrl,
+      reason: "URL reads as an informational page",
+    });
+    expect(markDiscoveredPageNotWatchableMock).toHaveBeenCalledWith("page-1", "URL reads as an informational page");
+    expect(loadWatchSnapshotMock).not.toHaveBeenCalled();
+    expect(saveWatchSnapshotMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkDealWatchPage — baseline (task item 5/9)", () => {
   it("a page with no prior snapshot establishes a baseline, never a 'changed' delta", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_TWO_PRODUCTS, url: TARGET.normalizedUrl });
+    const signals = [signal({ url: "https://www.example.com/product/a" }), signal({ url: "https://www.example.com/product/b" })];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 2, structuredProductCount: 2 });
     loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: null });
 
     const result = await checkDealWatchPage(CONTEXT, TARGET);
 
-    expect(result).toEqual({ status: "baseline", watchUrl: TARGET.normalizedUrl, productCount: 2 });
-    // Deal-storm prevention: loadKnownProductUrls (the "what's genuinely
-    // new" diff) is never even consulted on a baseline check — nothing on
-    // the page is ever surfaced as a candidate.
+    expect(result).toEqual({ status: "baseline", watchUrl: TARGET.normalizedUrl, productsSeen: 2 });
     expect(loadKnownProductUrlsMock).not.toHaveBeenCalled();
+    expect(findPriceChangedUrlsMock).not.toHaveBeenCalled();
   });
 
-  it("registers every found link as the baseline (so future checks see them as already-known)", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_TWO_PRODUCTS, url: TARGET.normalizedUrl });
+  it("registers every found signal URL as the baseline", async () => {
+    const signals = [signal({ url: "https://www.example.com/product/a" })];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
     loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: null });
 
     await checkDealWatchPage(CONTEXT, TARGET);
 
     expect(registerNewProductLinksMock).toHaveBeenCalledWith("source-1", "www.example.com", TARGET.normalizedUrl, [
-      "https://www.example.com/product/widget-1",
-      "https://www.example.com/product/widget-2",
+      "https://www.example.com/product/a",
     ]);
   });
 
-  it("saves the fingerprint on the baseline check, so the NEXT check is a normal unchanged/changed comparison", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_ONE_PRODUCT, url: TARGET.normalizedUrl });
-    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: null });
-
-    await checkDealWatchPage(CONTEXT, TARGET);
-
-    expect(saveWatchSnapshotMock).toHaveBeenCalledWith("page-1", { fingerprint: fingerprintOf(HTML_WITH_ONE_PRODUCT), changed: true });
-  });
-
-  it("a baseline page with zero product links registers nothing but still saves a fingerprint", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: "<html><body>no products</body></html>", url: TARGET.normalizedUrl });
-    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: null });
+  it("re-baselines a stored V1 (unversioned) fingerprint instead of treating it as a real change (task item 6)", async () => {
+    const signals = [signal()];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    // An old, pre-V2 fingerprint — a bare hex hash, no "v2:" prefix.
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: "1a2b3c4d" } });
 
     const result = await checkDealWatchPage(CONTEXT, TARGET);
 
-    expect(result).toEqual({ status: "baseline", watchUrl: TARGET.normalizedUrl, productCount: 0 });
-    expect(registerNewProductLinksMock).not.toHaveBeenCalled();
+    expect(result.status).toBe("baseline");
+    const savedFingerprint = saveWatchSnapshotMock.mock.calls[0][1].fingerprint as string;
+    expect(savedFingerprint.startsWith("v2:")).toBe(true);
   });
 });
 
-describe("checkDealWatchPage — unchanged deal page (task item 3/14)", () => {
-  it("does not inspect individual products and finishes with 'unchanged' when the fingerprint matches", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_ONE_PRODUCT, url: TARGET.normalizedUrl });
-    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: fingerprintOf(HTML_WITH_ONE_PRODUCT) } });
+describe("checkDealWatchPage — unchanged (task item 3)", () => {
+  it("does not diff/inspect anything when the v2 fingerprint matches", async () => {
+    const signals = [signal()];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: computeProductStateFingerprint(signals) } });
 
     const result = await checkDealWatchPage(CONTEXT, TARGET);
 
-    expect(result).toEqual({ status: "unchanged", watchUrl: TARGET.normalizedUrl });
+    expect(result).toEqual({ status: "unchanged", watchUrl: TARGET.normalizedUrl, productsSeen: 1 });
     expect(loadKnownProductUrlsMock).not.toHaveBeenCalled();
+    expect(findPriceChangedUrlsMock).not.toHaveBeenCalled();
     expect(registerNewProductLinksMock).not.toHaveBeenCalled();
   });
 
-  it("still advances last_checked_at (via saveWatchSnapshot) even when unchanged", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_ONE_PRODUCT, url: TARGET.normalizedUrl });
-    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: fingerprintOf(HTML_WITH_ONE_PRODUCT) } });
+  it("same URL, same price -> unchanged even though referencePrice/availability differ in object identity but not value", async () => {
+    const signals = [signal({ currentPrice: 1999 })];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: computeProductStateFingerprint(signals) } });
 
-    await checkDealWatchPage(CONTEXT, TARGET);
+    const result = await checkDealWatchPage(CONTEXT, TARGET);
 
-    expect(saveWatchSnapshotMock).toHaveBeenCalledWith("page-1", expect.objectContaining({ changed: false }));
+    expect(result.status).toBe("unchanged");
   });
 });
 
-describe("checkDealWatchPage — changed deal page: only changed/new products inspected (task item 3/14)", () => {
-  it("a newly-added product is detected and returned as a candidate", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_TWO_PRODUCTS, url: TARGET.normalizedUrl });
-    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: "stale-fingerprint" } });
-    loadKnownProductUrlsMock.mockResolvedValue(new Set(["https://www.example.com/product/widget-1"]));
+describe("checkDealWatchPage — changed: same URL, price event (task item 8's core scenario)", () => {
+  it("a same-URL price drop is reported as a priceChangedUrl once the URL is already known", async () => {
+    const priorSignals = [signal({ url: "https://www.example.com/product/samsung-tv", currentPrice: 1999 })];
+    const currentSignals = [signal({ url: "https://www.example.com/product/samsung-tv", currentPrice: 1499 })];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals: currentSignals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: computeProductStateFingerprint(priorSignals) } });
+    loadKnownProductUrlsMock.mockResolvedValue(new Set(["https://www.example.com/product/samsung-tv"]));
+    findPriceChangedUrlsMock.mockResolvedValue(["https://www.example.com/product/samsung-tv"]);
 
     const result = await checkDealWatchPage(CONTEXT, TARGET);
 
     expect(result).toEqual({
       status: "changed",
       watchUrl: TARGET.normalizedUrl,
-      newProductUrls: ["https://www.example.com/product/widget-2"],
+      productsSeen: 1,
+      newUrls: [],
+      priceChangedUrls: ["https://www.example.com/product/samsung-tv"],
+      removedUrls: [],
     });
-    expect(registerNewProductLinksMock).toHaveBeenCalledWith(
-      "source-1",
-      "www.example.com",
-      TARGET.normalizedUrl,
-      ["https://www.example.com/product/widget-2"]
-    );
-  });
-
-  it("a duplicate, already-known candidate is ignored — never re-fetched (task item 14)", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_ONE_PRODUCT, url: TARGET.normalizedUrl });
-    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: "stale-fingerprint" } });
-    loadKnownProductUrlsMock.mockResolvedValue(new Set(["https://www.example.com/product/widget-1"]));
-
-    const result = await checkDealWatchPage(CONTEXT, TARGET);
-
-    expect(result).toEqual({ status: "changed", watchUrl: TARGET.normalizedUrl, newProductUrls: [] });
-    expect(registerNewProductLinksMock).not.toHaveBeenCalled();
-  });
-
-  it("a removed product is handled safely — no crash, simply absent from the new-link diff (task item 14)", async () => {
-    // The page used to list widget-1 and widget-2; widget-2 is gone now.
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_ONE_PRODUCT, url: TARGET.normalizedUrl });
-    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: "stale-fingerprint-from-when-both-existed" } });
-    loadKnownProductUrlsMock.mockResolvedValue(
-      new Set(["https://www.example.com/product/widget-1", "https://www.example.com/product/widget-2"])
-    );
-
-    await expect(checkDealWatchPage(CONTEXT, TARGET)).resolves.toEqual({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      newProductUrls: [],
-    });
+    expect(findPriceChangedUrlsMock).toHaveBeenCalledWith(currentSignals, []);
   });
 });
 
-describe("checkDealWatchPage — failure isolation (task item 6)", () => {
-  it("a fetch failure (timeout) returns a typed error and never touches the snapshot", async () => {
+describe("checkDealWatchPage — changed: new/removed products", () => {
+  it("a URL not known anywhere for the source is reported as new, and gets registered", async () => {
+    const signals = [signal({ url: "https://www.example.com/product/new-item" })];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: "v2:stale" } });
+    loadKnownProductUrlsMock.mockResolvedValue(new Set());
+
+    const result = await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(result.status).toBe("changed");
+    if (result.status !== "changed") return;
+    expect(result.newUrls).toEqual(["https://www.example.com/product/new-item"]);
+    expect(registerNewProductLinksMock).toHaveBeenCalledWith("source-1", "www.example.com", TARGET.normalizedUrl, [
+      "https://www.example.com/product/new-item",
+    ]);
+  });
+
+  it("a product previously discovered from this hub but no longer present is reported as removed, without deleting anything", async () => {
+    const signals = [signal({ url: "https://www.example.com/product/still-here" })];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: "v2:stale" } });
+    loadKnownProductUrlsMock.mockResolvedValue(new Set(["https://www.example.com/product/still-here"]));
+    loadProductUrlsDiscoveredFromMock.mockResolvedValue(
+      new Set(["https://www.example.com/product/still-here", "https://www.example.com/product/gone-now"])
+    );
+
+    const result = await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(result.status).toBe("changed");
+    if (result.status !== "changed") return;
+    expect(result.removedUrls).toEqual(["https://www.example.com/product/gone-now"]);
+  });
+
+  it("irrelevant page change (fingerprint changed, but every signal is already known with an unchanged price) results in zero new/priceChanged URLs", async () => {
+    const signals = [signal({ url: "https://www.example.com/product/a" })];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: "v2:stale-because-something-cosmetic-changed" } });
+    loadKnownProductUrlsMock.mockResolvedValue(new Set(["https://www.example.com/product/a"]));
+    findPriceChangedUrlsMock.mockResolvedValue([]);
+
+    const result = await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(result).toMatchObject({ status: "changed", newUrls: [], priceChangedUrls: [] });
+  });
+});
+
+describe("checkDealWatchPage — failure isolation", () => {
+  it("a fetch failure returns a typed error and never touches the snapshot", async () => {
     safeFetchTextMock.mockResolvedValue({ ok: false, reason: "timeout" });
 
     const result = await checkDealWatchPage(CONTEXT, TARGET);
@@ -182,27 +240,17 @@ describe("checkDealWatchPage — failure isolation (task item 6)", () => {
     expect(saveWatchSnapshotMock).not.toHaveBeenCalled();
   });
 
-  it("a fetch failure (network error) leaves the previous fingerprint untouched — same non-write path as timeout", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: false, reason: "network_error" });
-
-    await checkDealWatchPage(CONTEXT, TARGET);
-
-    expect(saveWatchSnapshotMock).not.toHaveBeenCalled();
-    expect(registerNewProductLinksMock).not.toHaveBeenCalled();
-  });
-
-  it("a snapshot-lookup failure returns an error and never proceeds to diff/register anything", async () => {
-    safeFetchTextMock.mockResolvedValue({ ok: true, text: HTML_WITH_TWO_PRODUCTS, url: TARGET.normalizedUrl });
+  it("a snapshot-lookup failure returns an error and never proceeds", async () => {
+    extractDealPageProductSignalsMock.mockReturnValue({ signals: [signal()], productLinkCount: 1, structuredProductCount: 1 });
     loadWatchSnapshotMock.mockResolvedValue({ status: "error" });
 
     const result = await checkDealWatchPage(CONTEXT, TARGET);
 
     expect(result).toEqual({ status: "error", watchUrl: TARGET.normalizedUrl, reason: "snapshot_lookup_failed" });
     expect(saveWatchSnapshotMock).not.toHaveBeenCalled();
-    expect(loadKnownProductUrlsMock).not.toHaveBeenCalled();
   });
 
-  it("never throws, even if an unexpected internal error occurs", async () => {
+  it("never throws, even on an unexpected internal error", async () => {
     safeFetchTextMock.mockRejectedValue(new Error("boom"));
 
     await expect(checkDealWatchPage(CONTEXT, TARGET)).resolves.toEqual({

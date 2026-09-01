@@ -74,6 +74,29 @@ const NEGATIVE_ROUTE_TOKENS = [
 ];
 const NEGATIVE_ROUTE_PATTERN = new RegExp(`\\b(?:${NEGATIVE_ROUTE_TOKENS.join("|")})\\b`, "i");
 
+/**
+ * The SAME negative-route token check `classifyPageUrl` itself uses below,
+ * exposed independently for src/watcher/assess-watch-target.ts.
+ *
+ * Why a separate export instead of just calling classifyPageUrl(): inside
+ * classifyPageUrl, the sale-token check runs BEFORE this negative check, so
+ * a URL matching BOTH (e.g. a `/promotions/cashback-terms-and-conditions/`
+ * page — "promotions" is a sale token, "terms" is a negative one) resolves
+ * to `sale`, not `other` — the negative signal never gets a chance to
+ * apply. That precedence is correct for Phase 2 discovery's own purpose
+ * (classify every URL once, with sale as a stronger/more specific signal
+ * than a generic informational-page guess). It is WRONG for the watcher's
+ * purpose (task's own "sale page != watch target" instruction): a page
+ * that structurally reads as terms/guide/FAQ content must never be treated
+ * as a continuously-watched deal hub just because its URL ALSO happens to
+ * live under a `/promotions/`-style path. This function lets the watcher
+ * apply the same trusted token list independently of that precedence,
+ * without changing classifyPageUrl's own behavior or order at all.
+ */
+export function matchesNegativeRouteSignal(pathname: string): RegExpMatchArray | null {
+  return pathSegments(pathname).match(NEGATIVE_ROUTE_PATTERN);
+}
+
 function pathSegments(pathname: string): string {
   const lower = pathname.toLowerCase();
 

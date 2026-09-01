@@ -1,8 +1,27 @@
 import { describe, expect, it } from "vitest";
 
 import { formatDealWatchStartLogLine, formatDealWatchTargetLogLine, formatDealWatchTickSummaryLine } from "./deal-watch-log-summary";
+import type { DealWatchTargetOutcome } from "./run-due-deal-watch-pages";
 
-describe("formatDealWatchStartLogLine — concise per-target start log (task item 7)", () => {
+function outcome(overrides: Partial<DealWatchTargetOutcome> = {}): DealWatchTargetOutcome {
+  return {
+    sourceSlug: "senheng-my",
+    watchUrl: "https://www.example.com/hot-deals",
+    status: "changed",
+    productsSeen: 20,
+    productsNew: 2,
+    pricesChanged: 1,
+    productsRemoved: 0,
+    candidatesInspected: 3,
+    filteredOut: 1,
+    handedOff: 2,
+    judged: { IGNORE: 0, WATCH: 1, STRONG_DEAL: 1 },
+    durationMs: 734,
+    ...overrides,
+  };
+}
+
+describe("formatDealWatchStartLogLine — concise per-target start log (task item 12)", () => {
   it("is a single line naming the source and watch URL", () => {
     const line = formatDealWatchStartLogLine("senheng-my", "https://www.example.com/hot-deals");
 
@@ -12,67 +31,39 @@ describe("formatDealWatchStartLogLine — concise per-target start log (task ite
   });
 });
 
-describe("formatDealWatchTargetLogLine — concise structured per-target log (task item 7)", () => {
-  it("is a single line including every required field", () => {
-    const line = formatDealWatchTargetLogLine({
-      sourceSlug: "senheng-my",
-      watchUrl: "https://www.example.com/hot-deals",
-      status: "changed",
-      linksAdded: 2,
-      candidatesInspected: 2,
-      candidatesFilteredOut: 1,
-      handedOff: 1,
-      durationMs: 734,
-    });
+describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task item 12)", () => {
+  it("reports every required field on one line", () => {
+    const line = formatDealWatchTargetLogLine(outcome());
 
     expect(line.split("\n")).toHaveLength(1);
     expect(line).toContain("status=changed");
-    expect(line).toContain("linksAdded=2");
-    expect(line).toContain("candidatesInspected=2");
-    expect(line).toContain("candidatesFilteredOut=1");
-    expect(line).toContain("handedOff=1");
+    expect(line).toContain("productsSeen=20");
+    expect(line).toContain("productsNew=2");
+    expect(line).toContain("pricesChanged=1");
+    expect(line).toContain("productsRemoved=0");
+    expect(line).toContain("candidatesInspected=3");
+    expect(line).toContain("filteredOut=1");
+    expect(line).toContain("handedOff=2");
     expect(line).toContain("durationMs=734");
   });
 
-  it("includes the failure reason only when the status is error", () => {
-    const errorLine = formatDealWatchTargetLogLine({
-      sourceSlug: "senheng-my",
-      watchUrl: "https://www.example.com/hot-deals",
-      status: "error",
-      linksAdded: 0,
-      candidatesInspected: 0,
-      candidatesFilteredOut: 0,
-      handedOff: 0,
-      durationMs: 120,
-      failureReason: "timeout",
-    });
-    const unchangedLine = formatDealWatchTargetLogLine({
-      sourceSlug: "senheng-my",
-      watchUrl: "https://www.example.com/hot-deals",
-      status: "unchanged",
-      linksAdded: 0,
-      candidatesInspected: 0,
-      candidatesFilteredOut: 0,
-      handedOff: 0,
-      durationMs: 50,
-    });
+  it("supports every V2 status, including not_watchable", () => {
+    const line = formatDealWatchTargetLogLine(
+      outcome({ status: "not_watchable", productsSeen: 0, productsNew: 0, pricesChanged: 0, candidatesInspected: 0, filteredOut: 0, handedOff: 0, reason: "URL reads as an informational/utility page" })
+    );
 
-    expect(errorLine).toContain("reason=timeout");
-    expect(unchangedLine).not.toContain("reason=");
+    expect(line).toContain("status=not_watchable");
+    expect(line).toContain("reason=URL reads as an informational/utility page");
   });
 
-  it("never contains a newline, even for a real-looking failure reason", () => {
-    const line = formatDealWatchTargetLogLine({
-      sourceSlug: "senheng-my",
-      watchUrl: "https://www.example.com/hot-deals",
-      status: "error",
-      linksAdded: 0,
-      candidatesInspected: 0,
-      candidatesFilteredOut: 0,
-      handedOff: 0,
-      durationMs: 10,
-      failureReason: "network_error",
-    });
+  it("includes the reason only when set", () => {
+    const withoutReason = formatDealWatchTargetLogLine(outcome({ status: "unchanged" }));
+
+    expect(withoutReason).not.toContain("reason=");
+  });
+
+  it("never contains a newline", () => {
+    const line = formatDealWatchTargetLogLine(outcome({ status: "error", reason: "network_error" }));
 
     expect(line.includes("\n")).toBe(false);
   });
@@ -85,16 +76,22 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
       unchanged: 1,
       baselined: 1,
       changed: 1,
+      notWatchable: 0,
       errors: 0,
-      candidatesInspected: 2,
-      candidatesFilteredOut: 1,
-      handedOff: 1,
+      productsSeen: 40,
+      productsNew: 2,
+      pricesChanged: 1,
+      productsRemoved: 0,
+      candidatesInspected: 3,
+      filteredOut: 1,
+      handedOff: 2,
       results: [],
     });
 
     expect(line.split("\n")).toHaveLength(1);
     expect(line).toContain("checked=3");
     expect(line).toContain("baselined=1");
-    expect(line).toContain("handedOff=1");
+    expect(line).toContain("notWatchable=0");
+    expect(line).toContain("handedOff=2");
   });
 });

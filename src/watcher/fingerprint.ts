@@ -1,21 +1,24 @@
 /**
- * Deterministic, lightweight fingerprinting for a watched deal page (task
- * item 2). Pure — no database, no network, no Node-specific `crypto`
- * module (this project runs on Cloudflare Workers via vinext; a plain
- * synchronous string hash avoids any Web Crypto async/portability
+ * Deterministic, lightweight, VERSIONED fingerprinting for a watched deal
+ * page (task item 5/6). Pure — no database, no network, no Node-specific
+ * `crypto` module (this project runs on Cloudflare Workers via vinext; a
+ * plain synchronous string hash avoids any Web Crypto async/portability
  * question entirely, and "lightweight" is the task's own explicit word —
- * a cryptographic hash is unnecessary strength for "did this set of links
- * change").
+ * a cryptographic hash is unnecessary strength for "did this page's
+ * product-card state change").
  *
- * Deliberately fingerprints the EXTRACTED PRODUCT LINK SET, not the raw
- * HTML: raw HTML on a real retailer page routinely embeds session ids,
- * CSRF tokens, ad slots, and "last updated" timestamps that change on
- * every single fetch regardless of whether the actual deal lineup changed
- * — hashing that would make every check report "changed" and defeat the
- * entire point of a cheap, change-first watcher. The product link set is
- * exactly the signal task item 3 cares about ("if changed -> identify
- * product links -> compare against previously known links").
+ * V2 fingerprints PRODUCT-CARD STATE (url + currentPrice + referencePrice
+ * + availability, from product-card-extractor.ts), not just the URL SET —
+ * V1 only fingerprinted URLs, so "same product URL, RM1999 -> RM1499" (the
+ * exact event Cheapskit exists to catch) never changed the fingerprint at
+ * all. See check-deal-watch-page.ts's own doc for why every fingerprint is
+ * prefixed `v2:` — a stored fingerprint from before this change (a bare
+ * hex hash, no prefix) never matches ANY v2 fingerprint, which is exactly
+ * what makes the version check double as a safe, automatic re-baseline
+ * (task item 6).
  */
+
+const FINGERPRINT_VERSION = "v2";
 
 /**
  * A small, well-known non-cryptographic string hash (djb2), returned as an
@@ -32,14 +35,30 @@ function hashString(value: string): string {
   return hash.toString(16).padStart(8, "0");
 }
 
-/**
- * Deduplicates and sorts `productUrls` before hashing, so link ORDER on
- * the page (which can vary run to run for reasons that have nothing to do
- * with the deal lineup — ad-driven reshuffling, A/B layouts) never
- * produces a false "changed" result on its own.
- */
-export function computeWatchFingerprint(productUrls: string[]): string {
-  const normalized = Array.from(new Set(productUrls)).sort();
+/** One product-card's state, exactly the fields that matter for change detection — pulled out of WatchProductSignal here rather than importing that whole type, to keep this module dependency-free and independently testable. */
+export interface FingerprintableProductState {
+  url: string;
+  currentPrice: number | null;
+  referencePrice: number | null;
+  availability: string | null;
+}
 
-  return hashString(normalized.join("\n"));
+/**
+ * Sorted by URL before hashing, so DOM/extraction order on the page never
+ * produces a false "changed" result on its own (task item 5's own "avoid
+ * dynamic: ... DOM ordering"). URLs are expected to already have tracking
+ * query parameters stripped (url-normalize.ts) by the caller — this
+ * function does not re-normalize them, to stay a pure, dependency-free
+ * function over already-normalized input.
+ */
+export function computeProductStateFingerprint(products: FingerprintableProductState[]): string {
+  const sorted = [...products].sort((a, b) => a.url.localeCompare(b.url));
+  const canonical = sorted.map((p) => `${p.url}|${p.currentPrice ?? ""}|${p.referencePrice ?? ""}|${p.availability ?? ""}`).join("\n");
+
+  return `${FINGERPRINT_VERSION}:${hashString(canonical)}`;
+}
+
+/** True only for a fingerprint produced by THIS version's algorithm — anything else (including a V1 bare-hex fingerprint, or null) must be treated as "no comparable prior snapshot", see check-deal-watch-page.ts. */
+export function isCurrentFingerprintVersion(fingerprint: string | null): boolean {
+  return fingerprint !== null && fingerprint.startsWith(`${FINGERPRINT_VERSION}:`);
 }

@@ -26,6 +26,12 @@ const WATCHER_SOURCE_FILES = [
   "deal-judge.ts",
   "watch-page-repository.ts",
   "due-watch-targets.ts",
+  "assess-watch-target.ts",
+  "product-card-extractor.ts",
+  "determine-inspection-targets.ts",
+  "known-listing-prices.ts",
+  "fingerprint.ts",
+  "url-normalize.ts",
 ];
 
 const SCHEDULER_WATCHER_FILES = ["run-due-deal-watch-pages.ts"];

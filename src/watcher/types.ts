@@ -32,21 +32,59 @@ export interface WatchTarget {
   normalizedUrl: string;
 }
 
+/**
+ * One product card's normalized, lightweight state as observed on a deal
+ * page (task item 4) — url and (when reliably available) title/currentPrice/
+ * referencePrice/availability. A bare product link with no matching
+ * structured data still produces a signal, just with every optional field
+ * null (see product-card-extractor.ts's own doc: never a guessed price).
+ */
+export interface WatchProductSignal {
+  url: string;
+  title: string | null;
+  currentPrice: number | null;
+  referencePrice: number | null;
+  availability: AvailabilityStatus | null;
+}
+
 export type WatchPageCheckResult =
-  | { status: "unchanged"; watchUrl: string }
+  | { status: "unchanged"; watchUrl: string; productsSeen: number }
   /**
-   * The FIRST-EVER check of this watch page (no prior fingerprint stored).
-   * Every product link currently on the page is registered into
-   * `discovered_pages` as the starting baseline and the fingerprint is
-   * saved — but `productCount` links are deliberately NEVER surfaced as
-   * "new" candidates. A brand-new watch target's entire existing lineup is
-   * not a sudden wave of new deals; only ADDITIONS/CHANGES after this
-   * baseline is established are ever inspected/judged/ingested (task:
-   * "first-run baseline" — do not treat all existing products as
-   * newly-arrived deals, do not create a notification/social storm).
+   * The FIRST-EVER check of this watch page under the CURRENT fingerprint
+   * algorithm version (task item 6) — either genuinely never checked
+   * before, or last checked under an OLDER fingerprint version (e.g. V1's
+   * link-only algorithm) whose stored value can never match a current one.
+   * Every product-card signal currently on the page is registered into
+   * `discovered_pages` as the starting baseline and the versioned
+   * fingerprint is saved — but `productsSeen` cards are deliberately NEVER
+   * surfaced as "new" candidates. A brand-new (or freshly re-baselined)
+   * watch target's entire existing lineup is not a sudden wave of new
+   * deals; only ADDITIONS/CHANGES after this baseline is established are
+   * ever inspected/judged/ingested (task: "do not create a notification/
+   * social storm").
    */
-  | { status: "baseline"; watchUrl: string; productCount: number }
-  | { status: "changed"; watchUrl: string; newProductUrls: string[] }
+  | { status: "baseline"; watchUrl: string; productsSeen: number }
+  /**
+   * The URL/route evidence and/or page content does not structurally look
+   * like a product collection (task item 2/3) — e.g. a terms page, a guide/
+   * article, or a campaign page with no real product cards. The caller
+   * (check-deal-watch-page.ts) flips this page's `discovered_pages.page_type`
+   * to `'other'` so the due-watch-target query (due-watch-targets.ts) never
+   * selects it again — this status is reported once, at the check that
+   * discovered it, not on every subsequent tick.
+   */
+  | { status: "not_watchable"; watchUrl: string; reason: string }
+  | {
+      status: "changed";
+      watchUrl: string;
+      productsSeen: number;
+      /** Product URLs not previously known for this source at all (task item 7A). */
+      newUrls: string[];
+      /** Known product URLs whose deal-page currentPrice differs from the currently stored Cheapskit listing price (task item 7B). */
+      priceChangedUrls: string[];
+      /** Previously-known product URLs no longer present on the page — informational only (task item 11): never triggers a delete/price-zero/expiry on its own. */
+      removedUrls: string[];
+    }
   /**
    * Any failure (fetch: 403/429/timeout/network; or an unexpected parsing
    * error) — the previously stored fingerprint/last-changed timestamp are

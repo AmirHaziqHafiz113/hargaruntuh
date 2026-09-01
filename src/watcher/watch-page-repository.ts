@@ -246,3 +246,69 @@ export async function registerNewProductLinks(
 
   return upsertDiscoveredPages(dataSourceId, candidates);
 }
+
+/**
+ * Which product URLs have EVER been registered as discovered FROM this
+ * specific watch page (`discovered_from` = the watch page's own
+ * normalized URL) — the durable "known members of this hub" set task item
+ * 11's removal detection needs, reusing the EXISTING `discovered_from`
+ * column (already stamped by registerNewProductLinks above) rather than
+ * inventing a new per-page product-list store. A failed lookup degrades to
+ * an empty set (no removals reported this check) rather than blocking the
+ * check — removal is an informational signal only (task item 11), never
+ * safety-critical.
+ */
+export async function loadProductUrlsDiscoveredFrom(dataSourceId: string, watchPageUrl: string): Promise<Set<string>> {
+  const known = new Set<string>();
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("discovered_pages")
+      .select("normalized_url")
+      .eq("data_source_id", dataSourceId)
+      .eq("discovered_from", watchPageUrl);
+
+    if (error) {
+      console.error("[watcher] loadProductUrlsDiscoveredFrom failed:", error.message);
+
+      return known;
+    }
+
+    for (const row of (data ?? []) as Array<{ normalized_url: string }>) {
+      known.add(row.normalized_url);
+    }
+
+    return known;
+  } catch (error) {
+    console.error("[watcher] loadProductUrlsDiscoveredFrom threw:", error);
+
+    return known;
+  }
+}
+
+/**
+ * Flips a watch target's `page_type` from `'sale'` to the EXISTING `'other'`
+ * value (task item 3: "sale -> other" — reusing an existing, semantically
+ * correct page_type rather than a new column/state). Once flipped,
+ * due-watch-targets.ts's own `page_type = 'sale'` filter naturally excludes
+ * this row forever — no separate "ignore list" or new schema is needed.
+ * `page_type_reason` is overwritten with the disqualification reason
+ * (visible on /admin/sources/[id]/discovery) so an admin can see WHY a
+ * page stopped being watched, not just that it did.
+ */
+export async function markDiscoveredPageNotWatchable(discoveredPageId: string, reason: string): Promise<void> {
+  const nowIso = new Date().toISOString();
+
+  try {
+    const { error } = await supabaseAdmin
+      .from("discovered_pages")
+      .update({ page_type: "other", page_type_reason: reason, last_checked_at: nowIso, updated_at: nowIso })
+      .eq("id", discoveredPageId);
+
+    if (error) {
+      console.error("[watcher] markDiscoveredPageNotWatchable failed:", error.message);
+    }
+  } catch (error) {
+    console.error("[watcher] markDiscoveredPageNotWatchable threw:", error);
+  }
+}

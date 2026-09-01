@@ -33,6 +33,8 @@ export interface DealWatchCheckSummary {
   watchPagesChanged: number;
   /** First-ever checks that established a baseline (task item 5) — never counted as "changed". */
   watchPagesBaselined: number;
+  /** Disqualified this check (task item 2/3) — flipped to page_type='other', never selected as a watch target again. */
+  watchPagesNotWatchable: number;
   candidatesInspected: number;
   /** Failed deal-filter.ts's cheap deterministic screen — never reached the DealJudge. */
   candidatesFilteredOut: number;
@@ -46,6 +48,7 @@ function emptySummary(): DealWatchCheckSummary {
     watchPagesChecked: 0,
     watchPagesChanged: 0,
     watchPagesBaselined: 0,
+    watchPagesNotWatchable: 0,
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
     judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
@@ -72,6 +75,8 @@ export async function runDealWatchCheck(
       summary.watchPagesChanged += 1;
     } else if (result.checkResult.status === "baseline") {
       summary.watchPagesBaselined += 1;
+    } else if (result.checkResult.status === "not_watchable") {
+      summary.watchPagesNotWatchable += 1;
     }
 
     summary.candidatesInspected += result.candidatesInspected;

@@ -22,6 +22,11 @@
  * collectProductPageChunk) — this pass's only product-page fetches are the
  * bounded, delta-only ones processOneWatchTarget() itself performs via
  * inspectCandidateProductPage.
+ *
+ * V2 note (WATCHER V2 — qualified deal hubs + product-card change
+ * detection): once a page is disqualified (`not_watchable`), due-watch-targets.ts's
+ * own `page_type = 'sale'` query naturally stops selecting it on every
+ * later tick — this pass does not need to remember/skip anything itself.
  */
 
 import "server-only";
@@ -35,17 +40,29 @@ import type { DealJudgeVerdictLabel } from "@/watcher/types";
 import { MAX_WATCH_PAGES_PER_TICK, WATCHER_WORK_BUDGET_MS } from "./config";
 import { formatDealWatchStartLogLine, formatDealWatchTargetLogLine } from "./deal-watch-log-summary";
 
+export type DealWatchTargetStatus = "unchanged" | "baseline" | "changed" | "not_watchable" | "error";
+
+/**
+ * Task item 12: replaces the old, ambiguous "changed linksAdded=0
+ * candidatesInspected=0" summary with what a production reader actually
+ * needs to know happened to ONE target this check.
+ */
 export interface DealWatchTargetOutcome {
   sourceSlug: string;
   watchUrl: string;
-  status: "unchanged" | "baseline" | "changed" | "error";
-  linksAdded: number;
+  status: DealWatchTargetStatus;
+  /** Distinct product-card signals found on the page this check (0 for not_watchable/error, since the page was never fully processed). */
+  productsSeen: number;
+  productsNew: number;
+  pricesChanged: number;
+  productsRemoved: number;
   candidatesInspected: number;
-  candidatesFilteredOut: number;
+  filteredOut: number;
   judged: Record<DealJudgeVerdictLabel, number>;
   handedOff: number;
   durationMs: number;
-  failureReason?: string;
+  /** Set for status === "error" (safeFetchText's own short reason, or "snapshot_lookup_failed"/"unexpected_error") OR status === "not_watchable" (assessDealWatchTarget's own reason). */
+  reason?: string;
 }
 
 export interface DealWatchTickSummary {
@@ -53,14 +70,37 @@ export interface DealWatchTickSummary {
   unchanged: number;
   baselined: number;
   changed: number;
+  notWatchable: number;
   errors: number;
+  productsSeen: number;
+  productsNew: number;
+  pricesChanged: number;
+  productsRemoved: number;
   candidatesInspected: number;
-  candidatesFilteredOut: number;
+  filteredOut: number;
   handedOff: number;
   results: DealWatchTargetOutcome[];
 }
 
 export type RunDueDealWatchPagesResult = { status: "ok"; summary: DealWatchTickSummary } | { status: "error" };
+
+function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durationMs: number, reason?: string): DealWatchTargetOutcome {
+  return {
+    sourceSlug: due.context.sourceSlug,
+    watchUrl: due.target.normalizedUrl,
+    status,
+    productsSeen: 0,
+    productsNew: 0,
+    pricesChanged: 0,
+    productsRemoved: 0,
+    candidatesInspected: 0,
+    filteredOut: 0,
+    judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
+    handedOff: 0,
+    durationMs,
+    ...(reason ? { reason } : {}),
+  };
+}
 
 async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOutcome> {
   console.log(formatDealWatchStartLogLine(due.context.sourceSlug, due.target.normalizedUrl));
@@ -75,35 +115,43 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
   }
 
   const { checkResult } = result;
-  const linksAdded =
-    checkResult.status === "baseline" ? checkResult.productCount : checkResult.status === "changed" ? checkResult.newProductUrls.length : 0;
 
-  const outcome: DealWatchTargetOutcome = {
-    sourceSlug: due.context.sourceSlug,
-    watchUrl: due.target.normalizedUrl,
-    status: checkResult.status,
-    linksAdded,
-    candidatesInspected: result.candidatesInspected,
-    candidatesFilteredOut: result.candidatesFilteredOut,
-    judged: result.judged,
-    handedOff: result.handedOffListings.length,
-    durationMs,
-    ...(checkResult.status === "error" ? { failureReason: checkResult.reason } : {}),
-  };
+  let outcome: DealWatchTargetOutcome;
 
-  console.log(
-    formatDealWatchTargetLogLine({
-      sourceSlug: outcome.sourceSlug,
-      watchUrl: outcome.watchUrl,
-      status: outcome.status,
-      linksAdded: outcome.linksAdded,
-      candidatesInspected: outcome.candidatesInspected,
-      candidatesFilteredOut: outcome.candidatesFilteredOut,
-      handedOff: outcome.handedOff,
-      durationMs: outcome.durationMs,
-      failureReason: outcome.failureReason,
-    })
-  );
+  switch (checkResult.status) {
+    case "unchanged":
+      outcome = emptyOutcome(due, "unchanged", durationMs);
+      outcome.productsSeen = checkResult.productsSeen;
+      break;
+    case "baseline":
+      outcome = emptyOutcome(due, "baseline", durationMs);
+      outcome.productsSeen = checkResult.productsSeen;
+      break;
+    case "not_watchable":
+      outcome = emptyOutcome(due, "not_watchable", durationMs, checkResult.reason);
+      break;
+    case "error":
+      outcome = emptyOutcome(due, "error", durationMs, checkResult.reason);
+      break;
+    case "changed":
+      outcome = {
+        sourceSlug: due.context.sourceSlug,
+        watchUrl: due.target.normalizedUrl,
+        status: "changed",
+        productsSeen: checkResult.productsSeen,
+        productsNew: checkResult.newUrls.length,
+        pricesChanged: checkResult.priceChangedUrls.length,
+        productsRemoved: checkResult.removedUrls.length,
+        candidatesInspected: result.candidatesInspected,
+        filteredOut: result.candidatesFilteredOut,
+        judged: result.judged,
+        handedOff: result.handedOffListings.length,
+        durationMs,
+      };
+      break;
+  }
+
+  console.log(formatDealWatchTargetLogLine(outcome));
 
   return outcome;
 }
@@ -114,9 +162,14 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     unchanged: 0,
     baselined: 0,
     changed: 0,
+    notWatchable: 0,
     errors: 0,
+    productsSeen: 0,
+    productsNew: 0,
+    pricesChanged: 0,
+    productsRemoved: 0,
     candidatesInspected: 0,
-    candidatesFilteredOut: 0,
+    filteredOut: 0,
     handedOff: 0,
     results,
   };
@@ -132,13 +185,20 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
       case "changed":
         summary.changed += 1;
         break;
+      case "not_watchable":
+        summary.notWatchable += 1;
+        break;
       case "error":
         summary.errors += 1;
         break;
     }
 
+    summary.productsSeen += result.productsSeen;
+    summary.productsNew += result.productsNew;
+    summary.pricesChanged += result.pricesChanged;
+    summary.productsRemoved += result.productsRemoved;
     summary.candidatesInspected += result.candidatesInspected;
-    summary.candidatesFilteredOut += result.candidatesFilteredOut;
+    summary.filteredOut += result.filteredOut;
     summary.handedOff += result.handedOff;
   }
 
@@ -172,18 +232,7 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
       // catch every other scheduler pass in this codebase has around its
       // own per-item work.
       console.error("[watcher] processDueTarget threw unexpectedly:", error);
-      results.push({
-        sourceSlug: due.context.sourceSlug,
-        watchUrl: due.target.normalizedUrl,
-        status: "error",
-        linksAdded: 0,
-        candidatesInspected: 0,
-        candidatesFilteredOut: 0,
-        judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
-        handedOff: 0,
-        durationMs: 0,
-        failureReason: "unexpected_error",
-      });
+      results.push(emptyOutcome(due, "error", 0, "unexpected_error"));
     }
   }
 

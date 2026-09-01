@@ -31,7 +31,7 @@ function dueTarget(id: string, sourceSlug = "senheng-my") {
 
 function unchangedResult() {
   return {
-    checkResult: { status: "unchanged" as const, watchUrl: "https://www.example.com/x" },
+    checkResult: { status: "unchanged" as const, watchUrl: "https://www.example.com/x", productsSeen: 0 },
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
     judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
@@ -147,7 +147,14 @@ describe("runDueDealWatchPages — hands off qualifying candidates per target", 
 
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1", "senheng-my")]);
     processOneWatchTargetMock.mockResolvedValue({
-      checkResult: { status: "changed" as const, watchUrl: "https://www.example.com/1", newProductUrls: ["https://www.example.com/product/widget"] },
+      checkResult: {
+        status: "changed" as const,
+        watchUrl: "https://www.example.com/1",
+        productsSeen: 1,
+        newUrls: ["https://www.example.com/product/widget"],
+        priceChangedUrls: [],
+        removedUrls: [],
+      },
       candidatesInspected: 1,
       candidatesFilteredOut: 0,
       judged: { IGNORE: 0, WATCH: 1, STRONG_DEAL: 0 },
@@ -161,6 +168,7 @@ describe("runDueDealWatchPages — hands off qualifying candidates per target", 
     if (result.status !== "ok") return;
     expect(result.summary.handedOff).toBe(1);
     expect(result.summary.changed).toBe(1);
+    expect(result.summary.productsNew).toBe(1);
   });
 
   it("does not call handOffDealWatchCandidates when a target has nothing to hand off", async () => {
@@ -179,7 +187,22 @@ describe("runDueDealWatchPages — never throws", () => {
 
     await expect(runDueDealWatchPages()).resolves.toEqual({
       status: "ok",
-      summary: { checked: 0, unchanged: 0, baselined: 0, changed: 0, errors: 0, candidatesInspected: 0, candidatesFilteredOut: 0, handedOff: 0, results: [] },
+      summary: {
+        checked: 0,
+        unchanged: 0,
+        baselined: 0,
+        changed: 0,
+        notWatchable: 0,
+        errors: 0,
+        productsSeen: 0,
+        productsNew: 0,
+        pricesChanged: 0,
+        productsRemoved: 0,
+        candidatesInspected: 0,
+        filteredOut: 0,
+        handedOff: 0,
+        results: [],
+      },
     });
   });
 });
