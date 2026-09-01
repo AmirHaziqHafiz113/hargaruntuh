@@ -58,6 +58,20 @@ describe("assessDealWatchTarget — informational/utility pages rejected (task i
   });
 });
 
+describe("assessDealWatchTarget — link-count threshold, exact (task's own '3+ links -> watchable / 1 link -> not enough')", () => {
+  it("exactly 3 product links (the MIN_PRODUCT_LINKS_FOR_HUB threshold) qualifies as watchable with no JSON-LD at all", () => {
+    const result = assessDealWatchTarget({ pathname: "/hot-deals/", productLinkCount: 3, structuredProductCount: 0 });
+
+    expect(result).toEqual({ watchable: true, reason: "3 product-classified links found" });
+  });
+
+  it("a single incidental product link, with no negative route signal, is not enough evidence on its own", () => {
+    const result = assessDealWatchTarget({ pathname: "/hot-deals/", productLinkCount: 1, structuredProductCount: 0 });
+
+    expect(result.watchable).toBe(false);
+  });
+});
+
 describe("assessDealWatchTarget — generic, not Senheng-specific", () => {
   it("the decision depends only on URL tokens and evidence counts, never a retailer name", () => {
     const senheng = assessDealWatchTarget({ pathname: "/hot-deals/", productLinkCount: 5, structuredProductCount: 0 });

@@ -16,10 +16,13 @@
  *   2. Product-classified LINKS (watch-page-links.ts's own
  *      extractDealPageProductLinks, unchanged) for any product URL found
  *      on the page that had NO matching structured-data entry — still
- *      counted (productsSeen, and the "known link" identity story), but
- *      with every price/title field left null: a bare link is never
- *      trustworthy enough to claim a price for (task's own "do not scan
- *      arbitrary numbers from HTML").
+ *      counted (productsSeen, and the "known link" identity story), and
+ *      now additionally enriched with whatever CARD-LOCAL title/discount/
+ *      price evidence card-local-facts.ts finds for that same URL (never a
+ *      whole-document scan — see that module's own doc for the real false
+ *      negative this fixes). A card with no safely-extractable local
+ *      evidence still yields a signal with every optional field null,
+ *      exactly as before.
  *
  * No DOM parser, no arbitrary-number scanning, no retailer-specific
  * selectors — mirrors extract.ts's/html-links.ts's own established
@@ -35,6 +38,7 @@ import {
   normalizeAvailability,
 } from "@/ingestion/adapters/web-crawl/extract";
 
+import { extractCardLocalFacts } from "./card-local-facts";
 import { stripTrackingQueryParams } from "./url-normalize";
 import { extractDealPageProductLinks } from "./watch-page-links";
 import type { WatchProductSignal } from "./types";
@@ -176,6 +180,10 @@ function signalFromJsonLdNode(node: Record<string, unknown>, pageUrl: string, ho
     // optional discovery evidence, never required for change detection.
     referencePrice: null,
     availability: normalizeAvailability(offer.availability),
+    // A structured JSON-LD Offer has no standard "-NN%" badge field —
+    // discountPercent is card-local-facts.ts's own signal, for the
+    // bare-link (no structured data) branch below only.
+    discountPercent: null,
   };
 }
 
@@ -202,22 +210,35 @@ export function extractDealPageProductSignals(html: string, pageUrl: string, hos
   const productLinks = extractDealPageProductLinks(html, pageUrl, hostname).map((link) => stripTrackingQueryParams(link));
   const distinctProductLinks = new Set(productLinks);
 
+  // Card-local title/discount/price evidence for links with no matching
+  // structured data (card-local-facts.ts) — bounded, card-scoped parsing
+  // only, never a whole-document scan. A link this finds no local evidence
+  // for still gets a signal with every optional field null, below.
+  const cardFacts = extractCardLocalFacts(html, pageUrl, hostname);
+
   for (const link of distinctProductLinks) {
     if (bySignalUrl.has(link)) {
       continue;
     }
 
-    // A bare link with no structured data — still worth counting as
-    // "seen" (productsSeen), but never assigned a price: task's own "do
-    // not scan arbitrary numbers from HTML" applies here. classifyPageUrl
-    // is re-checked defensively (extractDealPageProductLinks already
-    // filters to page_type === 'product'; this guards against the
-    // tracking-param strip having changed the path, which it never does).
+    // A bare link with no structured data. classifyPageUrl is re-checked
+    // defensively (extractDealPageProductLinks already filters to
+    // page_type === 'product'; this guards against the tracking-param
+    // strip having changed the path, which it never does).
     if (classifyPageUrl(new URL(link).pathname).pageType !== "product") {
       continue;
     }
 
-    bySignalUrl.set(link, { url: link, title: null, currentPrice: null, referencePrice: null, availability: null });
+    const facts = cardFacts.get(link) ?? null;
+
+    bySignalUrl.set(link, {
+      url: link,
+      title: facts?.title ?? null,
+      currentPrice: facts?.currentPrice ?? null,
+      referencePrice: facts?.referencePrice ?? null,
+      availability: null,
+      discountPercent: facts?.discountPercent ?? null,
+    });
   }
 
   return {

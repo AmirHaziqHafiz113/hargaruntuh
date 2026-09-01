@@ -39,6 +39,7 @@ export interface WatchPageDiagnosticSignal {
   currentPrice: number | null;
   referencePrice: number | null;
   availability: AvailabilityStatus | null;
+  discountPercent: number | null;
 }
 
 export type WatchPageDiagnosticResult =

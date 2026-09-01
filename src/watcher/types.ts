@@ -45,6 +45,15 @@ export interface WatchProductSignal {
   currentPrice: number | null;
   referencePrice: number | null;
   availability: AvailabilityStatus | null;
+  /**
+   * A card-local "-NN%" discount badge, when found in the SAME structural
+   * context as the product link (never a whole-document scan — see
+   * card-local-facts.ts). A lightweight discovery/priority signal only:
+   * it must NEVER by itself create or activate a verified Cheapskit deal —
+   * that truth still comes exclusively from product-detail extraction ->
+   * price_history -> deal-filter.ts/deal-judge.ts (see deal-safety.test.ts).
+   */
+  discountPercent: number | null;
 }
 
 export type WatchPageCheckResult =

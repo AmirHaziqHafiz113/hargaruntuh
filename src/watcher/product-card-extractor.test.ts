@@ -65,7 +65,7 @@ describe("extractDealPageProductSignals — JSON-LD Product cards (task item 4)"
 });
 
 describe("extractDealPageProductSignals — link-only fallback (no structured data)", () => {
-  it("still counts bare product links, with no price claimed", () => {
+  it("still counts bare product links, with no price/discount claimed", () => {
     const result = extractDealPageProductSignals(LINKS_ONLY_HTML, PAGE_URL, HOSTNAME);
 
     expect(result.structuredProductCount).toBe(0);
@@ -73,8 +73,15 @@ describe("extractDealPageProductSignals — link-only fallback (no structured da
     expect(result.signals).toHaveLength(2);
     for (const signal of result.signals) {
       expect(signal.currentPrice).toBeNull();
-      expect(signal.title).toBeNull();
+      expect(signal.discountPercent).toBeNull();
     }
+  });
+
+  it("populates title from the anchor's own text when no structured price data exists (card-local-facts.ts)", () => {
+    const result = extractDealPageProductSignals(LINKS_ONLY_HTML, PAGE_URL, HOSTNAME);
+
+    expect(result.signals.find((s) => s.url.includes("widget-1"))?.title).toBe("Widget 1");
+    expect(result.signals.find((s) => s.url.includes("widget-2"))?.title).toBe("Widget 2");
   });
 });
 
@@ -83,6 +90,56 @@ describe("extractDealPageProductSignals — tracking query parameters normalized
     const result = extractDealPageProductSignals(TRACKING_PARAMS_HTML, PAGE_URL, HOSTNAME);
 
     expect(result.signals[0].url).toBe("https://www.example.com/product/samsung-tv");
+  });
+});
+
+const PRODUCT_GRID_HTML = `<!doctype html><html><body>
+<ul class="products">
+  <li class="product">
+    <a href="/product/example-product-1/"><span class="onsale">-36%</span><img src="/img1.jpg" alt=""></a>
+    <h2 class="product-title"><a href="/product/example-product-1/">Example Product One</a></h2>
+    <span class="price">RM 99.00</span>
+  </li>
+  <li class="product">
+    <a href="/product/example-product-2/"><span class="onsale">-25%</span></a>
+    <h2 class="product-title"><a href="/product/example-product-2/">Example Product Two</a></h2>
+    <span class="price"><del>RM 199.00</del> <ins>RM 149.00</ins></span>
+  </li>
+  <li class="product">
+    <a href="/product/example-product-3/"><span class="onsale">-15%</span></a>
+    <h2 class="product-title"><a href="/product/example-product-3/">Example Product Three</a></h2>
+  </li>
+</ul>
+</body></html>`;
+
+describe("extractDealPageProductSignals — generic static product grid, no JSON-LD (real false-negative regression)", () => {
+  it("finds every card as a product link, enriched with card-local title/discount/price where safely available", () => {
+    const result = extractDealPageProductSignals(PRODUCT_GRID_HTML, PAGE_URL, HOSTNAME);
+
+    expect(result.productLinkCount).toBe(3);
+    expect(result.structuredProductCount).toBe(0);
+    expect(result.signals).toHaveLength(3);
+
+    const one = result.signals.find((s) => s.url.includes("example-product-1"));
+    expect(one).toMatchObject({ title: "Example Product One", discountPercent: 36, currentPrice: 99 });
+
+    const two = result.signals.find((s) => s.url.includes("example-product-2"));
+    expect(two).toMatchObject({ title: "Example Product Two", discountPercent: 25, currentPrice: 149, referencePrice: 199 });
+
+    const three = result.signals.find((s) => s.url.includes("example-product-3"));
+    expect(three).toMatchObject({ title: "Example Product Three", discountPercent: 15, currentPrice: null });
+  });
+
+  it("3+ product links with zero JSON-LD gives assessDealWatchTarget enough evidence to qualify the page (task's own core scenario)", async () => {
+    const { assessDealWatchTarget } = await import("./assess-watch-target");
+    const result = extractDealPageProductSignals(PRODUCT_GRID_HTML, PAGE_URL, HOSTNAME);
+    const assessment = assessDealWatchTarget({
+      pathname: "/hot-deals",
+      productLinkCount: result.productLinkCount,
+      structuredProductCount: result.structuredProductCount,
+    });
+
+    expect(assessment.watchable).toBe(true);
   });
 });
 

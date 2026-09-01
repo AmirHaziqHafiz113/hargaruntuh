@@ -35,6 +35,26 @@ const STATIC_HUB_HTML = `<!doctype html><html><body>
 
 const NOT_WATCHABLE_HTML = `<!doctype html><html><body><h1>Terms and Conditions</h1><p>Cashback campaign terms apply.</p></body></html>`;
 
+/** A realistic WooCommerce-style product grid (repeated cards, discount badge nested inside the anchor, title in a sibling anchor) — the real STRUCTURE that produced the reported false negative (productsSeen=0 on a genuine deal hub). No JSON-LD at all, matching the real Senheng /hot-deals/ page. */
+const REALISTIC_STATIC_PRODUCT_HUB_HTML = `<!doctype html><html><body>
+<ul class="products">
+  <li class="product">
+    <a href="/product/example-product-1/"><span class="onsale">-36%</span><img src="/img1.jpg" alt=""></a>
+    <h2 class="product-title"><a href="/product/example-product-1/">Example Product One</a></h2>
+    <span class="price">RM 99.00</span>
+  </li>
+  <li class="product">
+    <a href="/product/example-product-2/"><span class="onsale">-25%</span></a>
+    <h2 class="product-title"><a href="/product/example-product-2/">Example Product Two</a></h2>
+    <span class="price">RM 149.00</span>
+  </li>
+  <li class="product">
+    <a href="/product/example-product-3/"><span class="onsale">-15%</span></a>
+    <h2 class="product-title"><a href="/product/example-product-3/">Example Product Three</a></h2>
+  </li>
+</ul>
+</body></html>`;
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -75,6 +95,27 @@ describe("inspectWatchPage — happy path", () => {
     if (result.status !== "ok") return;
 
     expect(result.qualification.watchable).toBe(false);
+  });
+});
+
+describe("inspectWatchPage — realistic static product hub (false-negative regression, task's own required scenario)", () => {
+  it("uses the SAME shared extraction as the real watcher — no diagnostic-only parser — to classify STATIC_PRODUCT_HTML, Watchable, with real signals", async () => {
+    safeFetchTextMock.mockResolvedValue({
+      ok: true,
+      url: "https://www.senheng.com.my/hot-deals/",
+      contentType: "text/html",
+      text: REALISTIC_STATIC_PRODUCT_HUB_HTML,
+    });
+
+    const result = await inspectWatchPage("https://www.senheng.com.my/hot-deals/");
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+
+    expect(result.productLinkCount).toBeGreaterThan(0);
+    expect(result.totalSignals).toBeGreaterThan(0);
+    expect(result.qualification).toEqual({ watchable: true, reason: "3 product-classified links found" });
+    expect(result.rendering.classification).toBe("STATIC_PRODUCT_HTML");
   });
 });
 

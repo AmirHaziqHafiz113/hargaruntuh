@@ -1,6 +1,7 @@
 /** Public surface of the continuous deal-watcher foundation. */
 export { assessDealWatchTarget, MIN_PRODUCT_LINKS_FOR_HUB, MIN_STRUCTURED_PRODUCTS_FOR_HUB, type AssessDealWatchTargetInput, type DealWatchTargetAssessment } from "./assess-watch-target";
 export { checkDealWatchPage } from "./check-deal-watch-page";
+export { extractCardLocalFacts, type CardLocalFacts } from "./card-local-facts";
 export {
   MAX_LINKS_SCANNED_PER_WATCH_PAGE,
   MAX_NEW_PRODUCTS_PER_WATCH_CHECK,

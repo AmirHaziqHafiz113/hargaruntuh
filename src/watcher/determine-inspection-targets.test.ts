@@ -14,6 +14,7 @@ function signal(overrides: Partial<WatchProductSignal> = {}): WatchProductSignal
     currentPrice: 1499,
     referencePrice: null,
     availability: "in_stock",
+    discountPercent: null,
     ...overrides,
   };
 }

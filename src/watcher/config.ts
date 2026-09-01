@@ -33,13 +33,29 @@ export const MAX_NEW_PRODUCTS_PER_WATCH_CHECK = 10;
 
 /**
  * Upper bound on how many `<a href>` values one watch-page fetch scans for
- * product links — mirrors the existing discovery HTML-fallback cap
- * (DEFAULT_DISCOVERY_LIMITS.maxLinksPerHtmlPage in
- * src/ingestion/adapters/web-crawl/discovery/config.ts) rather than
- * inventing a different number; kept as its own constant here (not
- * imported from that config) because a deal page's own PURPOSE is
- * different (an already-curated deal listing, not a general link
- * fallback) — reusing the exact number, not the constant, still leaves
- * that config free to change for discovery's own reasons independently.
+ * product links.
+ *
+ * Was 200 (mirroring the discovery HTML-fallback cap), which turned out to
+ * be a genuine PRODUCTION BUG, not just a conservative bound: `extractHrefs`
+ * collects hrefs strictly in DOCUMENT ORDER and stops once this cap is hit,
+ * so it scans the page's own header/mega-menu/footer chrome FIRST. A real
+ * Senheng deal-hub fetch (`/hot-deals/`, ~715 KB) was confirmed to contain
+ * 620 total `<a href>` elements, with the first product-card anchor only at
+ * position 220 — every one of the page's 48 product links sat entirely
+ * outside the 200-link window, so `extractDealPageProductLinks` (and, in
+ * turn, `extractDealPageProductSignals`) returned zero every single time
+ * regardless of what the deal hub actually contained. This is exactly the
+ * false-negative diagnosed as "NO_PRODUCT_COLLECTION" by the Watch
+ * Diagnostic even though independent inspection of the same HTML showed
+ * many ordinary product cards.
+ *
+ * Raised well above that real observed count (620 anchors) so a large
+ * retailer nav no longer starves the scan before it ever reaches the
+ * page's actual product grid — still a hard, bounded cap (not unbounded),
+ * consistent with this module's own "each execution does tiny bounded
+ * work" policy; a full regex pass over a response this size (bounded
+ * separately by DEFAULT_DISCOVERY_LIMITS.maxResponseBytes) costs low
+ * single-digit milliseconds, so there is no performance reason to keep
+ * this number small.
  */
-export const MAX_LINKS_SCANNED_PER_WATCH_PAGE = 200;
+export const MAX_LINKS_SCANNED_PER_WATCH_PAGE = 1500;

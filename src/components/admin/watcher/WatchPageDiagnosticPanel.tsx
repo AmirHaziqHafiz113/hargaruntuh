@@ -149,6 +149,7 @@ function WatchPageDiagnosticReport({ result }: { result: WatchPageDiagnosticResu
               <tr className="border-b border-line text-ink-500">
                 <th scope="col" className="py-1.5 pr-3 font-medium">Title</th>
                 <th scope="col" className="py-1.5 pr-3 text-right font-medium">Price</th>
+                <th scope="col" className="py-1.5 pr-3 text-right font-medium">Discount</th>
                 <th scope="col" className="py-1.5 font-medium">URL</th>
               </tr>
             </thead>
@@ -157,6 +158,9 @@ function WatchPageDiagnosticReport({ result }: { result: WatchPageDiagnosticResu
                 <tr key={signal.url} className="border-b border-line/60 last:border-0">
                   <td className="py-1.5 pr-3 text-ink-900">{signal.title ?? "—"}</td>
                   <td className="py-1.5 pr-3 text-right tabular-nums text-ink-700">{signal.currentPrice ?? "—"}</td>
+                  <td className="py-1.5 pr-3 text-right tabular-nums text-ink-500">
+                    {signal.discountPercent !== null ? `-${signal.discountPercent}%` : "—"}
+                  </td>
                   <td className="max-w-72 truncate py-1.5 text-ink-500" title={signal.url}>
                     {signal.url}
                   </td>
