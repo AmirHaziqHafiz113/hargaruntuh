@@ -1,17 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { loadWatchTargetsMock, checkDealWatchPageMock, inspectCandidateProductPageMock, handOffDealWatchCandidatesMock } =
-  vi.hoisted(() => ({
-    loadWatchTargetsMock: vi.fn(),
-    checkDealWatchPageMock: vi.fn(),
-    inspectCandidateProductPageMock: vi.fn(),
-    handOffDealWatchCandidatesMock: vi.fn(),
-  }));
+const {
+  loadWatchTargetsMock,
+  checkDealWatchPageMock,
+  inspectCandidateProductPageMock,
+  handOffDealWatchCandidatesMock,
+  loadDealHubProductRecheckCandidatesMock,
+} = vi.hoisted(() => ({
+  loadWatchTargetsMock: vi.fn(),
+  checkDealWatchPageMock: vi.fn(),
+  inspectCandidateProductPageMock: vi.fn(),
+  handOffDealWatchCandidatesMock: vi.fn(),
+  loadDealHubProductRecheckCandidatesMock: vi.fn(),
+}));
 
 vi.mock("./watch-page-repository", () => ({ loadWatchTargets: loadWatchTargetsMock }));
 vi.mock("./check-deal-watch-page", () => ({ checkDealWatchPage: checkDealWatchPageMock }));
 vi.mock("./inspect-candidate", () => ({ inspectCandidateProductPage: inspectCandidateProductPageMock }));
 vi.mock("./handoff", () => ({ handOffDealWatchCandidates: handOffDealWatchCandidatesMock }));
+vi.mock("./periodic-recheck-repository", () => ({ loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock }));
 
 import { runDealWatchCheck } from "./run-deal-watch-check";
 import type { DealJudge, DealJudgeInput, DealJudgeVerdict, DealWatchRetailerContext, WatchProductCandidate } from "./types";
@@ -72,6 +79,7 @@ function scriptedJudge(verdicts: DealJudgeVerdict[]): DealJudge & { received: De
 beforeEach(() => {
   vi.clearAllMocks();
   handOffDealWatchCandidatesMock.mockResolvedValue({ runId: "run-1", status: "succeeded" });
+  loadDealHubProductRecheckCandidatesMock.mockResolvedValue([]);
 });
 
 describe("runDealWatchCheck — unchanged deal page produces no product fetches (task item 14)", () => {
@@ -95,6 +103,7 @@ describe("runDealWatchCheck — AI interface receives only filtered candidates (
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/widget"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     // No trustworthy discount at all (no reference price) — must never reach the judge.
@@ -116,6 +125,7 @@ describe("runDealWatchCheck — AI interface receives only filtered candidates (
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/widget"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
@@ -137,6 +147,7 @@ describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/widget"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
@@ -157,6 +168,7 @@ describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/widget"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
@@ -177,6 +189,7 @@ describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/widget"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
@@ -198,6 +211,7 @@ describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/widget"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     // Only a retailer reference price is known so far — a genuine, first,
@@ -225,6 +239,7 @@ describe("runDealWatchCheck — affiliate availability affects priority only, no
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/widget"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(
@@ -251,6 +266,7 @@ describe("runDealWatchCheck — no external AI API called end to end (task item 
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/widget"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
@@ -276,6 +292,7 @@ describe("runDealWatchCheck — watcher execution bounded (task item 13/14)", ()
       productsSeen: manyUrls.length,
       newUrls: manyUrls,
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());

@@ -38,6 +38,8 @@ export interface DealWatchCheckSummary {
   candidatesInspected: number;
   /** Failed deal-filter.ts's cheap deterministic screen — never reached the DealJudge. */
   candidatesFilteredOut: number;
+  /** Of candidatesInspected, how many came from the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta. */
+  periodicRechecks: number;
   judged: Record<DealJudgeVerdictLabel, number>;
   /** How many candidates were actually handed off to the existing ingestion pipeline (WATCH + STRONG_DEAL with an ingestible listing). */
   handedOff: number;
@@ -51,6 +53,7 @@ function emptySummary(): DealWatchCheckSummary {
     watchPagesNotWatchable: 0,
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
+    periodicRechecks: 0,
     judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
     handedOff: 0,
   };
@@ -81,6 +84,7 @@ export async function runDealWatchCheck(
 
     summary.candidatesInspected += result.candidatesInspected;
     summary.candidatesFilteredOut += result.candidatesFilteredOut;
+    summary.periodicRechecks += result.periodicRechecks;
     summary.judged.IGNORE += result.judged.IGNORE;
     summary.judged.WATCH += result.judged.WATCH;
     summary.judged.STRONG_DEAL += result.judged.STRONG_DEAL;

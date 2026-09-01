@@ -9,10 +9,12 @@ vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 vi.mock("@/ingestion/adapters/web-crawl/discovery/repository", () => ({ upsertDiscoveredPages: upsertDiscoveredPagesMock }));
 
 import {
+  loadKnownDiscountPercents,
   loadKnownProductUrls,
   loadWatchSnapshot,
   loadWatchTargets,
   registerNewProductLinks,
+  saveKnownDiscountPercents,
   saveWatchSnapshot,
 } from "./watch-page-repository";
 
@@ -155,6 +157,75 @@ describe("loadKnownProductUrls", () => {
     const result = await loadKnownProductUrls("source-1", ["https://www.example.com/product/widget-1"]);
 
     expect(result).toEqual(new Set(["https://www.example.com/product/widget-1"]));
+  });
+});
+
+describe("loadKnownDiscountPercents — v3 discount-delta prior value (task item 1)", () => {
+  it("returns an empty map for an empty url list without querying", async () => {
+    await expect(loadKnownDiscountPercents("source-1", [])).resolves.toEqual(new Map());
+    expect(fromSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns the stored watch_last_discount_percent per normalized_url, skipping nulls", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          in: () =>
+            Promise.resolve({
+              data: [
+                { normalized_url: "https://www.example.com/product/a", watch_last_discount_percent: 17 },
+                { normalized_url: "https://www.example.com/product/b", watch_last_discount_percent: null },
+              ],
+              error: null,
+            }),
+        }),
+      }),
+    });
+
+    const result = await loadKnownDiscountPercents("source-1", [
+      "https://www.example.com/product/a",
+      "https://www.example.com/product/b",
+    ]);
+
+    expect(result).toEqual(new Map([["https://www.example.com/product/a", 17]]));
+  });
+
+  it("degrades to an empty map on a query error, never throws", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ eq: () => ({ in: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }),
+    });
+
+    await expect(loadKnownDiscountPercents("source-1", ["https://www.example.com/product/a"])).resolves.toEqual(new Map());
+  });
+});
+
+describe("saveKnownDiscountPercents", () => {
+  it("does nothing for an empty entry list", async () => {
+    await saveKnownDiscountPercents("source-1", []);
+
+    expect(fromSpy).not.toHaveBeenCalled();
+  });
+
+  it("updates watch_last_discount_percent per url, scoped to the data source", async () => {
+    const eqCalls: Array<[string, unknown]> = [];
+    const updateSpy = vi.fn().mockReturnValue({
+      eq: (col: string, val: unknown) => {
+        eqCalls.push([col, val]);
+
+        return { eq: (col2: string, val2: unknown) => {
+          eqCalls.push([col2, val2]);
+
+          return Promise.resolve({ error: null });
+        } };
+      },
+    });
+    fromSpy.mockReturnValue({ update: updateSpy });
+
+    await saveKnownDiscountPercents("source-1", [{ url: "https://www.example.com/product/a", discountPercent: 28 }]);
+
+    expect(updateSpy.mock.calls[0][0]).toMatchObject({ watch_last_discount_percent: 28 });
+    expect(eqCalls).toContainEqual(["data_source_id", "source-1"]);
+    expect(eqCalls).toContainEqual(["normalized_url", "https://www.example.com/product/a"]);
   });
 });
 

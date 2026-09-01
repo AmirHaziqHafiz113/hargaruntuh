@@ -34,6 +34,7 @@ function unchangedResult() {
     checkResult: { status: "unchanged" as const, watchUrl: "https://www.example.com/x", productsSeen: 0 },
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
+    periodicRechecks: 0,
     judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
     handedOffListings: [],
   };
@@ -117,6 +118,7 @@ describe("runDueDealWatchPages — one target failure doesn't stop the next (tas
         checkResult: { status: "error" as const, watchUrl: "https://www.example.com/1", reason: "timeout" },
         candidatesInspected: 0,
         candidatesFilteredOut: 0,
+        periodicRechecks: 0,
         judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
         handedOffListings: [],
       })
@@ -153,10 +155,12 @@ describe("runDueDealWatchPages — hands off qualifying candidates per target", 
         productsSeen: 1,
         newUrls: ["https://www.example.com/product/widget"],
         priceChangedUrls: [],
+        discountChangedUrls: [],
         removedUrls: [],
       },
       candidatesInspected: 1,
       candidatesFilteredOut: 0,
+      periodicRechecks: 0,
       judged: { IGNORE: 0, WATCH: 1, STRONG_DEAL: 0 },
       handedOffListings: [listing],
     });
@@ -179,6 +183,54 @@ describe("runDueDealWatchPages — hands off qualifying candidates per target", 
 
     expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
   });
+
+  it("surfaces discountsChanged/periodicRechecks on a 'changed' outcome (task's own required example line)", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1", "senheng-my")]);
+    processOneWatchTargetMock.mockResolvedValue({
+      checkResult: {
+        status: "changed" as const,
+        watchUrl: "https://www.example.com/hot-deals",
+        productsSeen: 24,
+        newUrls: [],
+        priceChangedUrls: [],
+        discountChangedUrls: ["https://www.example.com/product/a", "https://www.example.com/product/b"],
+        removedUrls: [],
+      },
+      candidatesInspected: 5,
+      candidatesFilteredOut: 0,
+      periodicRechecks: 3,
+      judged: { IGNORE: 0, WATCH: 5, STRONG_DEAL: 0 },
+      handedOffListings: [],
+    });
+
+    const result = await runDueDealWatchPages();
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.discountsChanged).toBe(2);
+    expect(result.summary.periodicRechecks).toBe(3);
+    expect(result.summary.candidatesInspected).toBe(5);
+  });
+
+  it("periodic recheck activity is still surfaced on an UNCHANGED outcome — the exact gap task item 4 exists to close", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    processOneWatchTargetMock.mockResolvedValue({
+      checkResult: { status: "unchanged" as const, watchUrl: "https://www.example.com/hot-deals", productsSeen: 24 },
+      candidatesInspected: 3,
+      candidatesFilteredOut: 1,
+      periodicRechecks: 3,
+      judged: { IGNORE: 0, WATCH: 2, STRONG_DEAL: 0 },
+      handedOffListings: [],
+    });
+
+    const result = await runDueDealWatchPages();
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.unchanged).toBe(1);
+    expect(result.summary.periodicRechecks).toBe(3);
+    expect(result.summary.candidatesInspected).toBe(3);
+  });
 });
 
 describe("runDueDealWatchPages — never throws", () => {
@@ -197,9 +249,11 @@ describe("runDueDealWatchPages — never throws", () => {
         productsSeen: 0,
         productsNew: 0,
         pricesChanged: 0,
+        discountsChanged: 0,
         productsRemoved: 0,
         candidatesInspected: 0,
         filteredOut: 0,
+        periodicRechecks: 0,
         handedOff: 0,
         results: [],
       },

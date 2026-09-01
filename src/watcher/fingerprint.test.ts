@@ -7,6 +7,7 @@ function product(overrides: Partial<FingerprintableProductState> = {}): Fingerpr
     url: "https://www.example.com/product/a",
     currentPrice: 1999,
     referencePrice: null,
+    discountPercent: null,
     availability: "in_stock",
     ...overrides,
   };
@@ -14,7 +15,7 @@ function product(overrides: Partial<FingerprintableProductState> = {}): Fingerpr
 
 describe("computeProductStateFingerprint — versioned (task item 6)", () => {
   it("is prefixed with the current version", () => {
-    expect(computeProductStateFingerprint([product()])).toMatch(/^v2:/);
+    expect(computeProductStateFingerprint([product()])).toMatch(/^v3:/);
   });
 
   it("is deterministic — the same product state always produces the same fingerprint", () => {
@@ -54,6 +55,22 @@ describe("computeProductStateFingerprint — same URL, price DELTA (task item 5/
   });
 });
 
+describe("computeProductStateFingerprint — same URL, DISCOUNT delta (v3's own core scenario: price-hidden deal hubs)", () => {
+  it("changes when the SAME url's discountPercent changes, even with currentPrice/referencePrice both null (Senheng's real card shape)", () => {
+    const before = computeProductStateFingerprint([product({ currentPrice: null, referencePrice: null, discountPercent: 17 })]);
+    const after = computeProductStateFingerprint([product({ currentPrice: null, referencePrice: null, discountPercent: 28 })]);
+
+    expect(before).not.toBe(after);
+  });
+
+  it("stays the same when url, price, and discount are all identical", () => {
+    const a = computeProductStateFingerprint([product({ currentPrice: null, referencePrice: null, discountPercent: 17 })]);
+    const b = computeProductStateFingerprint([product({ currentPrice: null, referencePrice: null, discountPercent: 17 })]);
+
+    expect(a).toBe(b);
+  });
+});
+
 describe("computeProductStateFingerprint — URL set changes", () => {
   it("changes when a new product is added", () => {
     const before = computeProductStateFingerprint([product({ url: "https://www.example.com/product/a" })]);
@@ -81,7 +98,7 @@ describe("computeProductStateFingerprint — URL set changes", () => {
 });
 
 describe("isCurrentFingerprintVersion — safe re-baselining across algorithm versions (task item 6)", () => {
-  it("is true only for a v2-prefixed fingerprint", () => {
+  it("is true only for a v3-prefixed fingerprint", () => {
     expect(isCurrentFingerprintVersion(computeProductStateFingerprint([product()]))).toBe(true);
   });
 
@@ -91,6 +108,10 @@ describe("isCurrentFingerprintVersion — safe re-baselining across algorithm ve
 
   it("is false for a bare, unprefixed V1-style hex hash (old fingerprint version -> treated as baseline, no storm)", () => {
     expect(isCurrentFingerprintVersion("1a2b3c4d")).toBe(false);
+  });
+
+  it("is false for a stored V2 fingerprint — a V2->V3 upgrade re-baselines safely, never a false 'discount changed' storm", () => {
+    expect(isCurrentFingerprintVersion("v2:1a2b3c4d")).toBe(false);
   });
 
   it("is false for an unrelated string", () => {

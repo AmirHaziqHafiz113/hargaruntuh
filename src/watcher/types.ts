@@ -91,6 +91,17 @@ export type WatchPageCheckResult =
       newUrls: string[];
       /** Known product URLs whose deal-page currentPrice differs from the currently stored Cheapskit listing price (task item 7B). */
       priceChangedUrls: string[];
+      /**
+       * Known (not new — see newUrls), still-present product URLs whose
+       * card-local discountPercent (card-local-facts.ts) differs from the
+       * LAST observed value for that exact product (task item 7C — the
+       * fix for a price-hidden deal hub like Senheng, where currentPrice
+       * is always null so 7B alone can never fire). A discount-percent
+       * change is a TRIGGER to inspect the product's own detail page — see
+       * WatchProductSignal's own doc: never itself a price, never itself a
+       * deal.
+       */
+      discountChangedUrls: string[];
       /** Previously-known product URLs no longer present on the page — informational only (task item 11): never triggers a delete/price-zero/expiry on its own. */
       removedUrls: string[];
     }

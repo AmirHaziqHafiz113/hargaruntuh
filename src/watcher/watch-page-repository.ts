@@ -287,6 +287,85 @@ export async function loadProductUrlsDiscoveredFrom(dataSourceId: string, watchP
 }
 
 /**
+ * Reads each URL's LAST observed card-local discountPercent
+ * (`discovered_pages.watch_last_discount_percent`, migration 0022) — the
+ * prior value discount-delta detection (check-deal-watch-page.ts) compares
+ * THIS check's discountPercent against. A URL missing from the returned
+ * map means either it has no discovered_pages row for this source yet, or
+ * it has never been observed with a parseable discount — both cases the
+ * caller already treats identically ("nothing to compare against yet").
+ */
+export async function loadKnownDiscountPercents(dataSourceId: string, urls: string[]): Promise<Map<string, number>> {
+  const known = new Map<string, number>();
+
+  if (urls.length === 0) {
+    return known;
+  }
+
+  for (const batch of chunk(urls, KNOWN_URL_CHECK_CHUNK_SIZE)) {
+    try {
+      const { data, error } = await supabaseAdmin
+        .from("discovered_pages")
+        .select("normalized_url, watch_last_discount_percent")
+        .eq("data_source_id", dataSourceId)
+        .in("normalized_url", batch);
+
+      if (error) {
+        console.error("[watcher] loadKnownDiscountPercents failed:", error.message);
+        continue;
+      }
+
+      for (const row of (data ?? []) as Array<{ normalized_url: string; watch_last_discount_percent: number | string | null }>) {
+        if (row.watch_last_discount_percent === null) {
+          continue;
+        }
+
+        const value = Number(row.watch_last_discount_percent);
+
+        if (Number.isFinite(value)) {
+          known.set(row.normalized_url, value);
+        }
+      }
+    } catch (error) {
+      console.error("[watcher] loadKnownDiscountPercents threw:", error);
+    }
+  }
+
+  return known;
+}
+
+/**
+ * Write-through for the SAME column `loadKnownDiscountPercents` reads —
+ * called on every baseline/changed check (never on `unchanged`, since by
+ * definition nothing in the v3 fingerprint — discountPercent included —
+ * differs there) so the next check's comparison, and the periodic-recheck
+ * "largest discount" priority (periodic-recheck.ts), always see the
+ * latest observed value. Each URL is updated independently (bounded batch
+ * — a single watch-page check's signal count is already small); one
+ * row's failure is logged and skipped, never blocks the others.
+ */
+export async function saveKnownDiscountPercents(
+  dataSourceId: string,
+  entries: Array<{ url: string; discountPercent: number }>
+): Promise<void> {
+  for (const entry of entries) {
+    try {
+      const { error } = await supabaseAdmin
+        .from("discovered_pages")
+        .update({ watch_last_discount_percent: entry.discountPercent, updated_at: new Date().toISOString() })
+        .eq("data_source_id", dataSourceId)
+        .eq("normalized_url", entry.url);
+
+      if (error) {
+        console.error("[watcher] saveKnownDiscountPercents failed:", error.message);
+      }
+    } catch (error) {
+      console.error("[watcher] saveKnownDiscountPercents threw:", error);
+    }
+  }
+}
+
+/**
  * Flips a watch target's `page_type` from `'sale'` to the EXISTING `'other'`
  * value (task item 3: "sale -> other" — reusing an existing, semantically
  * correct page_type rather than a new column/state). Once flipped,

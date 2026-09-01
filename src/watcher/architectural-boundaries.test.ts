@@ -36,6 +36,8 @@ const WATCHER_SOURCE_FILES = [
   "jsonld-entity-count.ts",
   "rendering-classification.ts",
   "card-local-facts.ts",
+  "periodic-recheck.ts",
+  "periodic-recheck-repository.ts",
 ];
 
 const SCHEDULER_WATCHER_FILES = ["run-due-deal-watch-pages.ts"];

@@ -13,12 +13,14 @@ const {
   inspectCandidateProductPageMock,
   handOffDealWatchCandidatesMock,
   runIngestionMock,
+  loadDealHubProductRecheckCandidatesMock,
 } = vi.hoisted(() => ({
   loadWatchTargetsMock: vi.fn(),
   checkDealWatchPageMock: vi.fn(),
   inspectCandidateProductPageMock: vi.fn(),
   handOffDealWatchCandidatesMock: vi.fn(),
   runIngestionMock: vi.fn(),
+  loadDealHubProductRecheckCandidatesMock: vi.fn(),
 }));
 
 vi.mock("./watch-page-repository", () => ({ loadWatchTargets: loadWatchTargetsMock }));
@@ -26,6 +28,7 @@ vi.mock("./check-deal-watch-page", () => ({ checkDealWatchPage: checkDealWatchPa
 vi.mock("./inspect-candidate", () => ({ inspectCandidateProductPage: inspectCandidateProductPageMock }));
 vi.mock("./handoff", () => ({ handOffDealWatchCandidates: handOffDealWatchCandidatesMock }));
 vi.mock("@/ingestion", () => ({ runIngestion: runIngestionMock }));
+vi.mock("./periodic-recheck-repository", () => ({ loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock }));
 
 import { passesCheapDealFilter } from "./deal-filter";
 import { runDealWatchCheck } from "./run-deal-watch-check";
@@ -72,6 +75,7 @@ function candidate(overrides: Partial<WatchProductCandidate> = {}): WatchProduct
 beforeEach(() => {
   vi.clearAllMocks();
   handOffDealWatchCandidatesMock.mockResolvedValue({ runId: "run-1", status: "succeeded" });
+  loadDealHubProductRecheckCandidatesMock.mockResolvedValue([]);
 });
 
 describe("deal safety — retailer reference price alone still cannot activate a deal (task item 10/15)", () => {
@@ -92,6 +96,7 @@ describe("deal safety — retailer reference price alone still cannot activate a
       productsSeen: 1,
       newUrls: ["https://www.example.com/product/samsung-tv"],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate());
@@ -142,6 +147,7 @@ describe("deal safety — removed products never fabricate an observation (task 
       productsSeen: 0,
       newUrls: [],
       priceChangedUrls: [],
+      discountChangedUrls: [],
       removedUrls: ["https://www.example.com/product/gone-now"],
     });
 

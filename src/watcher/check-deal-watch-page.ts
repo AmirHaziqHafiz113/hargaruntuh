@@ -26,13 +26,17 @@
  *   5. Unchanged fingerprint (not baseline): update `last_checked_at`
  *      only, return `unchanged` — no product page is ever fetched.
  *   6. Changed fingerprint (not baseline): persist the new fingerprint/
- *      last-changed timestamp, then compute THREE deltas against
+ *      last-changed timestamp, then compute FOUR deltas against
  *      Cheapskit's own existing state — newUrls (task 7A, vs. every URL
  *      already known for this source), priceChangedUrls (task 7B, vs.
  *      Cheapskit's own currently stored listing price —
- *      determine-inspection-targets.ts), and removedUrls (task 11,
- *      informational only, vs. this specific page's own prior
- *      `discovered_from` membership).
+ *      determine-inspection-targets.ts), discountChangedUrls (task 7C, v3:
+ *      vs. this exact product's own LAST observed card-local discount% —
+ *      watch-page-repository.ts's watch_last_discount_percent column, the
+ *      fix for a deal hub with no parseable card price at all, e.g.
+ *      Senheng's real /hot-deals/), and removedUrls (task 11, informational
+ *      only, vs. this specific page's own prior `discovered_from`
+ *      membership).
  *
  * Failure isolation (unchanged from V1): a fetch failure (403/429/timeout/
  * network) or a snapshot-lookup failure returns `status: "error"` BEFORE
@@ -53,15 +57,24 @@ import { assessDealWatchTarget } from "./assess-watch-target";
 import { findPriceChangedUrls } from "./determine-inspection-targets";
 import { computeProductStateFingerprint, isCurrentFingerprintVersion } from "./fingerprint";
 import { extractDealPageProductSignals } from "./product-card-extractor";
-import type { DealWatchRetailerContext, WatchPageCheckResult, WatchTarget } from "./types";
+import type { DealWatchRetailerContext, WatchPageCheckResult, WatchProductSignal, WatchTarget } from "./types";
 import {
+  loadKnownDiscountPercents,
   loadKnownProductUrls,
   loadProductUrlsDiscoveredFrom,
   loadWatchSnapshot,
   markDiscoveredPageNotWatchable,
   registerNewProductLinks,
+  saveKnownDiscountPercents,
   saveWatchSnapshot,
 } from "./watch-page-repository";
+
+/** Write-through for card-local-facts.ts's own discountPercent signal — see watch-page-repository.ts's own doc for why this happens on baseline/changed only, never on unchanged. */
+function discountEntriesFrom(signals: WatchProductSignal[]): Array<{ url: string; discountPercent: number }> {
+  return signals
+    .filter((signal): signal is WatchProductSignal & { discountPercent: number } => signal.discountPercent !== null)
+    .map((signal) => ({ url: signal.url, discountPercent: signal.discountPercent }));
+}
 
 export async function checkDealWatchPage(
   context: DealWatchRetailerContext,
@@ -126,6 +139,7 @@ export async function checkDealWatchPage(
       // is already-known inventory, not a delta.
       if (signals.length > 0) {
         await registerNewProductLinks(context.dataSourceId, context.hostname, target.normalizedUrl, signals.map((s) => s.url));
+        await saveKnownDiscountPercents(context.dataSourceId, discountEntriesFrom(signals));
       }
 
       await saveWatchSnapshot(target.discoveredPageId, { fingerprint, changed: true });
@@ -156,9 +170,40 @@ export async function checkDealWatchPage(
 
     const priceChangedUrls = await findPriceChangedUrls(signals, newUrls);
 
+    // task item 7C: known (not new), still-present signals whose
+    // card-local discountPercent differs from the LAST observed value for
+    // that exact product — the fix for a price-hidden deal hub (Senheng's
+    // real cards: currentPrice/referencePrice are always null, so 7B alone
+    // can never fire there). Loaded BEFORE the write-through below, so the
+    // comparison is always against the PRIOR check's value, never this
+    // one's own just-written value.
+    const newUrlSet = new Set(newUrls);
+    const knownDiscountSignals = signals.filter((signal) => !newUrlSet.has(signal.url) && signal.discountPercent !== null);
+    const priorDiscounts =
+      knownDiscountSignals.length > 0
+        ? await loadKnownDiscountPercents(context.dataSourceId, knownDiscountSignals.map((signal) => signal.url))
+        : new Map<string, number>();
+
+    const discountChangedUrls = knownDiscountSignals
+      .filter((signal) => {
+        const prior = priorDiscounts.get(signal.url);
+
+        // prior === undefined means never observed with a discount before
+        // (or no discovered_pages row yet) — nothing to compare against,
+        // same "not a change" posture findPriceChangedUrls already applies.
+        return prior !== undefined && prior !== signal.discountPercent;
+      })
+      .map((signal) => signal.url);
+
     if (newUrls.length > 0) {
       await registerNewProductLinks(context.dataSourceId, context.hostname, target.normalizedUrl, newUrls);
     }
+
+    // Write-through AFTER the comparison above, for every current signal
+    // with a parseable discount — keeps both the next check's comparison
+    // AND the periodic-recheck "largest discount" priority (periodic-recheck.ts)
+    // fresh.
+    await saveKnownDiscountPercents(context.dataSourceId, discountEntriesFrom(signals));
 
     return {
       status: "changed",
@@ -166,6 +211,7 @@ export async function checkDealWatchPage(
       productsSeen: signals.length,
       newUrls,
       priceChangedUrls,
+      discountChangedUrls,
       removedUrls,
     };
   } catch (error) {

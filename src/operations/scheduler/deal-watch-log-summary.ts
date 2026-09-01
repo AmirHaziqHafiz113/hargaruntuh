@@ -17,7 +17,8 @@ export function formatDealWatchTargetLogLine(outcome: DealWatchTargetOutcome): s
   const base =
     `[watcher] source=${outcome.sourceSlug} url=${outcome.watchUrl} status=${outcome.status} ` +
     `productsSeen=${outcome.productsSeen} productsNew=${outcome.productsNew} pricesChanged=${outcome.pricesChanged} ` +
-    `productsRemoved=${outcome.productsRemoved} candidatesInspected=${outcome.candidatesInspected} ` +
+    `discountsChanged=${outcome.discountsChanged} productsRemoved=${outcome.productsRemoved} ` +
+    `periodicRechecks=${outcome.periodicRechecks} candidatesInspected=${outcome.candidatesInspected} ` +
     `filteredOut=${outcome.filteredOut} handedOff=${outcome.handedOff} durationMs=${outcome.durationMs}`;
 
   return outcome.reason ? `${base} reason=${outcome.reason}` : base;
@@ -32,7 +33,8 @@ export function formatDealWatchTickSummaryLine(summary: DealWatchTickSummary): s
     `Cheapskit deal watcher: checked=${summary.checked} unchanged=${summary.unchanged} baselined=${summary.baselined} ` +
     `changed=${summary.changed} notWatchable=${summary.notWatchable} errors=${summary.errors} ` +
     `productsSeen=${summary.productsSeen} productsNew=${summary.productsNew} pricesChanged=${summary.pricesChanged} ` +
-    `productsRemoved=${summary.productsRemoved} candidatesInspected=${summary.candidatesInspected} ` +
+    `discountsChanged=${summary.discountsChanged} productsRemoved=${summary.productsRemoved} ` +
+    `periodicRechecks=${summary.periodicRechecks} candidatesInspected=${summary.candidatesInspected} ` +
     `filteredOut=${summary.filteredOut} handedOff=${summary.handedOff}`
   );
 }

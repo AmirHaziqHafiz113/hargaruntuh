@@ -11,9 +11,11 @@ function outcome(overrides: Partial<DealWatchTargetOutcome> = {}): DealWatchTarg
     productsSeen: 20,
     productsNew: 2,
     pricesChanged: 1,
+    discountsChanged: 0,
     productsRemoved: 0,
     candidatesInspected: 3,
     filteredOut: 1,
+    periodicRechecks: 0,
     handedOff: 2,
     judged: { IGNORE: 0, WATCH: 1, STRONG_DEAL: 1 },
     durationMs: 734,
@@ -40,11 +42,26 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
     expect(line).toContain("productsSeen=20");
     expect(line).toContain("productsNew=2");
     expect(line).toContain("pricesChanged=1");
+    expect(line).toContain("discountsChanged=0");
     expect(line).toContain("productsRemoved=0");
+    expect(line).toContain("periodicRechecks=0");
     expect(line).toContain("candidatesInspected=3");
     expect(line).toContain("filteredOut=1");
     expect(line).toContain("handedOff=2");
     expect(line).toContain("durationMs=734");
+  });
+
+  it("reports discountsChanged and periodicRechecks — task's own required example line", () => {
+    const line = formatDealWatchTargetLogLine(
+      outcome({ productsSeen: 24, productsNew: 0, pricesChanged: 0, discountsChanged: 2, periodicRechecks: 3, candidatesInspected: 5 })
+    );
+
+    expect(line).toContain("productsSeen=24");
+    expect(line).toContain("productsNew=0");
+    expect(line).toContain("pricesChanged=0");
+    expect(line).toContain("discountsChanged=2");
+    expect(line).toContain("periodicRechecks=3");
+    expect(line).toContain("candidatesInspected=5");
   });
 
   it("supports every V2 status, including not_watchable", () => {
@@ -81,9 +98,11 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
       productsSeen: 40,
       productsNew: 2,
       pricesChanged: 1,
+      discountsChanged: 2,
       productsRemoved: 0,
       candidatesInspected: 3,
       filteredOut: 1,
+      periodicRechecks: 1,
       handedOff: 2,
       results: [],
     });
@@ -92,6 +111,8 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
     expect(line).toContain("checked=3");
     expect(line).toContain("baselined=1");
     expect(line).toContain("notWatchable=0");
+    expect(line).toContain("discountsChanged=2");
+    expect(line).toContain("periodicRechecks=1");
     expect(line).toContain("handedOff=2");
   });
 });

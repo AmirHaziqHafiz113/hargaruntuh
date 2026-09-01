@@ -55,9 +55,13 @@ export interface DealWatchTargetOutcome {
   productsSeen: number;
   productsNew: number;
   pricesChanged: number;
+  /** Known, still-present product URLs whose card-local discount% differs from the last observed value (task item 7C / v3 fingerprint) — the fix for a price-hidden deal hub (e.g. Senheng, whose cards carry no parseable price at all). */
+  discountsChanged: number;
   productsRemoved: number;
   candidatesInspected: number;
   filteredOut: number;
+  /** Of candidatesInspected, how many came from the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta — always <= MAX_DEAL_PRODUCT_RECHECKS_PER_TICK. */
+  periodicRechecks: number;
   judged: Record<DealJudgeVerdictLabel, number>;
   handedOff: number;
   durationMs: number;
@@ -75,9 +79,11 @@ export interface DealWatchTickSummary {
   productsSeen: number;
   productsNew: number;
   pricesChanged: number;
+  discountsChanged: number;
   productsRemoved: number;
   candidatesInspected: number;
   filteredOut: number;
+  periodicRechecks: number;
   handedOff: number;
   results: DealWatchTargetOutcome[];
 }
@@ -92,9 +98,11 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
     productsSeen: 0,
     productsNew: 0,
     pricesChanged: 0,
+    discountsChanged: 0,
     productsRemoved: 0,
     candidatesInspected: 0,
     filteredOut: 0,
+    periodicRechecks: 0,
     judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
     handedOff: 0,
     durationMs,
@@ -120,8 +128,16 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
 
   switch (checkResult.status) {
     case "unchanged":
+      // Periodic recheck (task item 4) still runs on an unchanged
+      // fingerprint — the exact gap it exists to close — so, unlike V2,
+      // this branch is NOT necessarily all-zero anymore.
       outcome = emptyOutcome(due, "unchanged", durationMs);
       outcome.productsSeen = checkResult.productsSeen;
+      outcome.candidatesInspected = result.candidatesInspected;
+      outcome.filteredOut = result.candidatesFilteredOut;
+      outcome.periodicRechecks = result.periodicRechecks;
+      outcome.judged = result.judged;
+      outcome.handedOff = result.handedOffListings.length;
       break;
     case "baseline":
       outcome = emptyOutcome(due, "baseline", durationMs);
@@ -141,9 +157,11 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
         productsSeen: checkResult.productsSeen,
         productsNew: checkResult.newUrls.length,
         pricesChanged: checkResult.priceChangedUrls.length,
+        discountsChanged: checkResult.discountChangedUrls.length,
         productsRemoved: checkResult.removedUrls.length,
         candidatesInspected: result.candidatesInspected,
         filteredOut: result.candidatesFilteredOut,
+        periodicRechecks: result.periodicRechecks,
         judged: result.judged,
         handedOff: result.handedOffListings.length,
         durationMs,
@@ -167,9 +185,11 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     productsSeen: 0,
     productsNew: 0,
     pricesChanged: 0,
+    discountsChanged: 0,
     productsRemoved: 0,
     candidatesInspected: 0,
     filteredOut: 0,
+    periodicRechecks: 0,
     handedOff: 0,
     results,
   };
@@ -196,9 +216,11 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.productsSeen += result.productsSeen;
     summary.productsNew += result.productsNew;
     summary.pricesChanged += result.pricesChanged;
+    summary.discountsChanged += result.discountsChanged;
     summary.productsRemoved += result.productsRemoved;
     summary.candidatesInspected += result.candidatesInspected;
     summary.filteredOut += result.filteredOut;
+    summary.periodicRechecks += result.periodicRechecks;
     summary.handedOff += result.handedOff;
   }
 

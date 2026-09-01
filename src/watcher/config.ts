@@ -59,3 +59,21 @@ export const MAX_NEW_PRODUCTS_PER_WATCH_CHECK = 10;
  * this number small.
  */
 export const MAX_LINKS_SCANNED_PER_WATCH_PAGE = 1500;
+
+/**
+ * Bounded fallback for a price-hidden deal hub (task: "discount-delta
+ * triggering"): a real deal hub like Senheng's /hot-deals/ exposes NO
+ * parseable card-local current/reference price at all, only a "-NN%"
+ * badge — so "same URL, same discountPercent, but the absolute price
+ * changed" is a real gap neither the fingerprint nor discount-delta
+ * detection can ever see. Each watch-page check additionally rechecks a
+ * SMALL rotating subset of this specific hub's OWN already-known products
+ * (periodic-recheck.ts) — never the old 50-page batch catalogue crawler,
+ * and never every product on the page (that would just be
+ * MAX_NEW_PRODUCTS_PER_WATCH_CHECK's job under a different name). Kept
+ * deliberately small: 3 detail-page fetches is a trivial addition to one
+ * watch-page check's own bounded work, while still guaranteeing every
+ * deal-hub product eventually gets refreshed (see
+ * selectPeriodicRecheckCandidates's own doc for the rotation guarantee).
+ */
+export const MAX_DEAL_PRODUCT_RECHECKS_PER_TICK = 3;

@@ -7,18 +7,30 @@
  * a cryptographic hash is unnecessary strength for "did this page's
  * product-card state change").
  *
- * V2 fingerprints PRODUCT-CARD STATE (url + currentPrice + referencePrice
+ * V2 fingerprinted PRODUCT-CARD STATE (url + currentPrice + referencePrice
  * + availability, from product-card-extractor.ts), not just the URL SET —
  * V1 only fingerprinted URLs, so "same product URL, RM1999 -> RM1499" (the
  * exact event Cheapskit exists to catch) never changed the fingerprint at
- * all. See check-deal-watch-page.ts's own doc for why every fingerprint is
- * prefixed `v2:` — a stored fingerprint from before this change (a bare
- * hex hash, no prefix) never matches ANY v2 fingerprint, which is exactly
+ * all.
+ *
+ * V3 additionally folds in discountPercent (card-local-facts.ts's own
+ * "-NN%" badge signal). Root cause this fixes: a real deal-hub page (e.g.
+ * Senheng's /hot-deals/) exposes NO parseable card-local current/reference
+ * price at all — every V2 signal for it has currentPrice/referencePrice
+ * both null, so "same URL, -17% -> -28%" (a genuine deal change) produced
+ * an IDENTICAL V2 hash and was silently never detected. discountPercent is
+ * a discovery/priority TRIGGER only (see WatchProductSignal's own doc) —
+ * folding it into the fingerprint changes only WHETHER a re-check happens,
+ * never what Cheapskit treats as an observed price.
+ *
+ * See check-deal-watch-page.ts's own doc for why every fingerprint is
+ * prefixed `v3:` — a stored fingerprint from an older version (a bare hex
+ * hash, or `v2:...`) never matches ANY v3 fingerprint, which is exactly
  * what makes the version check double as a safe, automatic re-baseline
- * (task item 6).
+ * (task item 6) — no notification/deal storm on upgrade.
  */
 
-const FINGERPRINT_VERSION = "v2";
+const FINGERPRINT_VERSION = "v3";
 
 /**
  * A small, well-known non-cryptographic string hash (djb2), returned as an
@@ -40,6 +52,7 @@ export interface FingerprintableProductState {
   url: string;
   currentPrice: number | null;
   referencePrice: number | null;
+  discountPercent: number | null;
   availability: string | null;
 }
 
@@ -53,7 +66,9 @@ export interface FingerprintableProductState {
  */
 export function computeProductStateFingerprint(products: FingerprintableProductState[]): string {
   const sorted = [...products].sort((a, b) => a.url.localeCompare(b.url));
-  const canonical = sorted.map((p) => `${p.url}|${p.currentPrice ?? ""}|${p.referencePrice ?? ""}|${p.availability ?? ""}`).join("\n");
+  const canonical = sorted
+    .map((p) => `${p.url}|${p.currentPrice ?? ""}|${p.referencePrice ?? ""}|${p.discountPercent ?? ""}|${p.availability ?? ""}`)
+    .join("\n");
 
   return `${FINGERPRINT_VERSION}:${hashString(canonical)}`;
 }
