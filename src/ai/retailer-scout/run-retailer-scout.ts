@@ -111,7 +111,22 @@ export async function runRetailerScout(sourceId: string): Promise<RunRetailerSco
   }
 
   const eligibleRows = pagesResult.pages.filter((row) => row.pageType !== "product" && row.discoveryStatus === "discovered");
-  const candidates = prefilterScoutCandidates({ rows: eligibleRows, sourceHostname: configuration.hostname });
+  // Root-path scope is derived from the source's CURRENT configuration.rootUrl
+  // every run — never stored/cached — so a source's scope narrowing (e.g. an
+  // admin correcting a root URL from the whole hostname down to /my/) takes
+  // effect on old discovered_pages rows immediately, with no migration or
+  // historical cleanup required (Part D).
+  let rootPathname = "/";
+
+  try {
+    rootPathname = new URL(configuration.rootUrl).pathname;
+  } catch {
+    // parseWebCrawlConfiguration already validated rootUrl is a non-blank
+    // string; an actually-malformed URL here is unreachable in practice,
+    // and defaulting to "/" (whole-hostname scope) is the safe fallback.
+  }
+
+  const candidates = prefilterScoutCandidates({ rows: eligibleRows, sourceHostname: configuration.hostname, rootPathname });
 
   const emptyUsage: RetailerScoutUsage = { aiProvider: "deepseek", aiModel: "n/a", aiCalls: 0, inputTokens: 0, outputTokens: 0, latencyMs: 0 };
 

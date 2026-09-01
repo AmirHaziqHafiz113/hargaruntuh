@@ -89,6 +89,63 @@ describe("discoverRetailerSite — root -> sitemap -> pages", () => {
   });
 });
 
+describe("discoverRetailerSite — root '/' behavior is unchanged (Senheng-style, Part A)", () => {
+  it("reports zero root-scope rejections when the configured root is the whole hostname", async () => {
+    const sitemapBody = `<urlset>
+      <url><loc>https://www.example.com/product/1</loc></url>
+      <url><loc>https://www.example.com/sale/summer</loc></url>
+    </urlset>`;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("robots.txt")) return notFoundResponse();
+        if (url.includes("sitemap.xml")) return xmlResponse(sitemapBody);
+
+        return notFoundResponse();
+      })
+    );
+
+    const result = await discoverRetailerSite(TARGET, TIGHT_LIMITS);
+
+    expect(result.rootScopeUrlsRejected).toBe(0);
+    expect(result.rootScopeUrlsAccepted).toBeGreaterThan(0);
+    expect(result.rootScopeUrlsSeen).toBe(result.rootScopeUrlsAccepted);
+  });
+});
+
+describe("discoverRetailerSite — retailer root-path scope (Part A/B) — global-retailer sitemap filtering", () => {
+  const ROOT_PATH_TARGET = { dataSourceId: "source-1", rootUrl: "https://www.example.com/my/", hostname: "www.example.com" };
+
+  it("filters sitemap URLs through root-path scope BEFORE classification/storage — never persists a sibling locale URL", async () => {
+    const sitemapBody = `<urlset>
+      <url><loc>https://www.example.com/my/hot-deals/</loc></url>
+      <url><loc>https://www.example.com/my/product/1</loc></url>
+      <url><loc>https://www.example.com/fr/hot-deals/</loc></url>
+      <url><loc>https://www.example.com/us/product/1</loc></url>
+      <url><loc>https://www.example.com/africa-fr/product/1</loc></url>
+    </urlset>`;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("robots.txt")) return notFoundResponse();
+        if (url.includes("sitemap.xml")) return xmlResponse(sitemapBody);
+
+        return notFoundResponse();
+      })
+    );
+
+    const result = await discoverRetailerSite(ROOT_PATH_TARGET, TIGHT_LIMITS);
+
+    // 2 in-scope content URLs + the sitemap.xml file itself.
+    expect(result.pagesDiscovered).toBe(3);
+    expect(result.rootScopeUrlsSeen).toBe(5);
+    expect(result.rootScopeUrlsAccepted).toBe(2);
+    expect(result.rootScopeUrlsRejected).toBe(3);
+  });
+});
+
 describe("discoverRetailerSite — robots block respected", () => {
   it("stops entirely when robots.txt cannot be confirmed (conservative policy)", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("boom", { status: 500 })));

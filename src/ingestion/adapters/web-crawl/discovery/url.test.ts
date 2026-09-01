@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isLikelyNonPageResource, isWithinSourceScope, normalizeCandidateUrl } from "./url";
+import { isLikelyNonPageResource, isWithinSourceRootPath, isWithinSourceScope, normalizeCandidateUrl } from "./url";
 
 describe("normalizeCandidateUrl", () => {
   it("accepts an absolute same-site URL", () => {
@@ -74,6 +74,44 @@ describe("isWithinSourceScope", () => {
 
   it("rejects a lookalike domain crafted to pass a naive endsWith check", () => {
     expect(isWithinSourceScope("example.com.evil.example", "example.com")).toBe(false);
+  });
+});
+
+describe("isWithinSourceRootPath — retailer root-path scope (Part A)", () => {
+  it("root '/' allows anything on the hostname (Senheng-style, unchanged)", () => {
+    expect(isWithinSourceRootPath("/hot-deals/", "/")).toBe(true);
+    expect(isWithinSourceRootPath("/anything/at/all", "/")).toBe(true);
+  });
+
+  it("an empty root pathname behaves the same as '/'", () => {
+    expect(isWithinSourceRootPath("/anything", "")).toBe(true);
+  });
+
+  it("a meaningful root path allows descendants", () => {
+    expect(isWithinSourceRootPath("/my/deals", "/my/")).toBe(true);
+    expect(isWithinSourceRootPath("/my/products/foo", "/my/")).toBe(true);
+    expect(isWithinSourceRootPath("/my/", "/my/")).toBe(true);
+  });
+
+  it("allows the root path itself without a trailing slash", () => {
+    expect(isWithinSourceRootPath("/my", "/my/")).toBe(true);
+  });
+
+  it("rejects a sibling locale/root section", () => {
+    expect(isWithinSourceRootPath("/fr/deals", "/my/")).toBe(false);
+    expect(isWithinSourceRootPath("/us/deals", "/my/")).toBe(false);
+    expect(isWithinSourceRootPath("/africa-fr/foo", "/my/")).toBe(false);
+  });
+
+  it("does not falsely match a sibling path that merely starts with the same prefix text", () => {
+    // /my/ must not match /mystore/... — a naive startsWith on the raw
+    // (non-slash-anchored) prefix would incorrectly allow this.
+    expect(isWithinSourceRootPath("/mystore/deals", "/my/")).toBe(false);
+  });
+
+  it("normalizes a root path with no trailing slash the same way", () => {
+    expect(isWithinSourceRootPath("/my/deals", "/my")).toBe(true);
+    expect(isWithinSourceRootPath("/fr/deals", "/my")).toBe(false);
   });
 });
 

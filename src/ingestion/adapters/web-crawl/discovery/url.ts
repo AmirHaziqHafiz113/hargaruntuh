@@ -83,6 +83,34 @@ export function isWithinSourceScope(candidateHostname: string, sourceHostname: s
   return candidate === source || candidate.endsWith(`.${source}`);
 }
 
+/**
+ * GENERIC retailer root-PATH scope — same-hostname alone is insufficient
+ * for a global retailer that hosts many locale/region sections under one
+ * domain (e.g. asus.com serving /my/, /fr/, /africa-fr/, /us/, ... all on
+ * `www.asus.com`). When the admin onboards a retailer at a MEANINGFUL root
+ * path (`https://www.asus.com/my/`), discovery/Scout candidates must stay
+ * within that path subtree — a sibling locale section is not "the same
+ * retailer's website" for this source's purposes, even though it shares a
+ * hostname.
+ *
+ * Deliberately generic — no retailer-specific locale-code list, no
+ * semantic understanding of what a "region" segment looks like. Purely:
+ * does the candidate path literally live under the configured root path.
+ *
+ * `rootPathname === "/"` (or empty, e.g. a bare origin) means the entire
+ * hostname is in scope — this is the common case (Senheng-style
+ * `https://www.senheng.com.my/`) and must behave exactly as before.
+ */
+export function isWithinSourceRootPath(candidatePathname: string, rootPathname: string): boolean {
+  const basePath = rootPathname.replace(/\/+$/, "");
+
+  if (basePath.length === 0) {
+    return true;
+  }
+
+  return candidatePathname === basePath || candidatePathname.startsWith(`${basePath}/`);
+}
+
 const NON_PAGE_EXTENSIONS = new Set([
   ".jpg",
   ".jpeg",

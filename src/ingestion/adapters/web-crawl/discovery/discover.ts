@@ -26,7 +26,7 @@ import { fetchRobots } from "./robots";
 import { upsertDiscoveredPages } from "./repository";
 import { extractHrefs } from "./html-links";
 import { walkSitemaps } from "./sitemap";
-import { isLikelyNonPageResource, isWithinSourceScope, normalizeCandidateUrl } from "./url";
+import { isLikelyNonPageResource, isWithinSourceRootPath, isWithinSourceScope, normalizeCandidateUrl } from "./url";
 import type { DiscoverRetailerSiteResult, DiscoveredPageCandidate, DiscoveryIssue, DiscoveryMethod } from "./types";
 
 const MAX_REPORTED_ISSUES = 20;
@@ -47,18 +47,25 @@ function emptyResult(errors: DiscoveryIssue[]): DiscoverRetailerSiteResult {
     productCandidates: 0,
     categoryCandidates: 0,
     saleCandidates: 0,
+    rootScopeUrlsSeen: 0,
+    rootScopeUrlsAccepted: 0,
+    rootScopeUrlsRejected: 0,
     errors: errors.slice(0, MAX_REPORTED_ISSUES),
   };
 }
 
 type ResolvedCandidate =
   | { kind: "accepted"; candidate: DiscoveredPageCandidate }
-  | { kind: "rejected" };
+  | { kind: "rejected"; reason: "invalid_url" | "cross_host" | "out_of_root_scope" | "asset" };
 
 /**
  * The ONE pipeline every leaf URL — from a sitemap `<loc>` or an HTML
  * `<a href>` alike — goes through: resolve (possibly relative) -> validate/
- * normalize (src/lib/net/url-safety.ts, via url.ts) -> scope check -> asset
+ * normalize (src/lib/net/url-safety.ts, via url.ts) -> hostname scope check
+ * -> retailer root-PATH scope check (isWithinSourceRootPath, task's own
+ * "filter sitemap URLs through the SAME source-scope function BEFORE
+ * classification/storage" requirement — this is that one choke point,
+ * covering sitemap leaf hrefs and HTML fallback links alike) -> asset
  * filter -> robots check -> classify. A URL out of scope, malformed, or
  * pointing at a static asset is dropped silently (expected on virtually
  * every real page — not worth an issue entry); everything else is
@@ -68,6 +75,7 @@ function resolveCandidate(
   rawHref: string,
   baseUrl: string,
   hostname: string,
+  rootPathname: string,
   isAllowed: (pathname: string) => boolean,
   discoveryMethod: DiscoveryMethod,
   discoveredFrom: string | null
@@ -75,15 +83,19 @@ function resolveCandidate(
   const normalized = normalizeCandidateUrl(rawHref, baseUrl);
 
   if (!normalized.ok) {
-    return { kind: "rejected" };
+    return { kind: "rejected", reason: "invalid_url" };
   }
 
   if (!isWithinSourceScope(normalized.value.hostname, hostname)) {
-    return { kind: "rejected" };
+    return { kind: "rejected", reason: "cross_host" };
+  }
+
+  if (!isWithinSourceRootPath(normalized.value.pathname, rootPathname)) {
+    return { kind: "rejected", reason: "out_of_root_scope" };
   }
 
   if (isLikelyNonPageResource(normalized.value.pathname)) {
-    return { kind: "rejected" };
+    return { kind: "rejected", reason: "asset" };
   }
 
   const allowed = isAllowed(normalized.value.pathname);
@@ -126,6 +138,37 @@ export async function discoverRetailerSite(
 
   const budget: FetchBudget = { remaining: limits.maxRequestsPerRun };
   const issues: DiscoveryIssue[] = [];
+  // task's own "report how many were seen / acceptedInScope / rejectedOutOfScope"
+  // requirement — counts every href resolveCandidate evaluates (sitemap
+  // leaves AND HTML fallback links alike, the one shared choke point),
+  // tracking specifically the root-PATH scope decision (never conflated
+  // with a cross-host or malformed-URL rejection, which have their own
+  // reasons and are not "out of scope" in the retailer-root-path sense).
+  const rootPathname = originUrl.pathname.length > 0 ? originUrl.pathname : "/";
+  let rootScopeUrlsSeen = 0;
+  let rootScopeUrlsAccepted = 0;
+  let rootScopeUrlsRejected = 0;
+
+  function trackedResolveCandidate(
+    rawHref: string,
+    baseUrl: string,
+    hostname: string,
+    isAllowed: (pathname: string) => boolean,
+    discoveryMethod: DiscoveryMethod,
+    discoveredFrom: string | null
+  ): ResolvedCandidate {
+    const resolved = resolveCandidate(rawHref, baseUrl, hostname, rootPathname, isAllowed, discoveryMethod, discoveredFrom);
+
+    rootScopeUrlsSeen += 1;
+
+    if (resolved.kind === "rejected" && resolved.reason === "out_of_root_scope") {
+      rootScopeUrlsRejected += 1;
+    } else {
+      rootScopeUrlsAccepted += 1;
+    }
+
+    return resolved;
+  }
 
   const robots = await fetchRobots(origin, target.hostname, budget, limits);
 
@@ -171,7 +214,7 @@ export async function discoverRetailerSite(
       break;
     }
 
-    const resolved = resolveCandidate(leaf.href, leaf.discoveredFrom, target.hostname, isAllowed, "sitemap", leaf.discoveredFrom);
+    const resolved = trackedResolveCandidate(leaf.href, leaf.discoveredFrom, target.hostname, isAllowed, "sitemap", leaf.discoveredFrom);
 
     if (resolved.kind === "rejected") {
       continue;
@@ -191,9 +234,7 @@ export async function discoverRetailerSite(
   // `limits.maxHtmlPages` total fetches (root + a shallow one-level
   // follow-up of its own links), never a general recursive crawl.
   if (sitemapContentUrlCount < HTML_FALLBACK_THRESHOLD && limits.maxHtmlPages > 0) {
-    const rootPath = originUrl.pathname.length > 0 ? originUrl.pathname : "/";
-
-    if (isAllowed(rootPath)) {
+    if (isAllowed(rootPathname)) {
       const rootFetch = await safeFetchText({
         url: target.rootUrl,
         scopeHostname: target.hostname,
@@ -207,7 +248,7 @@ export async function discoverRetailerSite(
       if (!rootFetch.ok) {
         issues.push({ stage: "html", url: target.rootUrl, message: `Root page fetch failed: ${rootFetch.reason}` });
       } else {
-        const rootCandidate = resolveCandidate(rootFetch.url, rootFetch.url, target.hostname, isAllowed, "root", null);
+        const rootCandidate = trackedResolveCandidate(rootFetch.url, rootFetch.url, target.hostname, isAllowed, "root", null);
 
         if (rootCandidate.kind === "accepted") {
           addCandidate(candidates, rootCandidate.candidate);
@@ -230,7 +271,7 @@ export async function discoverRetailerSite(
             break;
           }
 
-          const resolved = resolveCandidate(href, rootFetch.url, target.hostname, isAllowed, "link", rootFetch.url);
+          const resolved = trackedResolveCandidate(href, rootFetch.url, target.hostname, isAllowed, "link", rootFetch.url);
 
           if (resolved.kind === "rejected") {
             continue;
@@ -282,7 +323,7 @@ export async function discoverRetailerSite(
               break;
             }
 
-            const resolved = resolveCandidate(href, followUpFetch.url, target.hostname, isAllowed, "link", followUpFetch.url);
+            const resolved = trackedResolveCandidate(href, followUpFetch.url, target.hostname, isAllowed, "link", followUpFetch.url);
 
             if (resolved.kind === "rejected") {
               continue;
@@ -312,6 +353,9 @@ export async function discoverRetailerSite(
     productCandidates: finalCandidates.filter((c) => c.classification.pageType === "product").length,
     categoryCandidates: finalCandidates.filter((c) => c.classification.pageType === "category").length,
     saleCandidates: finalCandidates.filter((c) => c.classification.pageType === "sale").length,
+    rootScopeUrlsSeen,
+    rootScopeUrlsAccepted,
+    rootScopeUrlsRejected,
     errors: issues.slice(0, MAX_REPORTED_ISSUES),
   };
 }

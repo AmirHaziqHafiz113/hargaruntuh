@@ -55,5 +55,17 @@ export interface DiscoverRetailerSiteResult {
   productCandidates: number;
   categoryCandidates: number;
   saleCandidates: number;
+  /**
+   * Retailer root-PATH scope accounting (see url.ts's isWithinSourceRootPath)
+   * — every href resolveCandidate evaluated across sitemap leaves AND HTML
+   * fallback links, and how many were kept vs. rejected specifically for
+   * living outside the configured root path (e.g. a `/fr/` URL when the
+   * source root is `https://www.asus.com/my/`). Distinct from
+   * `blockedByRobots` (a robots.txt decision) and from ordinary
+   * malformed/cross-host rejections, which are not counted here.
+   */
+  rootScopeUrlsSeen: number;
+  rootScopeUrlsAccepted: number;
+  rootScopeUrlsRejected: number;
   errors: DiscoveryIssue[];
 }

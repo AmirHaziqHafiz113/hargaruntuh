@@ -47,6 +47,9 @@ describe("discoverSiteAction", () => {
         productCandidates: 4,
         categoryCandidates: 3,
         saleCandidates: 1,
+        rootScopeUrlsSeen: 12,
+        rootScopeUrlsAccepted: 12,
+        rootScopeUrlsRejected: 0,
         errors: [{ stage: "html", url: "https://x", message: "boom" }],
       },
     });

@@ -45,7 +45,7 @@ describe("prefilterScoutCandidates — obvious junk removed (Part F)", () => {
       row({ url: `https://${HOSTNAME}/blog/some-article/` }),
     ];
 
-    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME });
+    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME, rootPathname: "/" });
 
     expect(result).toEqual([]);
   });
@@ -53,7 +53,7 @@ describe("prefilterScoutCandidates — obvious junk removed (Part F)", () => {
   it("rejects a cross-domain URL", () => {
     const rows = [row({ url: "https://another-domain.example/hot-deals/" })];
 
-    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME });
+    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME, rootPathname: "/" });
 
     expect(result).toEqual([]);
   });
@@ -61,7 +61,7 @@ describe("prefilterScoutCandidates — obvious junk removed (Part F)", () => {
   it("rejects an unsafe URL (private IP literal)", () => {
     const rows = [row({ url: "https://127.0.0.1/hot-deals/" })];
 
-    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME });
+    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME, rootPathname: "/" });
 
     expect(result).toEqual([]);
   });
@@ -73,9 +73,63 @@ describe("prefilterScoutCandidates — plausible deal pages pass through and are
     const other = row({ url: `https://${HOSTNAME}/some-page/`, pageType: "other" });
     const sale = row({ url: `https://${HOSTNAME}/hot-deals/`, pageType: "sale" });
 
-    const result = prefilterScoutCandidates({ rows: [category, other, sale], sourceHostname: HOSTNAME });
+    const result = prefilterScoutCandidates({ rows: [category, other, sale], sourceHostname: HOSTNAME, rootPathname: "/" });
 
     expect(result.map((r) => r.url)).toEqual([sale.url, category.url, other.url]);
+  });
+});
+
+describe("prefilterScoutCandidates — retailer root-path scope (Part A/D)", () => {
+  it("keeps everything on the hostname when the configured root is '/'", () => {
+    const rows = [
+      row({ url: `https://${HOSTNAME}/hot-deals/`, pageType: "sale" }),
+      row({ url: `https://${HOSTNAME}/anything/`, pageType: "other" }),
+    ];
+
+    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME, rootPathname: "/" });
+
+    expect(result.map((r) => r.url)).toEqual(rows.map((r) => r.url));
+  });
+
+  it("keeps descendants of a meaningful root path and rejects sibling locale sections", () => {
+    const inScope = [
+      row({ url: `https://${HOSTNAME}/my/deals/`, pageType: "sale" }),
+      row({ url: `https://${HOSTNAME}/my/products/foo`, pageType: "product" }),
+    ];
+    const outOfScope = [
+      row({ url: `https://${HOSTNAME}/fr/deals/`, pageType: "sale" }),
+      row({ url: `https://${HOSTNAME}/us/deals/`, pageType: "sale" }),
+      row({ url: `https://${HOSTNAME}/africa-fr/deals/`, pageType: "sale" }),
+    ];
+
+    const result = prefilterScoutCandidates({ rows: [...inScope, ...outOfScope], sourceHostname: HOSTNAME, rootPathname: "/my/" });
+
+    expect(result.map((r) => r.url)).toEqual(inScope.map((r) => r.url));
+  });
+
+  it("does not reject a legitimate descendant just below the root itself", () => {
+    const rows = [row({ url: `https://${HOSTNAME}/my`, pageType: "sale" })];
+
+    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME, rootPathname: "/my/" });
+
+    expect(result.map((r) => r.url)).toEqual(rows.map((r) => r.url));
+  });
+
+  it("normalizes a root path without a trailing slash the same way", () => {
+    const inScope = row({ url: `https://${HOSTNAME}/my/deals/`, pageType: "sale" });
+    const outOfScope = row({ url: `https://${HOSTNAME}/fr/deals/`, pageType: "sale" });
+
+    const result = prefilterScoutCandidates({ rows: [inScope, outOfScope], sourceHostname: HOSTNAME, rootPathname: "/my" });
+
+    expect(result.map((r) => r.url)).toEqual([inScope.url]);
+  });
+
+  it("same hostname alone is no longer sufficient once a meaningful root path is configured", () => {
+    const rows = [row({ url: `https://${HOSTNAME}/networking-iot/deals/`, pageType: "sale" })];
+
+    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME, rootPathname: "/my/" });
+
+    expect(result).toEqual([]);
   });
 });
 
@@ -83,7 +137,7 @@ describe("prefilterScoutCandidates — bounded at MAX_AI_SCOUT_CANDIDATES (Part 
   it("caps the result at 20 even when more candidates survive the junk filter", () => {
     const rows = Array.from({ length: 30 }, (_, index) => row({ url: `https://${HOSTNAME}/deals/${index}/`, pageType: "sale" }));
 
-    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME });
+    const result = prefilterScoutCandidates({ rows, sourceHostname: HOSTNAME, rootPathname: "/" });
 
     expect(result.length).toBe(MAX_AI_SCOUT_CANDIDATES);
   });

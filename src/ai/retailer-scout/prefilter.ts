@@ -14,7 +14,7 @@
  */
 
 import { matchesNegativeRouteSignal } from "@/ingestion/adapters/web-crawl/discovery/classify";
-import { isWithinSourceScope, normalizeCandidateUrl } from "@/ingestion/adapters/web-crawl/discovery/url";
+import { isWithinSourceRootPath, isWithinSourceScope, normalizeCandidateUrl } from "@/ingestion/adapters/web-crawl/discovery/url";
 import type { DiscoveredPageRow } from "@/ingestion/adapters/web-crawl/discovery/repository";
 
 import { MAX_AI_SCOUT_CANDIDATES } from "./config";
@@ -56,6 +56,16 @@ function rankBucket(row: DiscoveredPageRow): number {
 export interface PrefilterScoutCandidatesInput {
   rows: DiscoveredPageRow[];
   sourceHostname: string;
+  /**
+   * The source's configured root path (e.g. "/my/" for a global retailer
+   * onboarded as `https://www.asus.com/my/`, or "/" for a whole-hostname
+   * retailer like Senheng) — see url.ts's isWithinSourceRootPath. Applied
+   * here so a PREVIOUSLY stored out-of-scope row (e.g. a `/fr/` page
+   * discovered before this source's scope was understood) is never sent to
+   * DeepSeek again, without requiring any historical data cleanup (task's
+   * own "do not delete discovered_pages rows" instruction).
+   */
+  rootPathname: string;
 }
 
 /**
@@ -73,6 +83,10 @@ export function prefilterScoutCandidates(input: PrefilterScoutCandidatesInput): 
     }
 
     if (!isWithinSourceScope(normalized.value.hostname, input.sourceHostname)) {
+      return false;
+    }
+
+    if (!isWithinSourceRootPath(normalized.value.pathname, input.rootPathname)) {
       return false;
     }
 

@@ -198,6 +198,37 @@ describe("runRetailerScout — never creates products/deals/social rows (Part I)
   });
 });
 
+describe("runRetailerScout — previously stored out-of-scope rows are never sent to Scout again (Part D)", () => {
+  it("excludes a stored /fr/ page from candidates when the source root is /my/, without deleting the row", async () => {
+    mockSourceLookup({
+      id: "source-1",
+      source_type: "web-crawl",
+      configuration: { version: 1, rootUrl: "https://www.example.com/my/", hostname: "www.example.com" },
+    });
+
+    const inScopeRow = { ...HOT_DEALS_ROW, id: "page-my", url: "https://www.example.com/my/hot-deals/", normalizedUrl: "https://www.example.com/my/hot-deals/" };
+    const outOfScopeRow = { ...HOT_DEALS_ROW, id: "page-fr", url: "https://www.example.com/fr/hot-deals/", normalizedUrl: "https://www.example.com/fr/hot-deals/" };
+
+    getDiscoveredPagesMock.mockResolvedValue({ status: "ok", pages: [inScopeRow, outOfScopeRow], total: 2 });
+    buildScoutEvidenceMock.mockResolvedValue([]);
+    scoutMock.mockResolvedValue({
+      status: "ok",
+      verdicts: [],
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 1, outputTokens: 1, latencyMs: 1 },
+    });
+
+    await runRetailerScout("source-1");
+
+    expect(buildScoutEvidenceMock).toHaveBeenCalledTimes(1);
+    const passedCandidates = buildScoutEvidenceMock.mock.calls[0][0].candidates;
+
+    expect(passedCandidates.map((c: { url: string }) => c.url)).toEqual([inScopeRow.url]);
+    // The out-of-scope row itself was never deleted — getDiscoveredPages was
+    // read as-is; only the in-memory candidate list was narrowed.
+    expect(upsertManualWatchUrlMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("runRetailerScout — source eligibility", () => {
   it("returns not_found for an unknown source", async () => {
     mockSourceLookup(null);

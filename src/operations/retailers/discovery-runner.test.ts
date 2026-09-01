@@ -30,6 +30,9 @@ const EMPTY_SUCCESS_RESULT = {
   productCandidates: 1,
   categoryCandidates: 1,
   saleCandidates: 1,
+  rootScopeUrlsSeen: 3,
+  rootScopeUrlsAccepted: 3,
+  rootScopeUrlsRejected: 0,
   errors: [],
 };
 
@@ -41,6 +44,9 @@ const RUN_LEVEL_FAILURE_RESULT = {
   productCandidates: 0,
   categoryCandidates: 0,
   saleCandidates: 0,
+  rootScopeUrlsSeen: 0,
+  rootScopeUrlsAccepted: 0,
+  rootScopeUrlsRejected: 0,
   errors: [{ stage: "robots" as const, url: "https://www.example.com/robots.txt", message: "robots.txt could not be confirmed" }],
 };
 
