@@ -143,6 +143,70 @@ describe("discoverRetailerSite — fallback root-link discovery", () => {
     expect(result.categoryCandidates).toBeGreaterThanOrEqual(1);
   });
 
+  it("follows a /hot-deals/ (sale-typed) root link as a follow-up page BEFORE an ordinary link that appears earlier in the DOM (task section 2 — deal-first discovery priority)", async () => {
+    // maxHtmlPages: 3 -> root + 2 follow-up slots. Three root links, in DOM
+    // order: an ordinary product link first, an ordinary category link
+    // second, the sale-typed /hot-deals/ link LAST. Without prioritization,
+    // the first two encountered (product, category) would win the 2
+    // follow-up slots and /hot-deals/ would never be fetched at all.
+    const rootHtml = `<html><body>
+      <a href="/product/ordinary-widget">Ordinary product</a>
+      <a href="/category/electronics">Electronics</a>
+      <a href="/hot-deals/">Hot Deals</a>
+    </body></html>`;
+
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.includes("robots.txt")) return notFoundResponse();
+      if (url.includes("sitemap.xml")) return notFoundResponse();
+      if (url === "https://www.example.com/") return htmlResponse(rootHtml);
+
+      return htmlResponse("<html><body></body></html>");
+    });
+
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await discoverRetailerSite(TARGET, TIGHT_LIMITS);
+
+    expect(fetchSpy).toHaveBeenCalledWith("https://www.example.com/hot-deals/", expect.anything());
+  });
+
+  it("retains promo-page provenance: a product discovered ON a followed /hot-deals/ page records discovered_from = that promo page's URL (task section 3)", async () => {
+    const rootHtml = `<html><body><a href="/hot-deals/">Hot Deals</a></body></html>`;
+    const hotDealsHtml = `<html><body><a href="/product/discounted-item">Discounted Item</a></body></html>`;
+
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.includes("robots.txt")) return notFoundResponse();
+      if (url.includes("sitemap.xml")) return notFoundResponse();
+      if (url === "https://www.example.com/") return htmlResponse(rootHtml);
+      if (url === "https://www.example.com/hot-deals/") return htmlResponse(hotDealsHtml);
+
+      return notFoundResponse();
+    });
+
+    vi.stubGlobal("fetch", fetchSpy);
+
+    let upsertedRows: Array<{ normalized_url: string; discovered_from: string | null }> = [];
+
+    fromSpy.mockImplementation((table: string) => {
+      upsertedTables.push(table);
+
+      return {
+        select: () => ({ eq: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) }),
+        upsert: (rows: typeof upsertedRows) => {
+          upsertedRows = rows;
+
+          return Promise.resolve({ error: null });
+        },
+      };
+    });
+
+    await discoverRetailerSite(TARGET, TIGHT_LIMITS);
+
+    const productRow = upsertedRows.find((row) => row.normalized_url === "https://www.example.com/product/discounted-item");
+
+    expect(productRow?.discovered_from).toBe("https://www.example.com/hot-deals/");
+  });
+
   it("does NOT fall back to HTML discovery when the sitemap already yielded enough content URLs", async () => {
     const sitemapBody = `<urlset>${Array.from({ length: 6 }, (_, i) => `<url><loc>https://www.example.com/product/${i}</loc></url>`).join("")}</urlset>`;
 

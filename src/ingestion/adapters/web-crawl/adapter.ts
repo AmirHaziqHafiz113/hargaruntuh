@@ -28,18 +28,41 @@
  * even though the value has already been computed — it only re-validates
  * the shape defensively, the same "raw arrives as `unknown` from the
  * generic engine" guard every adapter in this codebase applies.
+ *
+ * `options.chunk` (optional) switches `load()` to the resumable, cursor-
+ * addressed collector.ts's collectProductPageChunk() instead — used by the
+ * dynamic-registry.ts web-crawl resolution to fix a production incident
+ * (a full 50-page sequential collection exceeding Cloudflare's Cron
+ * Trigger wall-clock limit and leaving `import_runs` stuck `running`
+ * forever). `chunk.progress` is written into by `load()` after it resolves
+ * so the caller (src/operations/imports/run-source.ts) can decide whether
+ * another chunk is still needed — a plain mutable sink rather than a
+ * change to the generic `IngestionAdapter.load()` return shape, so every
+ * OTHER adapter's contract (Shopee, fixture) is completely unaffected.
  */
 
 import type { IngestionAdapter, NormalizedListing } from "../../types";
-import { collectProductPreview, type CollectorTarget } from "./collector";
+import { collectProductPageChunk, collectProductPreview, type CollectorTarget } from "./collector";
 import { MAX_PRODUCT_PREVIEW_LIMIT } from "./configuration";
+
+/** One chunk request/response pair for the resumable website-collection flow — see this module's own doc. */
+export interface WebCrawlChunkRequest {
+  /** How many product pages prior chunks of THIS run have already examined — 0 for a brand-new run. */
+  cursor: number;
+  /** How many product pages this ONE call may fetch — MAX_WEBSITE_PAGES_PER_CHUNK in production, never the full monitoring-run batch. */
+  chunkSize: number;
+  /** Written by load() once it resolves. Read by the caller afterward — never read by anything inside this module. */
+  progress: { pagesExamined: number; totalEligiblePages: number };
+}
 
 export interface WebCrawlAdapterOptions {
   /** Must match this retailer's own `data_sources.slug` (Phase 1's onboarding). */
   sourceSlug: string;
   target: CollectorTarget;
-  /** Defaults to, and is hard-capped at, MAX_PRODUCT_PREVIEW_LIMIT — never a caller-supplied unbounded batch. */
+  /** Defaults to, and is hard-capped at, MAX_PRODUCT_PREVIEW_LIMIT — never a caller-supplied unbounded batch. Ignored when `chunk` is set. */
   limit?: number;
+  /** See this module's own doc — set only by the chunked website-collection flow. */
+  chunk?: WebCrawlChunkRequest;
 }
 
 const REQUIRED_LISTING_FIELDS = [
@@ -73,6 +96,16 @@ export function createWebCrawlAdapter(options: WebCrawlAdapterOptions): Ingestio
     sourceSlug: options.sourceSlug,
 
     async load(): Promise<unknown[]> {
+      if (options.chunk) {
+        const { cursor, chunkSize, progress } = options.chunk;
+        const result = await collectProductPageChunk(options.target, cursor, chunkSize);
+
+        progress.pagesExamined = result.items.length;
+        progress.totalEligiblePages = result.totalEligiblePages;
+
+        return result.items.filter((item) => item.ingestionReady && item.listing !== null).map((item) => item.listing);
+      }
+
       const result = await collectProductPreview(options.target, options.limit ?? MAX_PRODUCT_PREVIEW_LIMIT);
 
       return result.items.filter((item) => item.ingestionReady && item.listing !== null).map((item) => item.listing);

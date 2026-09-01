@@ -34,7 +34,7 @@ export function CollectProductsButton({ sourceId, sourceName }: CollectProductsB
       <form
         action={formAction}
         onSubmit={(event) => {
-          if (!window.confirm(`Queue a product collection for "${sourceName}"? This will fetch product pages in the background and write to the catalog.`)) {
+          if (!window.confirm(`Queue a deal collection for "${sourceName}"? This will check deal-likely product pages in the background and record any qualifying price drops.`)) {
             event.preventDefault();
           }
         }}
@@ -44,7 +44,7 @@ export function CollectProductsButton({ sourceId, sourceName }: CollectProductsB
           disabled={isPending}
           className="inline-flex h-8 items-center justify-center rounded-lg border border-brand-300 px-3 text-xs font-semibold whitespace-nowrap text-brand-700 hover:bg-brand-50 disabled:opacity-50"
         >
-          {isPending ? "Queueing..." : "Collect Products"}
+          {isPending ? "Queueing..." : "Collect Deals"}
         </button>
       </form>
 

@@ -147,15 +147,27 @@ export interface DiscoveredPageRow {
 
 export interface GetDiscoveredPagesParams {
   dataSourceId: string;
-  /** 1-based. */
+  /** 1-based. Ignored when `offset` is given. */
   page: number;
   pageSize: number;
+  /**
+   * Overrides the page-derived `from` with an exact row offset — used by
+   * the deal-first monitoring priority split (collector.ts's
+   * collectProductPageChunk): its "known-deal" and "ordinary" tiers are two
+   * separately-sized slices of two DIFFERENT filtered result sets, which
+   * page/pageSize's own `(page-1)*pageSize` arithmetic cannot address once
+   * a chunk boundary falls mid-tier. Omitted means the existing
+   * page/pageSize behavior, unchanged for every other caller.
+   */
+  offset?: number;
   /** Restricts to one page_type — e.g. the Phase 3 product collector reading only 'product' rows. Omitted means "every type", the admin discovery list's own behavior. */
   pageType?: PageType;
   /** Restricts to one discovery_status — e.g. the Phase 3 collector reading only 'discovered' rows, never 'blocked' (robots-disallowed) or 'error'. Omitted means "every status". */
   discoveryStatus?: DiscoveryStatus;
   /** Case-insensitive substring match against `discovered_from` (the sitemap/page URL this row was found via) — e.g. the Phase 3 collector prioritizing pages discovered from a product-flavored sitemap ("product-sitemap.xml") over an arbitrary unknown page. `%`/`_` are escaped so an arbitrary value can never be (mis)used as an ILIKE wildcard. */
   discoveredFromContains?: string;
+  /** Restricts to an explicit set of `normalized_url` values — the deal-first "known active/candidate deal" monitoring tier (collector.ts). Bounded, matching the existing EXISTENCE_CHECK_CHUNK_SIZE-style `.in()` usage elsewhere in this codebase. */
+  normalizedUrlIn?: string[];
 }
 
 function escapeIlikeValue(value: string): string {
@@ -222,6 +234,10 @@ export async function getDiscoveredPages(params: GetDiscoveredPagesParams): Prom
       countQuery = countQuery.ilike("discovered_from", `%${escapeIlikeValue(params.discoveredFromContains)}%`);
     }
 
+    if (params.normalizedUrlIn) {
+      countQuery = countQuery.in("normalized_url", params.normalizedUrlIn);
+    }
+
     const { count, error: countError } = await countQuery;
 
     if (countError) {
@@ -231,10 +247,19 @@ export async function getDiscoveredPages(params: GetDiscoveredPagesParams): Prom
     }
 
     const total = count ?? 0;
-    const totalPages = Math.max(1, Math.ceil(total / params.pageSize));
-    const safePage = Math.min(Math.max(params.page, 1), totalPages);
-    const from = (safePage - 1) * params.pageSize;
-    const to = from + params.pageSize - 1;
+    let from: number;
+    let to: number;
+
+    if (params.offset !== undefined) {
+      from = Math.max(0, params.offset);
+      to = from + params.pageSize - 1;
+    } else {
+      const totalPages = Math.max(1, Math.ceil(total / params.pageSize));
+      const safePage = Math.min(Math.max(params.page, 1), totalPages);
+
+      from = (safePage - 1) * params.pageSize;
+      to = from + params.pageSize - 1;
+    }
 
     let listQuery = supabaseAdmin
       .from("discovered_pages")
@@ -255,7 +280,25 @@ export async function getDiscoveredPages(params: GetDiscoveredPagesParams): Prom
       listQuery = listQuery.ilike("discovered_from", `%${escapeIlikeValue(params.discoveredFromContains)}%`);
     }
 
-    const { data, error } = await listQuery.order("last_discovered_at", { ascending: false }).range(from, to);
+    if (params.normalizedUrlIn) {
+      listQuery = listQuery.in("normalized_url", params.normalizedUrlIn);
+    }
+
+    // `id` is a required secondary sort key, not cosmetic: every row
+    // upserted within the SAME discovery run shares an identical
+    // `last_discovered_at` timestamp (upsertDiscoveredPages computes it once
+    // per batch, above), so `last_discovered_at` alone leaves ties in an
+    // UNDEFINED order across separate requests — Postgres makes no ordering
+    // guarantee among tied rows without one. The chunked website-collection
+    // cursor (src/ingestion/adapters/web-crawl/collector.ts's
+    // collectProductPageChunk) depends on this exact page-by-page order
+    // staying identical across many separate paginated calls; without a
+    // stable tiebreaker, resuming a chunk could silently re-visit or skip
+    // pages.
+    const { data, error } = await listQuery
+      .order("last_discovered_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to);
 
     if (error) {
       console.error("[discovery] page list query failed:", error.message);

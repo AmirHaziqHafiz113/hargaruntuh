@@ -25,6 +25,16 @@ describe("dedupStrategyFor", () => {
     }
   });
 
+  it("uses a per-source cooldown for retailer_discovery_failed", () => {
+    const strategy = dedupStrategyFor("retailer_discovery_failed");
+
+    expect(strategy.kind).toBe("cooldown");
+    if (strategy.kind === "cooldown") {
+      expect(strategy.scope).toBe("source");
+      expect(strategy.cooldownMs).toBeGreaterThan(0);
+    }
+  });
+
   it("uses a global cooldown for scheduler_tick_failed", () => {
     const strategy = dedupStrategyFor("scheduler_tick_failed");
 

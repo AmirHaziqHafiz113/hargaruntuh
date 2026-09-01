@@ -30,7 +30,7 @@ const INVALID_CONFIG: CollectProductsActionState = {
 };
 const NO_PRODUCTS_DISCOVERED: CollectProductsActionState = {
   status: "error",
-  message: 'No product pages have been discovered yet — run "Discover Site" first.',
+  message: 'No product pages have been discovered yet — run "Discover Deals" first.',
 };
 const MARKETPLACE_MISSING: CollectProductsActionState = {
   status: "error",

@@ -41,7 +41,15 @@
 import "server-only";
 
 import { evaluateDeals } from "@/deals";
-import { finishImportRun, runIngestion } from "@/ingestion";
+import {
+  finishImportRun,
+  loadImportRunProgress,
+  markImportRunResumable,
+  recordFinalWebsiteCollectionProgress,
+  runIngestion,
+} from "@/ingestion";
+import type { WebCrawlChunkRequest } from "@/ingestion/adapters/web-crawl/adapter";
+import { MAX_PRODUCT_PAGES_PER_MONITORING_RUN, MAX_WEBSITE_PAGES_PER_CHUNK } from "@/ingestion/adapters/web-crawl/configuration";
 import { resolveAdapterForSource } from "@/ingestion/dynamic-registry";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { recordOperationalEvent } from "@/operations/monitoring/record-event";
@@ -235,10 +243,29 @@ export async function runRegisteredSource(
     }
   }
 
+  // Only the dynamic web-crawl path ever reports `chunked: true` — see
+  // resolveAdapterForSource's own doc. Building this BEFORE calling
+  // runIngestion() gives load() (createWebCrawlAdapter, adapter.ts) a
+  // mutable `progress` sink to write into; read back below, once
+  // runIngestion() has resolved, to decide whether this run needs another
+  // chunk. `cursor` resumes from wherever the LAST chunk of this exact run
+  // left off (read from `import_runs.metadata`) — 0 for a brand-new run.
+  let chunkRequest: WebCrawlChunkRequest | undefined;
+
+  if (resolution.chunked) {
+    const priorProgress = options.existingRunId !== undefined ? await loadImportRunProgress(options.existingRunId) : null;
+
+    chunkRequest = {
+      cursor: priorProgress?.cursor ?? 0,
+      chunkSize: MAX_WEBSITE_PAGES_PER_CHUNK,
+      progress: { pagesExamined: 0, totalEligiblePages: 0 },
+    };
+  }
+
   let ingestionResult;
 
   try {
-    ingestionResult = await runIngestion(resolution.createAdapter(), { existingRunId: options.existingRunId });
+    ingestionResult = await runIngestion(resolution.createAdapter(chunkRequest), { existingRunId: options.existingRunId });
   } catch (error) {
     // runIngestion() is documented to never throw — every outcome comes
     // back as a typed IngestionResult. This is a defensive backstop only,
@@ -274,7 +301,44 @@ export async function runRegisteredSource(
     });
   }
 
-  const dealEvaluation = resolution.dealEvaluationAllowed && shouldEvaluateDealsAfterImport(ingestionResult.status)
+  // Resumable chunked website collection — production incident fix: a
+  // web-crawl run that has not yet examined its full planned batch is left
+  // `queued` (never `running`) between chunks, so no single Worker
+  // invocation can ever be on the hook for the whole batch. `runIngestion()`
+  // itself has no concept of chunking — it always finalizes to a terminal
+  // status for the chunk it was just given; this either leaves that
+  // terminal write alone (final chunk, or nothing left to examine) or
+  // overwrites it back to `queued` with the advanced cursor (more chunks
+  // remain). Deal evaluation deliberately checks `isFinalChunk` below, NOT
+  // `ingestionResult.status` alone — every non-final chunk also reports
+  // `succeeded` from runIngestion()'s own perspective, and evaluating the
+  // whole catalog after each of (say) ten 5-page chunks would be wasteful,
+  // unnecessary full-catalog work (task item 10).
+  let isFinalChunk = true;
+
+  if (chunkRequest && ingestionResult.status === "succeeded" && ingestionResult.runId !== null) {
+    const { pagesExamined, totalEligiblePages } = chunkRequest.progress;
+    const newCursor = chunkRequest.cursor + pagesExamined;
+    const cappedTotal = Math.min(totalEligiblePages, MAX_PRODUCT_PAGES_PER_MONITORING_RUN);
+
+    isFinalChunk = pagesExamined === 0 || newCursor >= cappedTotal;
+
+    if (!isFinalChunk) {
+      const resumed = await markImportRunResumable(ingestionResult.runId, { cursor: newCursor, total: cappedTotal });
+
+      if (!resumed) {
+        console.warn(
+          `[run-source] failed to mark run ${ingestionResult.runId} resumable — it may be visible as succeeded prematurely; the next stale-run pass will not treat it as stuck since it is already terminal.`
+        );
+      }
+    } else {
+      // Cosmetic-only: refreshes the final cursor/total for admin display
+      // accuracy without touching the row's already-correct terminal status.
+      await recordFinalWebsiteCollectionProgress(ingestionResult.runId, { cursor: newCursor, total: cappedTotal });
+    }
+  }
+
+  const dealEvaluation = isFinalChunk && resolution.dealEvaluationAllowed && shouldEvaluateDealsAfterImport(ingestionResult.status)
     ? await (async () => {
         try {
           return interpretDealEvaluationResult(await evaluateDeals());

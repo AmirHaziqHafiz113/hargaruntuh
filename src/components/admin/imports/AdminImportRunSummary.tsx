@@ -75,6 +75,13 @@ export function AdminImportRunSummary({ run, adminRole }: AdminImportRunSummaryP
         {run.errorCount} error(s) recorded for this run — see the error list below.
       </p>
 
+      {run.websiteCollectionProgress ? (
+        <p className="text-xs text-ink-500">
+          Website pages processed: {run.websiteCollectionProgress.cursor} / {run.websiteCollectionProgress.total}
+          {run.status === "queued" ? " (resumes on the next scheduler tick)" : ""}
+        </p>
+      ) : null}
+
       {isInFlight ? (
         <div className="space-y-3 rounded-lg border border-line bg-canvas/60 p-3">
           <h3 className="text-xs font-semibold text-ink-500 uppercase tracking-wide">Run Control</h3>

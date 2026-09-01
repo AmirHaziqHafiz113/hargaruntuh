@@ -2,9 +2,22 @@
  * Stuck-run recovery — deliberately separate from cancellation.ts.
  * Cancellation asks a live worker to stop cooperatively; recovery instead
  * declares a run officially over WITHOUT any worker involvement, for the
- * case where the worker is presumed dead. It moves `status` directly to
- * `cancelled`, which naturally releases migration 0007's partial unique
- * index slot for that source.
+ * case where the worker is presumed dead.
+ *
+ * Two outcomes, chosen by whether the stale row is a resumable chunked
+ * website collection (production incident fix — see
+ * src/ingestion/adapters/web-crawl/configuration.ts's own doc on
+ * MAX_WEBSITE_PAGES_PER_CHUNK for the full mechanism):
+ *
+ *   - a stale `running` web-crawl import returns to `queued`, metadata
+ *     UNTOUCHED — the next scheduler tick's existing
+ *     claimQueuedImportRun() resumes it from wherever it left off (or from
+ *     cursor 0 if it crashed before its first chunk ever wrote progress),
+ *     never from page 1 of an already-partly-done collection.
+ *   - every other stale run (Shopee, fixture, or a web-crawl run that was
+ *     merely `queued`, never claimed) keeps the ORIGINAL behavior: straight
+ *     to `cancelled`, which naturally releases migration 0007's partial
+ *     unique index slot for that source.
  */
 
 import "server-only";
@@ -19,6 +32,8 @@ export interface RunControlSnapshot extends StaleCheckInput {
   cancellationRequestedAt: string | null;
   /** Needed only to attribute a source_recovered operational event — see recoverStuckRun. */
   dataSourceId: string;
+  /** `data_sources.source_type` for this run's source — used only to decide the resumable-vs-cancel branch below. */
+  sourceType: string;
 }
 
 export type LoadRunControlSnapshotResult =
@@ -31,7 +46,9 @@ export async function loadRunControlSnapshot(runId: string): Promise<LoadRunCont
   try {
     const { data, error } = await supabaseAdmin
       .from("import_runs")
-      .select("status, started_at, heartbeat_at, cancellation_requested_at, data_source_id")
+      .select(
+        "status, started_at, heartbeat_at, cancellation_requested_at, data_source_id, data_source:data_sources!inner ( source_type )"
+      )
       .eq("id", runId)
       .maybeSingle();
 
@@ -45,12 +62,13 @@ export async function loadRunControlSnapshot(runId: string): Promise<LoadRunCont
       return { status: "not_found" };
     }
 
-    const row = data as {
+    const row = data as unknown as {
       status: ImportRunStatus;
       started_at: string;
       heartbeat_at: string | null;
       cancellation_requested_at: string | null;
       data_source_id: string;
+      data_source: { source_type: string } | null;
     };
 
     return {
@@ -61,6 +79,7 @@ export async function loadRunControlSnapshot(runId: string): Promise<LoadRunCont
         heartbeatAt: row.heartbeat_at,
         cancellationRequestedAt: row.cancellation_requested_at,
         dataSourceId: row.data_source_id,
+        sourceType: row.data_source?.source_type ?? "",
       },
     };
   } catch (error) {
@@ -70,12 +89,16 @@ export async function loadRunControlSnapshot(runId: string): Promise<LoadRunCont
   }
 }
 
-export type RecoverStuckRunOutcome = "recovered" | "no_longer_stale" | "error";
+export type RecoverStuckRunOutcome = "recovered" | "resumed" | "no_longer_stale" | "error";
+
+const WEB_CRAWL_SOURCE_TYPE_LITERAL = "web-crawl";
 
 /**
- * Moves a genuinely stale queued/running row to `cancelled`. `fresh` MUST
- * come from a read taken immediately before this call (loadRunControlSnapshot),
- * never from page-render state — this re-checks staleness against it again
+ * Moves a genuinely stale queued/running row to `cancelled` — or, for a
+ * resumable chunked website collection, back to `queued` with its progress
+ * preserved (see this module's own doc). `fresh` MUST come from a read
+ * taken immediately before this call (loadRunControlSnapshot), never from
+ * page-render state — this re-checks staleness against it again
  * regardless, as a defensive belt-and-braces measure.
  *
  * The update is guarded by an optimistic-concurrency conditional on BOTH
@@ -95,19 +118,31 @@ export async function recoverStuckRun(runId: string, fresh: RunControlSnapshot):
   }
 
   const nowIso = new Date().toISOString();
+  // Any web-crawl source's `running` row is a chunked collection by
+  // construction (dynamic-registry.ts always reports `chunked: true` for
+  // web-crawl) — resumable even when it crashed during its FIRST chunk,
+  // before any progress metadata was ever written. run-source.ts's own
+  // `loadImportRunProgress` already treats missing/unparseable metadata as
+  // cursor 0, so there is no need to require existing progress here before
+  // recovering to `queued`.
+  const isResumableWebCrawlRun = fresh.status === "running" && fresh.sourceType === WEB_CRAWL_SOURCE_TYPE_LITERAL;
 
-  try {
-    let query = supabaseAdmin
-      .from("import_runs")
-      .update({
+  const update = isResumableWebCrawlRun
+    ? {
+        status: "queued" satisfies ImportRunStatus,
+        completed_at: null,
+        // metadata is deliberately OMITTED — left exactly as read, never rewritten here.
+      }
+    : {
         status: "cancelled" satisfies ImportRunStatus,
         completed_at: nowIso,
         // Records how/when this was cancelled even when no Request Cancel
         // preceded it — an honest audit trail, not a second status system.
         cancellation_requested_at: fresh.cancellationRequestedAt ?? nowIso,
-      })
-      .eq("id", runId)
-      .eq("status", fresh.status);
+      };
+
+  try {
+    let query = supabaseAdmin.from("import_runs").update(update).eq("id", runId).eq("status", fresh.status);
 
     query = fresh.heartbeatAt === null ? query.is("heartbeat_at", null) : query.eq("heartbeat_at", fresh.heartbeatAt);
 
@@ -129,10 +164,12 @@ export async function recoverStuckRun(runId: string, fresh: RunControlSnapshot):
       eventType: "source_recovered",
       sourceId: fresh.dataSourceId,
       importRunId: runId,
-      summary: "Stuck import run recovered by an admin.",
+      summary: isResumableWebCrawlRun
+        ? "Stuck website import recovered by an admin — resumes from its saved progress on the next scheduler tick."
+        : "Stuck import run recovered by an admin.",
     });
 
-    return "recovered";
+    return isResumableWebCrawlRun ? "resumed" : "recovered";
   } catch (error) {
     console.error("[recovery] recovery update threw:", error);
 

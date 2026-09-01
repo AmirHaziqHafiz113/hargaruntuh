@@ -43,6 +43,15 @@ export function dedupStrategyFor(eventType: OperationalEventType): DedupStrategy
       return { kind: "once_per_run" };
     case "source_not_configured":
       return { kind: "cooldown", scope: "source", cooldownMs: TWENTY_FOUR_HOURS_MS };
+    case "retailer_discovery_failed":
+      // Discovery is manually triggered (no scheduler involvement yet — see
+      // src/operations/retailers/discovery-runner.ts), so there is no
+      // per-run id to key an "once_per_run" strategy on the way
+      // source_import_failed does. A 30-minute per-source cooldown stops an
+      // admin repeatedly clicking "Discover Site" against a genuinely
+      // broken retailer from producing a new event on every click, while
+      // still surfacing the problem again if it's still happening later.
+      return { kind: "cooldown", scope: "source", cooldownMs: THIRTY_MINUTES_MS };
     case "scheduler_tick_failed":
       // Ticks fire every 5 minutes (wrangler.jsonc); a 30-minute cooldown
       // means a sustained outage produces roughly one event every 6 ticks

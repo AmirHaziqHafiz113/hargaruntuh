@@ -30,6 +30,7 @@
 
 import "server-only";
 
+import { toWebsiteCollectionProgress } from "@/ingestion";
 import type { ImportRunStatus } from "@/ingestion/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isStaleImportRun } from "@/operations/imports/stale";
@@ -175,6 +176,7 @@ function buildImportRunSelect(filterByMarketplace: boolean): string {
     items_updated,
     items_rejected,
     error_count,
+    metadata,
     data_source:data_sources!inner (
       name,
       slug,
@@ -197,6 +199,7 @@ interface RawImportRunRow {
   items_updated: number;
   items_rejected: number;
   error_count: number;
+  metadata: unknown;
   data_source: {
     name: string;
     slug: string;
@@ -206,6 +209,8 @@ interface RawImportRunRow {
 }
 
 function mapImportRunRow(row: RawImportRunRow, now: Date): AdminImportRunRow {
+  const progress = toWebsiteCollectionProgress(row.metadata);
+
   return {
     runId: row.id,
     sourceName: row.data_source?.name ?? "Tidak diketahui",
@@ -226,6 +231,7 @@ function mapImportRunRow(row: RawImportRunRow, now: Date): AdminImportRunRow {
     heartbeatAt: row.heartbeat_at,
     cancellationRequestedAt: row.cancellation_requested_at,
     isStale: isStaleImportRun({ status: row.status, startedAt: row.started_at, heartbeatAt: row.heartbeat_at }, now),
+    websiteCollectionProgress: progress ? { cursor: progress.cursor, total: progress.total } : null,
   };
 }
 

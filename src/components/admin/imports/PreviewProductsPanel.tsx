@@ -104,7 +104,7 @@ export function PreviewProductsPanel({ sourceId }: PreviewProductsPanelProps) {
 
       {state.status === "ok" ? (
         state.rows.length === 0 ? (
-          <p className="text-sm text-ink-500">No eligible product pages to preview yet — run Discover Site first.</p>
+          <p className="text-sm text-ink-500">No eligible product pages to preview yet — run Discover Deals first.</p>
         ) : (
           <>
             <p className="text-xs text-ink-500 tabular-nums">

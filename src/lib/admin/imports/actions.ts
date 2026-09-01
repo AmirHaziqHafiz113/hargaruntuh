@@ -199,6 +199,11 @@ const CONTROL_RECOVERED: ImportControlActionState = {
   status: "ok",
   message: "Run recovered and marked as cancelled.",
 };
+/** A resumable chunked website collection — its progress is preserved and the next scheduler tick continues it, never marked cancelled. See recoverStuckRun's own doc. */
+const CONTROL_RESUMED: ImportControlActionState = {
+  status: "ok",
+  message: "Run recovered — it will resume from its saved progress on the next scheduler tick.",
+};
 
 /** Every completed control operation touches these same admin surfaces — see the module-level revalidation doc on revalidateAfterOperation for why public paths are NOT included here (recovery/cancellation never changes product/deal data itself). */
 function revalidateControlSurfaces(runId: string): void {
@@ -286,6 +291,12 @@ export async function recoverStuckImportAction(
     revalidateControlSurfaces(runId);
 
     return CONTROL_RECOVERED;
+  }
+
+  if (outcome === "resumed") {
+    revalidateControlSurfaces(runId);
+
+    return CONTROL_RESUMED;
   }
 
   if (outcome === "no_longer_stale") {

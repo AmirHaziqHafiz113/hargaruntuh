@@ -39,6 +39,22 @@ export type {
  * candidate was created (src/deals/verify-website-candidate.ts) — reusing
  * these exact functions is what "record/update price through the existing
  * ingestion path" means; a second write path is never built for this.
+ *
+ * `loadImportRunProgress`/`markImportRunResumable` back the resumable
+ * chunked website-collection flow (src/operations/imports/run-source.ts) —
+ * reading/writing `import_runs.metadata`'s cursor so a web-crawl import can
+ * never again be stuck at `status = 'running'` for longer than one chunk.
  */
-export { claimQueuedImportRun, createQueuedImportRun, finishImportRun, insertPriceHistory, persistListing, resolveMerchantId } from "./repository";
-export type { MerchantInput, PersistListingContext, PersistListingResult } from "./repository";
+export {
+  claimQueuedImportRun,
+  createQueuedImportRun,
+  finishImportRun,
+  insertPriceHistory,
+  loadImportRunProgress,
+  markImportRunResumable,
+  persistListing,
+  recordFinalWebsiteCollectionProgress,
+  resolveMerchantId,
+  toWebsiteCollectionProgress,
+} from "./repository";
+export type { MerchantInput, PersistListingContext, PersistListingResult, WebsiteCollectionProgress } from "./repository";

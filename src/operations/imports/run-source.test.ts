@@ -1,18 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { fromSpy, evaluateDealsMock, runIngestionMock, finishImportRunMock, resolveAdapterForSourceMock, recordOperationalEventMock } =
-  vi.hoisted(() => ({
-    fromSpy: vi.fn(),
-    evaluateDealsMock: vi.fn(),
-    runIngestionMock: vi.fn(),
-    finishImportRunMock: vi.fn(),
-    resolveAdapterForSourceMock: vi.fn(),
-    recordOperationalEventMock: vi.fn(),
-  }));
+const {
+  fromSpy,
+  evaluateDealsMock,
+  runIngestionMock,
+  finishImportRunMock,
+  loadImportRunProgressMock,
+  markImportRunResumableMock,
+  recordFinalWebsiteCollectionProgressMock,
+  resolveAdapterForSourceMock,
+  recordOperationalEventMock,
+} = vi.hoisted(() => ({
+  fromSpy: vi.fn(),
+  evaluateDealsMock: vi.fn(),
+  runIngestionMock: vi.fn(),
+  finishImportRunMock: vi.fn(),
+  loadImportRunProgressMock: vi.fn(),
+  markImportRunResumableMock: vi.fn(),
+  recordFinalWebsiteCollectionProgressMock: vi.fn(),
+  resolveAdapterForSourceMock: vi.fn(),
+  recordOperationalEventMock: vi.fn(),
+}));
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 vi.mock("@/deals", () => ({ evaluateDeals: evaluateDealsMock }));
-vi.mock("@/ingestion", () => ({ runIngestion: runIngestionMock, finishImportRun: finishImportRunMock }));
+vi.mock("@/ingestion", () => ({
+  runIngestion: runIngestionMock,
+  finishImportRun: finishImportRunMock,
+  loadImportRunProgress: loadImportRunProgressMock,
+  markImportRunResumable: markImportRunResumableMock,
+  recordFinalWebsiteCollectionProgress: recordFinalWebsiteCollectionProgressMock,
+}));
 vi.mock("@/ingestion/dynamic-registry", () => ({ resolveAdapterForSource: resolveAdapterForSourceMock }));
 vi.mock("@/operations/monitoring/record-event", () => ({ recordOperationalEvent: recordOperationalEventMock }));
 
@@ -270,5 +288,151 @@ describe("runRegisteredSource — resumed run (options.existingRunId, async Coll
 
     expect(result).toEqual({ status: "error", reason: "source_not_configured", inFlightRunId: null });
     expect(finishImportRunMock).toHaveBeenCalledWith("queued-run-3", "failed", expect.any(Object));
+  });
+});
+
+function mockChunkedWebCrawlResolution(pagesExamined: number, totalEligiblePages: number) {
+  resolveAdapterForSourceMock.mockResolvedValue({
+    ok: true,
+    dealEvaluationAllowed: true,
+    chunked: true,
+    createAdapter: (chunk: { progress: { pagesExamined: number; totalEligiblePages: number } }) => {
+      chunk.progress.pagesExamined = pagesExamined;
+      chunk.progress.totalEligiblePages = totalEligiblePages;
+
+      return { sourceSlug: "example-retailer-site", load: vi.fn(), normalize: vi.fn() };
+    },
+  });
+}
+
+const WEB_CRAWL_SOURCE_ROW = {
+  id: "s10",
+  slug: "example-retailer-site",
+  name: "Example Retailer",
+  is_active: true,
+  source_type: "web-crawl",
+  configuration: {},
+  marketplace_id: "m1",
+};
+
+describe("runRegisteredSource — resumable chunked website collection (production incident fix)", () => {
+  it("resumes from the run's saved cursor for an existing run, rather than always starting at 0", async () => {
+    mockSourceRow(WEB_CRAWL_SOURCE_ROW);
+    loadImportRunProgressMock.mockResolvedValue({ cursor: 15, total: 50 });
+    mockChunkedWebCrawlResolution(5, 50);
+    runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, runId: "queued-run-10" });
+    markImportRunResumableMock.mockResolvedValue(true);
+
+    await runRegisteredSource("s10", { existingRunId: "queued-run-10" });
+
+    expect(loadImportRunProgressMock).toHaveBeenCalledWith("queued-run-10");
+    expect(markImportRunResumableMock).toHaveBeenCalledWith("queued-run-10", { cursor: 20, total: 50 });
+  });
+
+  it("starts at cursor 0 for a brand-new run (no existingRunId, nothing to load)", async () => {
+    mockSourceRow(WEB_CRAWL_SOURCE_ROW);
+    mockChunkedWebCrawlResolution(5, 50);
+    runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, runId: "new-run-1" });
+    markImportRunResumableMock.mockResolvedValue(true);
+
+    await runRegisteredSource("s10");
+
+    expect(loadImportRunProgressMock).not.toHaveBeenCalled();
+    expect(markImportRunResumableMock).toHaveBeenCalledWith("new-run-1", { cursor: 5, total: 50 });
+  });
+
+  it("leaves an intermediate chunk resumable — never left 'succeeded' when more pages remain — and skips deal evaluation entirely", async () => {
+    mockSourceRow(WEB_CRAWL_SOURCE_ROW);
+    loadImportRunProgressMock.mockResolvedValue(null);
+    mockChunkedWebCrawlResolution(5, 50);
+    runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, runId: "run-mid" });
+    markImportRunResumableMock.mockResolvedValue(true);
+
+    const result = await runRegisteredSource("s10", { existingRunId: "run-mid" });
+
+    expect(markImportRunResumableMock).toHaveBeenCalledWith("run-mid", { cursor: 5, total: 50 });
+    expect(evaluateDealsMock).not.toHaveBeenCalled();
+    expect(result.status === "ok" && result.dealEvaluation).toEqual({ status: "skipped" });
+  });
+
+  it("marks the final chunk complete (leaves the terminal 'succeeded' status alone) and DOES evaluate deals once the whole batch is examined", async () => {
+    mockSourceRow(WEB_CRAWL_SOURCE_ROW);
+    loadImportRunProgressMock.mockResolvedValue({ cursor: 45, total: 50 });
+    mockChunkedWebCrawlResolution(5, 50);
+    runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, runId: "run-final" });
+    evaluateDealsMock.mockResolvedValue({ evaluated: 1, qualifying: 0, activated: 0, candidates: 0, expired: 0, unchanged: 1, errors: [] });
+
+    const result = await runRegisteredSource("s10", { existingRunId: "run-final" });
+
+    expect(markImportRunResumableMock).not.toHaveBeenCalled();
+    expect(recordFinalWebsiteCollectionProgressMock).toHaveBeenCalledWith("run-final", { cursor: 50, total: 50 });
+    expect(evaluateDealsMock).toHaveBeenCalledTimes(1);
+    expect(result.status === "ok" && result.dealEvaluation.status).toBe("succeeded");
+  });
+
+  it("treats zero pages examined (nothing left to look at) as the final chunk too, even if the recorded total is technically higher", async () => {
+    mockSourceRow(WEB_CRAWL_SOURCE_ROW);
+    loadImportRunProgressMock.mockResolvedValue({ cursor: 30, total: 50 });
+    mockChunkedWebCrawlResolution(0, 50);
+    runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, runId: "run-exhausted" });
+    evaluateDealsMock.mockResolvedValue({ evaluated: 0, qualifying: 0, activated: 0, candidates: 0, expired: 0, unchanged: 0, errors: [] });
+
+    await runRegisteredSource("s10", { existingRunId: "run-exhausted" });
+
+    expect(markImportRunResumableMock).not.toHaveBeenCalled();
+    expect(evaluateDealsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("caps the planned total at MAX_PRODUCT_PAGES_PER_MONITORING_RUN even when the retailer has far more discovered product pages", async () => {
+    mockSourceRow(WEB_CRAWL_SOURCE_ROW);
+    loadImportRunProgressMock.mockResolvedValue({ cursor: 45, total: 50 });
+    mockChunkedWebCrawlResolution(5, 187); // a big retailer — collector reports the RAW total
+    runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, runId: "run-capped" });
+    evaluateDealsMock.mockResolvedValue({ evaluated: 0, qualifying: 0, activated: 0, candidates: 0, expired: 0, unchanged: 0, errors: [] });
+
+    await runRegisteredSource("s10", { existingRunId: "run-capped" });
+
+    // 45 + 5 = 50, capped total is also 50 (min(187, 50)) — so this IS the final chunk, not chunk 10 of 38.
+    expect(markImportRunResumableMock).not.toHaveBeenCalled();
+    expect(recordFinalWebsiteCollectionProgressMock).toHaveBeenCalledWith("run-capped", { cursor: 50, total: 50 });
+  });
+
+  it("does not evaluate deals for a failed intermediate chunk", async () => {
+    mockSourceRow(WEB_CRAWL_SOURCE_ROW);
+    loadImportRunProgressMock.mockResolvedValue({ cursor: 0, total: 50 });
+    mockChunkedWebCrawlResolution(5, 50);
+    runIngestionMock.mockResolvedValue({ ...SUCCEEDED_INGESTION, runId: "run-failed", status: "failed" });
+
+    await runRegisteredSource("s10", { existingRunId: "run-failed" });
+
+    expect(markImportRunResumableMock).not.toHaveBeenCalled();
+    expect(evaluateDealsMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves a non-chunked (static registry) source's flow completely untouched — no progress read/write of any kind", async () => {
+    mockSourceRow({
+      id: "s2",
+      slug: "shopee-my",
+      name: "Shopee Malaysia",
+      is_active: true,
+      source_type: "api",
+      configuration: {},
+      marketplace_id: null,
+    });
+    resolveAdapterForSourceMock.mockResolvedValue({
+      ok: true,
+      createAdapter: () => ({ sourceSlug: "shopee-my", load: vi.fn(), normalize: vi.fn() }),
+      dealEvaluationAllowed: true,
+      chunked: false,
+    });
+    runIngestionMock.mockResolvedValue(SUCCEEDED_INGESTION);
+    evaluateDealsMock.mockResolvedValue({ evaluated: 1, qualifying: 0, activated: 0, candidates: 0, expired: 0, unchanged: 1, errors: [] });
+
+    await runRegisteredSource("s2");
+
+    expect(loadImportRunProgressMock).not.toHaveBeenCalled();
+    expect(markImportRunResumableMock).not.toHaveBeenCalled();
+    expect(recordFinalWebsiteCollectionProgressMock).not.toHaveBeenCalled();
+    expect(evaluateDealsMock).toHaveBeenCalledTimes(1);
   });
 });

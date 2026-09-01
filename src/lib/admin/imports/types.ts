@@ -101,6 +101,14 @@ export interface AdminImportRunRow {
    * age. See that module for the exact 30-minute threshold rule.
    */
   isStale: boolean;
+  /**
+   * Resumable chunked website collection progress ("Processed X / Y"),
+   * parsed from `import_runs.metadata` — null for every non-web-crawl run,
+   * and for a web-crawl run that has not yet completed its first chunk.
+   * See src/ingestion/adapters/web-crawl/configuration.ts's own doc on
+   * MAX_WEBSITE_PAGES_PER_CHUNK for the full mechanism.
+   */
+  websiteCollectionProgress: { cursor: number; total: number } | null;
 }
 
 export type AdminImportRunsPageResult =

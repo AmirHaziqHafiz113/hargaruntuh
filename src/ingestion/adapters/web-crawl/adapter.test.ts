@@ -1,8 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { collectProductPreviewMock } = vi.hoisted(() => ({ collectProductPreviewMock: vi.fn() }));
+const { collectProductPreviewMock, collectProductPageChunkMock } = vi.hoisted(() => ({
+  collectProductPreviewMock: vi.fn(),
+  collectProductPageChunkMock: vi.fn(),
+}));
 
-vi.mock("./collector", () => ({ collectProductPreview: collectProductPreviewMock }));
+vi.mock("./collector", () => ({
+  collectProductPreview: collectProductPreviewMock,
+  collectProductPageChunk: collectProductPageChunkMock,
+}));
 
 import { createWebCrawlAdapter } from "./adapter";
 import type { NormalizedListing } from "../../types";
@@ -127,5 +133,76 @@ describe("createWebCrawlAdapter", () => {
 
     expect(raw).toHaveLength(1);
     expect(raw[0]).toMatchObject({ stockStatus: "out_of_stock", currentPrice: 99 });
+  });
+});
+
+describe("createWebCrawlAdapter — chunk mode (resumable chunked website collection)", () => {
+  it("calls collectProductPageChunk (not collectProductPreview) with the given cursor and chunkSize when options.chunk is set", async () => {
+    collectProductPageChunkMock.mockResolvedValue({ items: [], totalEligiblePages: 12 });
+
+    const adapter = createWebCrawlAdapter({
+      sourceSlug: "example-retailer-site",
+      target: TARGET,
+      chunk: { cursor: 5, chunkSize: 5, progress: { pagesExamined: 0, totalEligiblePages: 0 } },
+    });
+
+    await adapter.load();
+
+    expect(collectProductPageChunkMock).toHaveBeenCalledWith(TARGET, 5, 5);
+    expect(collectProductPreviewMock).not.toHaveBeenCalled();
+  });
+
+  it("writes pagesExamined/totalEligiblePages into the caller-supplied progress sink after load() resolves", async () => {
+    collectProductPageChunkMock.mockResolvedValue({
+      items: [
+        { discoveredPageId: "p1", pageUrl: "u1", status: "ok", ingestionReady: true, listing: listing() },
+        { discoveredPageId: "p2", pageUrl: "u2", status: "monitored", ingestionReady: false, listing: null },
+      ],
+      totalEligiblePages: 12,
+    });
+
+    const chunk = { cursor: 0, chunkSize: 5, progress: { pagesExamined: 0, totalEligiblePages: 0 } };
+    const adapter = createWebCrawlAdapter({ sourceSlug: "example-retailer-site", target: TARGET, chunk });
+
+    await adapter.load();
+
+    expect(chunk.progress).toEqual({ pagesExamined: 2, totalEligiblePages: 12 });
+  });
+
+  it("counts a fetch/extraction failure toward pagesExamined too (task item 11 — a broken page advances the cursor, never retried forever)", async () => {
+    collectProductPageChunkMock.mockResolvedValue({
+      items: [
+        { discoveredPageId: "p1", pageUrl: "u1", status: "fetch_failed", ingestionReady: false, listing: null },
+        { discoveredPageId: "p2", pageUrl: "u2", status: "extraction_failed", ingestionReady: false, listing: null },
+      ],
+      totalEligiblePages: 12,
+    });
+
+    const chunk = { cursor: 0, chunkSize: 5, progress: { pagesExamined: 0, totalEligiblePages: 0 } };
+    const adapter = createWebCrawlAdapter({ sourceSlug: "example-retailer-site", target: TARGET, chunk });
+
+    await adapter.load();
+
+    expect(chunk.progress.pagesExamined).toBe(2);
+  });
+
+  it("still returns only ingestionReady items with a listing in chunk mode — the same filter as the full-batch path", async () => {
+    collectProductPageChunkMock.mockResolvedValue({
+      items: [
+        { discoveredPageId: "p1", pageUrl: "u1", status: "ok", ingestionReady: true, listing: listing() },
+        { discoveredPageId: "p2", pageUrl: "u2", status: "fetch_failed", ingestionReady: false, listing: null },
+      ],
+      totalEligiblePages: 2,
+    });
+
+    const adapter = createWebCrawlAdapter({
+      sourceSlug: "example-retailer-site",
+      target: TARGET,
+      chunk: { cursor: 0, chunkSize: 5, progress: { pagesExamined: 0, totalEligiblePages: 0 } },
+    });
+
+    const raw = await adapter.load();
+
+    expect(raw).toHaveLength(1);
   });
 });

@@ -21,15 +21,38 @@ import { parseWebCrawlConfiguration, WEB_CRAWL_SOURCE_TYPE, type WebCrawlSourceC
 export const MAX_PRODUCT_PREVIEW_LIMIT = 10;
 
 /**
- * The ONE centralized batch size for a real monitoring/collection run
+ * The ONE centralized TARGET size for one logical monitoring/collection run
  * (manual "Collect Products" or a scheduled occurrence) — Phase 4's own
- * "maxProductPagesPerMonitoringRun" (task item 3). Deliberately larger
- * than MAX_PRODUCT_PREVIEW_LIMIT (a real run is expected to actually
- * persist data, not just preview a handful of rows) but still
- * conservative — bounded, sequential, budget-tracked fetching, same as
- * every other collector.ts run.
+ * "maxProductPagesPerMonitoringRun" (task item 3). This is the planned
+ * TOTAL a chunked run works toward across possibly many scheduler ticks —
+ * see MAX_WEBSITE_PAGES_PER_CHUNK below for how much of it one Worker
+ * invocation actually attempts.
  */
 export const MAX_PRODUCT_PAGES_PER_MONITORING_RUN = 50;
+
+/**
+ * Resumable chunked collection (production incident: a 50-page sequential
+ * collection routinely exceeded Cloudflare's Cron Trigger wall-clock limit,
+ * leaving `import_runs` stuck at `status = 'running'` forever once the
+ * Worker invocation was killed mid-fetch — see
+ * src/operations/scheduler/run-queued-manual-collections.ts's module doc
+ * for the full mechanism this fixes).
+ *
+ * The ONE centralized ceiling on how many product pages ONE Worker
+ * invocation (one 5-minute Cloudflare Cron Trigger tick) may fetch for a
+ * single web-crawl import — never the full MAX_PRODUCT_PAGES_PER_MONITORING_RUN
+ * batch in one call. At most `MAX_WEBSITE_PAGES_PER_CHUNK` external fetches,
+ * each bounded by DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs (8s) — a
+ * conservative, comfortably-under-the-limit pathological-case ceiling of
+ * roughly `5 * 8s = 40s` of sequential external wait, plus processing.
+ *
+ * A run that has not yet examined MAX_PRODUCT_PAGES_PER_MONITORING_RUN
+ * pages (or run out of eligible pages first) is left `queued` — never
+ * `running` — between chunks, so no Worker invocation ever owns it for
+ * longer than one chunk's worth of work; see run-source.ts's chunked
+ * collection flow.
+ */
+export const MAX_WEBSITE_PAGES_PER_CHUNK = 5;
 
 /**
  * The hard ceiling collector.ts itself enforces on ANY run regardless of

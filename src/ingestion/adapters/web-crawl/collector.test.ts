@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getDiscoveredPagesMock } = vi.hoisted(() => ({ getDiscoveredPagesMock: vi.fn() }));
+const { getDiscoveredPagesMock, fromSpy } = vi.hoisted(() => ({ getDiscoveredPagesMock: vi.fn(), fromSpy: vi.fn() }));
 
 vi.mock("./discovery/repository", () => ({ getDiscoveredPages: getDiscoveredPagesMock }));
+vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
-import { collectProductPreview } from "./collector";
+/** No known active/candidate deals for this marketplace — the default, matching every test that doesn't care about deal-first priority. */
+function mockNoKnownDeals() {
+  fromSpy.mockReturnValue({
+    select: () => ({ in: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) }),
+  });
+}
+
+import { collectProductPageChunk, collectProductPreview } from "./collector";
 import {
   GENERIC_OUT_OF_STOCK_NO_PRICE_HTML,
   JSON_LD_PRODUCT_HTML,
@@ -68,6 +76,7 @@ function htmlResponse(body: string): Response {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockNoKnownDeals();
 });
 
 afterEach(() => {
@@ -342,5 +351,194 @@ describe("collectProductPreview — discovery vs. product-confirmation classific
     expect(result.items[0].status).not.toBe("fetch_failed");
     expect(result.items[0].status).not.toBe("extraction_failed");
     expect(result.items[0].ingestionReady).toBe(false);
+  });
+});
+
+describe("collectProductPageChunk — resumable chunked website collection (production incident fix)", () => {
+  const TWELVE_PAGES = Array.from({ length: 12 }, (_, index) =>
+    discoveredPage(`p${index + 1}`, `https://www.example.com/product/${index + 1}`)
+  );
+
+  /** Mirrors discovery/repository.ts's real `.range()` pagination — unlike mockRepository above, this actually respects `offset`/`pageSize` (collectProductPageChunk's own tier-2 query, exercised here with no known deals so tier 1 is always skipped) so cursor math is meaningfully exercised. */
+  function mockPaginatedProductPages(allPages: ReturnType<typeof discoveredPage>[]) {
+    getDiscoveredPagesMock.mockImplementation(async (params: { page: number; pageSize: number; offset?: number }) => {
+      const from = params.offset ?? (params.page - 1) * params.pageSize;
+
+      return { status: "ok", pages: allPages.slice(from, from + params.pageSize), total: allPages.length };
+    });
+  }
+
+  it("processes only the first chunk-sized slice for cursor 0, out of a much larger batch", async () => {
+    mockPaginatedProductPages(TWELVE_PAGES);
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result.items).toHaveLength(5);
+    expect(result.items.map((item) => item.discoveredPageId)).toEqual(["p1", "p2", "p3", "p4", "p5"]);
+    expect(result.totalEligiblePages).toBe(12);
+  });
+
+  it("resumes at the next slice for a non-zero cursor — never re-processes the first chunk", async () => {
+    mockPaginatedProductPages(TWELVE_PAGES);
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 5, 5);
+
+    expect(result.items.map((item) => item.discoveredPageId)).toEqual(["p6", "p7", "p8", "p9", "p10"]);
+  });
+
+  it("returns fewer than chunkSize items once the list is exhausted — the caller's own final-chunk signal", async () => {
+    mockPaginatedProductPages(TWELVE_PAGES);
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 10, 5);
+
+    expect(result.items.map((item) => item.discoveredPageId)).toEqual(["p11", "p12"]);
+    expect(result.totalEligiblePages).toBe(12);
+  });
+
+  it("is deterministic — repeated calls at the SAME cursor return the identical slice, never a shifting window", async () => {
+    mockPaginatedProductPages(TWELVE_PAGES);
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const first = await collectProductPageChunk(TARGET, 5, 5);
+    const second = await collectProductPageChunk(TARGET, 5, 5);
+
+    expect(second.items.map((item) => item.discoveredPageId)).toEqual(first.items.map((item) => item.discoveredPageId));
+  });
+
+  it("an individual page failure within a chunk does not abort the rest of that chunk", async () => {
+    mockPaginatedProductPages(TWELVE_PAGES.slice(0, 5));
+    let call = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        call += 1;
+
+        if (call === 2) {
+          throw new Error("network blew up");
+        }
+
+        return htmlResponse(JSON_LD_PRODUCT_HTML);
+      })
+    );
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result.items).toHaveLength(5);
+    expect(result.items[1].status).toBe("fetch_failed");
+    expect(result.items[0].status).toBe("ok");
+    expect(result.items[2].status).toBe("ok");
+  });
+
+  it("returns an empty result when the repository query itself fails, rather than throwing", async () => {
+    getDiscoveredPagesMock.mockResolvedValue({ status: "error" });
+    vi.stubGlobal("fetch", vi.fn());
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result).toEqual({ items: [], totalEligiblePages: 0 });
+  });
+});
+
+describe("collectProductPageChunk — deal-first monitoring priority (task section 5/7)", () => {
+  const KNOWN_DEAL_PAGE = discoveredPage("known-1", "https://www.example.com/product/known-deal-widget");
+  const PROMO_PAGE = discoveredPage("promo-1", "https://www.example.com/product/promo-widget", {
+    discoveredFrom: "https://www.example.com/hot-deals/",
+  });
+  const ORDINARY_PAGE_A = discoveredPage("ord-a", "https://www.example.com/product/ordinary-a");
+  const ORDINARY_PAGE_B = discoveredPage("ord-b", "https://www.example.com/product/ordinary-b");
+
+  function mockKnownDeal(productUrl: string) {
+    fromSpy.mockReturnValue({
+      select: () => ({
+        in: () => ({ eq: () => Promise.resolve({ data: [{ listing: { product_url: productUrl } }], error: null }) }),
+      }),
+    });
+  }
+
+  /** Distinguishes the known-deal tier (normalizedUrlIn present) from the ordinary tier (absent) by that one param — matches collector.ts's own two-query shape. */
+  function mockTieredPages(knownDealPages: ReturnType<typeof discoveredPage>[], ordinaryPages: ReturnType<typeof discoveredPage>[]) {
+    getDiscoveredPagesMock.mockImplementation(
+      async (params: { offset?: number; pageSize: number; normalizedUrlIn?: string[] }) => {
+        const source = params.normalizedUrlIn ? knownDealPages : ordinaryPages;
+        const from = params.offset ?? 0;
+
+        return { status: "ok", pages: source.slice(from, from + params.pageSize), total: source.length };
+      }
+    );
+  }
+
+  it("selects a known active/candidate deal page before any ordinary product page", async () => {
+    mockKnownDeal(KNOWN_DEAL_PAGE.normalizedUrl);
+    mockTieredPages([KNOWN_DEAL_PAGE], [ORDINARY_PAGE_A, ORDINARY_PAGE_B]);
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result.items.map((item) => item.discoveredPageId)).toEqual(["known-1", "ord-a", "ord-b"]);
+  });
+
+  it("does not double-count a known-deal page in totalEligiblePages — the ordinary tier's own total already covers it", async () => {
+    mockKnownDeal(KNOWN_DEAL_PAGE.normalizedUrl);
+    // The ordinary (unfiltered) tier already includes the known-deal page — it is never excluded from it.
+    mockTieredPages([KNOWN_DEAL_PAGE], [KNOWN_DEAL_PAGE, ORDINARY_PAGE_A, ORDINARY_PAGE_B]);
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result.totalEligiblePages).toBe(3);
+  });
+
+  it("prioritizes a page discovered from a promo/clearance section within the ordinary tier, without an extra query", async () => {
+    mockNoKnownDeals();
+    mockTieredPages([], [ORDINARY_PAGE_A, PROMO_PAGE, ORDINARY_PAGE_B]);
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result.items[0].discoveredPageId).toBe("promo-1");
+  });
+
+  it("does not skip a query call to learn totalEligiblePages when the known-deal tier alone already fills the chunk", async () => {
+    mockKnownDeal(KNOWN_DEAL_PAGE.normalizedUrl);
+    mockTieredPages(
+      Array.from({ length: 5 }, (_, i) => discoveredPage(`known-${i}`, `https://www.example.com/product/known-${i}`)),
+      [ORDINARY_PAGE_A]
+    );
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result.items).toHaveLength(5);
+    // The ordinary tier's own total (1) still contributes to totalEligiblePages even though none of its rows were needed this chunk.
+    expect(result.totalEligiblePages).toBe(1);
+  });
+
+  it("keeps the batch bounded to chunkSize even when both tiers together exceed it", async () => {
+    mockKnownDeal(KNOWN_DEAL_PAGE.normalizedUrl);
+    mockTieredPages(
+      [KNOWN_DEAL_PAGE],
+      Array.from({ length: 10 }, (_, i) => discoveredPage(`ord-${i}`, `https://www.example.com/product/ord-${i}`))
+    );
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result.items).toHaveLength(5);
+  });
+
+  it("degrades gracefully to ordinary-only selection when the known-deal lookup itself fails", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ in: () => ({ eq: () => Promise.resolve({ data: null, error: { message: "db down" } }) }) }),
+    });
+    mockTieredPages([], [ORDINARY_PAGE_A]);
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(JSON_LD_PRODUCT_HTML)));
+
+    const result = await collectProductPageChunk(TARGET, 0, 5);
+
+    expect(result.items.map((item) => item.discoveredPageId)).toEqual(["ord-a"]);
   });
 });

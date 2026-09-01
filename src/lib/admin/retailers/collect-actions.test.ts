@@ -62,7 +62,7 @@ describe("collectProductsAction", () => {
 
     expect(result).toEqual({
       status: "error",
-      message: 'No product pages have been discovered yet — run "Discover Site" first.',
+      message: 'No product pages have been discovered yet — run "Discover Deals" first.',
     });
   });
 

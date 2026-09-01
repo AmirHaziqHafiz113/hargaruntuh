@@ -26,7 +26,7 @@ import "server-only";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 
-import { createWebCrawlAdapter } from "./adapters/web-crawl/adapter";
+import { createWebCrawlAdapter, type WebCrawlChunkRequest } from "./adapters/web-crawl/adapter";
 import { MAX_PRODUCT_PAGES_PER_MONITORING_RUN } from "./adapters/web-crawl/configuration";
 import { checkWebCrawlMonitoringReadiness } from "./adapters/web-crawl/monitoring-readiness";
 import {
@@ -57,7 +57,15 @@ export type DynamicResolutionFailureReason =
 export type DynamicResolution =
   | {
       ok: true;
-      createAdapter: () => IngestionAdapter;
+      /**
+       * A statically registered source ignores `chunk` entirely (its
+       * factory never declared the parameter — TypeScript's structural
+       * typing allows a `() => X` where a `(chunk?: Y) => X` is expected,
+       * since a caller passing an argument to a function that ignores it
+       * is always safe). Only the dynamic web-crawl path (`chunked: true`
+       * below) ever actually reads it.
+       */
+      createAdapter: (chunk?: WebCrawlChunkRequest) => IngestionAdapter;
       /**
        * Phase 5: a successful web-crawl import now DOES trigger
        * evaluateDeals() — always true here, same as a statically registered
@@ -69,6 +77,16 @@ export type DynamicResolution =
        * regardless of which import just triggered it.
        */
       dealEvaluationAllowed: boolean;
+      /**
+       * True only for the dynamic web-crawl path — signals run-source.ts to
+       * drive this adapter through the resumable, cursor-addressed chunked
+       * flow (read progress from `import_runs.metadata`, pass a
+       * WebCrawlChunkRequest into `createAdapter`, inspect its `progress`
+       * after `runIngestion()` resolves to decide whether to leave the run
+       * `queued` for another chunk) rather than the existing single-pass
+       * flow every statically registered source still uses unchanged.
+       */
+      chunked: boolean;
     }
   | { ok: false; reason: DynamicResolutionFailureReason };
 
@@ -128,9 +146,15 @@ async function resolveWebCrawlAdapter(source: DynamicSourceInput): Promise<Dynam
 
   return {
     ok: true,
-    createAdapter: () =>
-      createWebCrawlAdapter({ sourceSlug: source.slug, target, limit: MAX_PRODUCT_PAGES_PER_MONITORING_RUN }),
+    createAdapter: (chunk) =>
+      createWebCrawlAdapter({
+        sourceSlug: source.slug,
+        target,
+        limit: MAX_PRODUCT_PAGES_PER_MONITORING_RUN,
+        chunk,
+      }),
     dealEvaluationAllowed: true,
+    chunked: true,
   };
 }
 
@@ -156,7 +180,7 @@ export async function resolveAdapterForSource(source: DynamicSourceInput): Promi
       return { ok: false, reason: toDynamicReason(runnability) };
     }
 
-    return { ok: true, createAdapter: registered.createAdapter, dealEvaluationAllowed: true };
+    return { ok: true, createAdapter: registered.createAdapter, dealEvaluationAllowed: true, chunked: false };
   }
 
   if (source.sourceType === WEB_CRAWL_SOURCE_TYPE) {

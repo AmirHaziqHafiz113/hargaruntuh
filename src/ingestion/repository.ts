@@ -187,6 +187,139 @@ export async function claimQueuedImportRun(runId: string): Promise<boolean> {
 }
 
 /**
+ * Website chunked-collection progress, durably stored in `import_runs.metadata`
+ * (an existing, previously-unused `jsonb` column — no migration needed).
+ * `cursor` is how many product pages prior chunks of this run have already
+ * examined; `total` is the planned target this run is working toward
+ * (already capped at MAX_PRODUCT_PAGES_PER_MONITORING_RUN by the caller).
+ */
+export interface WebsiteCollectionProgress {
+  cursor: number;
+  total: number;
+}
+
+const METADATA_CURSOR_KEY = "websiteCursor";
+const METADATA_TOTAL_KEY = "websiteTotal";
+
+/**
+ * Exported (not just used internally) so src/operations/imports/recovery.ts
+ * can recognize a resumable chunked website collection without duplicating
+ * this parsing — see recoverStuckRun's own doc there.
+ */
+export function toWebsiteCollectionProgress(metadata: unknown): WebsiteCollectionProgress | null {
+  if (metadata === null || typeof metadata !== "object") {
+    return null;
+  }
+
+  const record = metadata as Record<string, unknown>;
+  const cursor = record[METADATA_CURSOR_KEY];
+  const total = record[METADATA_TOTAL_KEY];
+
+  if (typeof cursor !== "number" || typeof total !== "number" || !Number.isFinite(cursor) || !Number.isFinite(total)) {
+    return null;
+  }
+
+  return { cursor, total };
+}
+
+/**
+ * Reads a resumed run's chunked-collection progress, if any — called only
+ * when `options.existingRunId` is set AND the resolved adapter reports
+ * `chunked: true` (see run-source.ts). Returns null for a run with no
+ * recognizable progress metadata (a brand-new run, or one predating this
+ * feature) — the caller treats that as cursor 0.
+ */
+export async function loadImportRunProgress(runId: string): Promise<WebsiteCollectionProgress | null> {
+  try {
+    const { data, error } = await supabaseAdmin.from("import_runs").select("metadata").eq("id", runId).maybeSingle();
+
+    if (error) {
+      console.error("[ingestion] import run progress lookup failed:", error.message);
+
+      return null;
+    }
+
+    if (!data) {
+      return null;
+    }
+
+    return toWebsiteCollectionProgress((data as { metadata: unknown }).metadata);
+  } catch (error) {
+    console.error("[ingestion] import run progress lookup threw:", error);
+
+    return null;
+  }
+}
+
+/**
+ * Returns a run this chunk just finished (via finishImportRun, terminal
+ * `succeeded`) to the resumable `queued` state instead, carrying its
+ * updated cursor/total forward in `metadata` — so the NEXT scheduler tick's
+ * existing claimQueuedImportRun() (the exact same claim already used for a
+ * fresh manual request) picks it up and continues, rather than treating it
+ * as done. Between chunks the row is never `running` — no Worker owns it —
+ * which is what actually fixes the stuck-run incident this feature exists
+ * for.
+ *
+ * Guarded on `.eq("status","succeeded")`: this must only ever act on the
+ * exact row `finishImportRun` just wrote moments earlier in the SAME
+ * request. Returns `false` (not an error) if that guard doesn't match —
+ * the same "zero rows matched, safely no-op" pattern every other
+ * conditional import_runs write in this file already uses.
+ */
+export async function markImportRunResumable(runId: string, progress: WebsiteCollectionProgress): Promise<boolean> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("import_runs")
+      .update({
+        status: "queued" satisfies ImportRunStatus,
+        completed_at: null,
+        metadata: { [METADATA_CURSOR_KEY]: progress.cursor, [METADATA_TOTAL_KEY]: progress.total },
+      })
+      .eq("id", runId)
+      .eq("status", "succeeded" satisfies ImportRunStatus)
+      .select("id");
+
+    if (error) {
+      console.error("[ingestion] marking import run resumable failed:", error.message);
+
+      return false;
+    }
+
+    return (data ?? []).length > 0;
+  } catch (error) {
+    console.error("[ingestion] marking import run resumable threw:", error);
+
+    return false;
+  }
+}
+
+/**
+ * Best-effort, non-status-changing refresh of the final cursor/total on the
+ * LAST chunk of a website collection — called only after `finishImportRun`
+ * has already terminally written `succeeded` for this same run, purely so
+ * the admin "Processed X / Y" display (task item 13) reflects the true
+ * final count rather than the previous chunk's stale numbers. Never
+ * throws, never affects the run's actual success/failure — a failure here
+ * only means the LAST-shown progress number is slightly stale, nothing
+ * more.
+ */
+export async function recordFinalWebsiteCollectionProgress(runId: string, progress: WebsiteCollectionProgress): Promise<void> {
+  try {
+    const { error } = await supabaseAdmin
+      .from("import_runs")
+      .update({ metadata: { [METADATA_CURSOR_KEY]: progress.cursor, [METADATA_TOTAL_KEY]: progress.total } })
+      .eq("id", runId);
+
+    if (error) {
+      console.error("[ingestion] recording final website collection progress failed:", error.message);
+    }
+  } catch (error) {
+    console.error("[ingestion] recording final website collection progress threw:", error);
+  }
+}
+
+/**
  * Terminal-state write, CONDITIONAL on the row still being `running` —
  * this is what closes the race the task describes: an admin's Recover
  * Stuck Run moving a row to `cancelled` must never be silently overwritten

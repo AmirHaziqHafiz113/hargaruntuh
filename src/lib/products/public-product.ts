@@ -22,6 +22,7 @@
 
 import { supabase } from "@/lib/supabase";
 
+import { toSitemapProductEntries, type SitemapProductEntry } from "./sitemap";
 import type {
   PublicPriceHistoryResult,
   PublicProduct,
@@ -230,6 +231,60 @@ export async function getPublicProductBySlug(
     console.error("[public-product] product query threw:", error);
 
     return { status: "error" };
+  }
+}
+
+/** Bounded for the current MVP scale — see the module doc on src/app/sitemap.ts for the partitioning note if this ever needs to grow past Google's 50,000-URL-per-sitemap limit. */
+const SITEMAP_PRODUCT_LIMIT = 5000;
+
+/**
+ * Sitemap candidates for /sitemap.xml (src/app/sitemap.ts): every product
+ * with a public canonical route (`slug IS NOT NULL`) that currently has at
+ * least one active listing. `listings!inner` both enforces "at least one
+ * active listing" AND is what makes `updated_at` available for
+ * `lastModified` — same `!inner`-for-a-required-relationship convention as
+ * PRODUCT_SELECT above. A product with a slug but zero active listings is
+ * still technically reachable (getPublicProductBySlug resolves it with an
+ * empty `listings` array) but is deliberately excluded here: an empty
+ * product page has nothing current worth indexing, and no active listing
+ * means no reliable "last changed" timestamp to report either.
+ *
+ * Never throws: returns an empty array on any failure, same as this
+ * module's other exports — a sitemap query failing must degrade to "fewer
+ * URLs this crawl" rather than break the whole route.
+ */
+export async function getPublicProductSitemapEntries(): Promise<SitemapProductEntry[]> {
+  try {
+    const { data, error } = await supabase
+      .from("products")
+      .select("slug, created_at, listings:listings!inner ( updated_at )")
+      .not("slug", "is", null)
+      .eq("listings.is_active", true)
+      .limit(SITEMAP_PRODUCT_LIMIT);
+
+    if (error) {
+      console.error("[public-product] sitemap query failed:", error.message);
+
+      return [];
+    }
+
+    const rows = (data ?? []) as unknown as Array<{
+      slug: string | null;
+      created_at: string;
+      listings: Array<{ updated_at: string }>;
+    }>;
+
+    return toSitemapProductEntries(
+      rows.map((row) => ({
+        slug: row.slug,
+        createdAt: row.created_at,
+        activeListingUpdatedAts: row.listings.map((listing) => listing.updated_at),
+      }))
+    );
+  } catch (error) {
+    console.error("[public-product] sitemap query threw:", error);
+
+    return [];
   }
 }
 

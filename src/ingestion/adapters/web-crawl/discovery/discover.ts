@@ -214,7 +214,16 @@ export async function discoverRetailerSite(
         }
 
         let htmlPagesFetched = 1;
-        const followUpUrls: string[] = [];
+        // Deal-first discovery priority (task section 2): every non-blocked
+        // root-page link is collected first, THEN sorted so a `sale`-typed
+        // candidate (classify.ts's existing promo/clearance/deal token
+        // match — /hot-deals/, /clearance/, /warehouse-sale/, ...) is
+        // followed BEFORE an ordinary catalogue link, rather than whichever
+        // happened to appear first in the root page's own DOM order. Still
+        // capped at the exact same `maxHtmlPages - 1` budget as before —
+        // this changes WHICH links get that budget, never how much budget
+        // exists.
+        const followUpCandidates: DiscoveredPageCandidate[] = [];
 
         for (const href of extractHrefs(rootFetch.text, limits.maxLinksPerHtmlPage)) {
           if (candidates.size >= limits.maxUrlsDiscovered) {
@@ -229,12 +238,22 @@ export async function discoverRetailerSite(
 
           if (resolved.candidate.discoveryStatus === "blocked") {
             blockedByRobots += 1;
-          } else if (followUpUrls.length < limits.maxHtmlPages - 1) {
-            followUpUrls.push(resolved.candidate.normalizedUrl);
+          } else {
+            followUpCandidates.push(resolved.candidate);
           }
 
           addCandidate(candidates, resolved.candidate);
         }
+
+        const followUpUrls = [...followUpCandidates]
+          .sort((a, b) => {
+            const aSale = a.classification.pageType === "sale" ? 0 : 1;
+            const bSale = b.classification.pageType === "sale" ? 0 : 1;
+
+            return aSale - bSale;
+          })
+          .slice(0, limits.maxHtmlPages - 1)
+          .map((candidate) => candidate.normalizedUrl);
 
         for (const followUpUrl of followUpUrls) {
           if (htmlPagesFetched >= limits.maxHtmlPages || budget.remaining <= 0) {

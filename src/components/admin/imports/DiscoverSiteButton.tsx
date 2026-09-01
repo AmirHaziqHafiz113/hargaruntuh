@@ -27,7 +27,7 @@ export function DiscoverSiteButton({ sourceId, sourceName }: DiscoverSiteButtonP
       <form
         action={formAction}
         onSubmit={(event) => {
-          if (!window.confirm(`Discover pages for "${sourceName}"? This fetches robots.txt, sitemaps, and a few pages from the live site.`)) {
+          if (!window.confirm(`Discover deal-worthy pages for "${sourceName}"? This fetches robots.txt, sitemaps, and a few pages from the live site, prioritizing sale/clearance/promo sections.`)) {
             event.preventDefault();
           }
         }}
@@ -37,7 +37,7 @@ export function DiscoverSiteButton({ sourceId, sourceName }: DiscoverSiteButtonP
           disabled={isPending}
           className="inline-flex h-8 items-center justify-center rounded-lg border border-brand-300 px-3 text-xs font-semibold whitespace-nowrap text-brand-700 hover:bg-brand-50 disabled:opacity-50"
         >
-          {isPending ? "Discovering..." : "Discover Site"}
+          {isPending ? "Discovering..." : "Discover Deals"}
         </button>
       </form>
 

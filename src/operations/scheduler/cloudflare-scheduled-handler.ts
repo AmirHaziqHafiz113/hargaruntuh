@@ -14,26 +14,31 @@
  * event at all.
  *
  * Ordering (task's own "deliberate order" instruction): source ingestion
- * work (runDueSources) runs FIRST, then queued manual collections
- * (runQueuedManualCollections — the Website "Collect Products" async flow),
- * then social publishing execution (processDueSocialPosts) — deals must
- * already be evaluated/activated before there is anything meaningful to
- * publish about on any given tick, and social publishing is explicitly a
- * secondary concern layered on top of the core import pipeline, never the
- * other way around. All three are awaited in sequence (never concurrently —
- * this Worker invocation has one shared execution-time budget), and each is
- * best-effort from this function's own point of view: runQueuedManualCollections()
- * and processDueSocialPosts() are both documented to never throw and are
- * still wrapped in their own try/catch here as defense-in-depth, so a
- * failure in either can never prevent the other passes' own results from
- * being recorded/returned (task's own "one subsystem failure must not
- * prevent the others from running" requirement) — and the reverse already
- * held true before this task (runDueSources() itself never throws either).
+ * work (runDueSources) runs FIRST, then stale website-run recovery
+ * (recoverStaleWebsiteRuns — self-healing for a web-crawl import abandoned
+ * mid-chunk, see that module's own doc for the production incident this
+ * fixes), then queued manual collections (runQueuedManualCollections — the
+ * Website "Collect Products" async flow, which also now resumes any run
+ * recovery just returned to `queued`), then social publishing execution
+ * (processDueSocialPosts) — deals must already be evaluated/activated
+ * before there is anything meaningful to publish about on any given tick,
+ * and social publishing is explicitly a secondary concern layered on top of
+ * the core import pipeline, never the other way around. All four are
+ * awaited in sequence (never concurrently — this Worker invocation has one
+ * shared execution-time budget), and each is best-effort from this
+ * function's own point of view: every pass after runDueSources() is
+ * documented to never throw and is still wrapped in its own try/catch here
+ * as defense-in-depth, so a failure in any one can never prevent the
+ * others' own results from being recorded/returned (task's own "one
+ * subsystem failure must not prevent the others from running" requirement)
+ * — and the same already held true for runDueSources() itself before this
+ * task.
  */
 
 import "server-only";
 
 import { formatSchedulerSummaryLine } from "./log-summary";
+import { recoverStaleWebsiteRuns } from "./recover-stale-website-runs";
 import { runDueSources } from "./run-due-sources";
 import { runQueuedManualCollections } from "./run-queued-manual-collections";
 import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-recorder";
@@ -43,6 +48,20 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   const result = await runDueSources();
 
   await recordSchedulerTick(result);
+
+  try {
+    const recoveryResult = await recoverStaleWebsiteRuns();
+
+    if (recoveryResult.status === "ok" && recoveryResult.summary.recovered > 0) {
+      console.log(
+        `Cheapskit stale website run recovery: checked=${recoveryResult.summary.checked} recovered=${recoveryResult.summary.recovered}`
+      );
+    } else if (recoveryResult.status === "error") {
+      console.error("[scheduler] stale website run recovery pass failed to load candidates.");
+    }
+  } catch (error) {
+    console.error("[scheduler] stale website run recovery pass threw unexpectedly:", error);
+  }
 
   try {
     const queuedResult = await runQueuedManualCollections();

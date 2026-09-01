@@ -34,6 +34,7 @@ export const EVENT_TYPE_LABELS: Record<OperationalEventType, string> = {
   notification_delivery_failed: "Notification Delivery Failed",
   social_candidate_generation_failed: "Social Candidate Generation Failed",
   social_publishing_recovered: "Social Publishing Recovered",
+  retailer_discovery_failed: "Retailer Discovery Failed",
 };
 
 export interface SchedulerStatusDisplay {
