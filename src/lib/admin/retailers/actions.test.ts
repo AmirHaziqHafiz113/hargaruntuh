@@ -71,6 +71,9 @@ describe("addRetailerAction", () => {
     );
 
     expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.dataSourceId).toBe("src-1");
+    }
     expect(revalidatePathMock).toHaveBeenCalledWith("/admin/sources");
   });
 
@@ -109,7 +112,7 @@ describe("addRetailerAction", () => {
       formData({ name: "Harvey Norman Malaysia", rootUrl: "https://www.harveynorman.com.my/" })
     );
 
-    expect(result).toEqual({ status: "ok", message: "Retailer already exists." });
+    expect(result).toEqual({ status: "ok", message: "Retailer already exists.", dataSourceId: null });
   });
 
   it("surfaces a safe, non-database validation message for invalid input", async () => {

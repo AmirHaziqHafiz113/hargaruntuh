@@ -72,10 +72,11 @@ export async function addRetailerAction(
 
       return {
         status: "ok",
-        message: `${result.dataSourceName} added. Product discovery will be configured in a later phase.`,
+        message: `${result.dataSourceName} added.`,
+        dataSourceId: result.dataSourceId,
       };
     case "already_exists":
-      return { status: "ok", message: "Retailer already exists." };
+      return { status: "ok", message: "Retailer already exists.", dataSourceId: null };
     case "invalid":
     case "conflict":
       return { status: "error", message: result.reason };

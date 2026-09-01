@@ -13,6 +13,7 @@ import {
   loadKnownProductUrls,
   loadWatchSnapshot,
   loadWatchTargets,
+  markWatchPageCheckFailed,
   registerNewProductLinks,
   saveKnownDiscountPercents,
   saveWatchSnapshot,
@@ -136,6 +137,36 @@ describe("saveWatchSnapshot", () => {
     expect(payload).not.toHaveProperty("watch_fingerprint");
     expect(payload).not.toHaveProperty("watch_last_changed_at");
     expect(payload).toHaveProperty("last_checked_at");
+  });
+});
+
+describe("markWatchPageCheckFailed — backoff (Step 0 Part 17)", () => {
+  it("advances only last_checked_at, never watch_fingerprint/watch_last_changed_at", async () => {
+    const updateSpy = vi.fn().mockReturnValue({ eq: () => Promise.resolve({ error: null }) });
+    fromSpy.mockReturnValue({ update: updateSpy });
+
+    await markWatchPageCheckFailed("page-1");
+
+    expect(fromSpy).toHaveBeenCalledWith("discovered_pages");
+    const payload = updateSpy.mock.calls[0][0];
+    expect(payload).toHaveProperty("last_checked_at");
+    expect(payload).not.toHaveProperty("watch_fingerprint");
+    expect(payload).not.toHaveProperty("watch_last_changed_at");
+  });
+
+  it("never throws on a query error", async () => {
+    const updateSpy = vi.fn().mockReturnValue({ eq: () => Promise.resolve({ error: { message: "boom" } }) });
+    fromSpy.mockReturnValue({ update: updateSpy });
+
+    await expect(markWatchPageCheckFailed("page-1")).resolves.toBeUndefined();
+  });
+
+  it("never throws when the client itself throws", async () => {
+    fromSpy.mockImplementation(() => {
+      throw new Error("boom");
+    });
+
+    await expect(markWatchPageCheckFailed("page-1")).resolves.toBeUndefined();
   });
 });
 

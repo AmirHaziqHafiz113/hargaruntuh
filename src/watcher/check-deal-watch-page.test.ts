@@ -13,6 +13,7 @@ const {
   markDiscoveredPageNotWatchableMock,
   loadKnownDiscountPercentsMock,
   saveKnownDiscountPercentsMock,
+  markWatchPageCheckFailedMock,
 } = vi.hoisted(() => ({
   safeFetchTextMock: vi.fn(),
   extractDealPageProductSignalsMock: vi.fn(),
@@ -26,6 +27,7 @@ const {
   markDiscoveredPageNotWatchableMock: vi.fn(),
   loadKnownDiscountPercentsMock: vi.fn(),
   saveKnownDiscountPercentsMock: vi.fn(),
+  markWatchPageCheckFailedMock: vi.fn(),
 }));
 
 vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({ safeFetchText: safeFetchTextMock }));
@@ -41,6 +43,7 @@ vi.mock("./watch-page-repository", () => ({
   markDiscoveredPageNotWatchable: markDiscoveredPageNotWatchableMock,
   loadKnownDiscountPercents: loadKnownDiscountPercentsMock,
   saveKnownDiscountPercents: saveKnownDiscountPercentsMock,
+  markWatchPageCheckFailed: markWatchPageCheckFailedMock,
 }));
 
 import { checkDealWatchPage } from "./check-deal-watch-page";
@@ -385,5 +388,53 @@ describe("checkDealWatchPage — failure isolation", () => {
       watchUrl: TARGET.normalizedUrl,
       reason: "unexpected_error",
     });
+  });
+});
+
+describe("checkDealWatchPage — backoff: last_checked_at still advances on every error path (Step 0 Part 17)", () => {
+  it("advances last_checked_at (via markWatchPageCheckFailed, never saveWatchSnapshot) on a fetch failure", async () => {
+    safeFetchTextMock.mockResolvedValue({ ok: false, reason: "timeout" });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(markWatchPageCheckFailedMock).toHaveBeenCalledWith("page-1");
+    expect(saveWatchSnapshotMock).not.toHaveBeenCalled();
+  });
+
+  it("advances last_checked_at on a snapshot-lookup failure, without writing a fingerprint", async () => {
+    extractDealPageProductSignalsMock.mockReturnValue({ signals: [signal()], productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "error" });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(markWatchPageCheckFailedMock).toHaveBeenCalledWith("page-1");
+    expect(saveWatchSnapshotMock).not.toHaveBeenCalled();
+  });
+
+  it("advances last_checked_at even on an unexpected internal error", async () => {
+    safeFetchTextMock.mockRejectedValue(new Error("boom"));
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(markWatchPageCheckFailedMock).toHaveBeenCalledWith("page-1");
+  });
+
+  it("does NOT call markWatchPageCheckFailed on a successful check (unchanged/changed/baseline already advance via saveWatchSnapshot)", async () => {
+    const signals = [signal()];
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: computeProductStateFingerprint(signals) } });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(markWatchPageCheckFailedMock).not.toHaveBeenCalled();
+  });
+
+  it("does NOT call markWatchPageCheckFailed on not_watchable (that has its own dedicated write)", async () => {
+    extractDealPageProductSignalsMock.mockReturnValue({ signals: [], productLinkCount: 0, structuredProductCount: 0 });
+    assessDealWatchTargetMock.mockReturnValue({ watchable: false, reason: "informational page" });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(markWatchPageCheckFailedMock).not.toHaveBeenCalled();
   });
 });

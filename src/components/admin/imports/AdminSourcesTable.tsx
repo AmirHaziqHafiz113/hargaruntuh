@@ -1,10 +1,5 @@
 import Link from "next/link";
 
-import { AddWatchUrlForm } from "@/components/admin/imports/AddWatchUrlForm";
-import { CollectProductsButton } from "@/components/admin/imports/CollectProductsButton";
-import { DiscoverSiteButton } from "@/components/admin/imports/DiscoverSiteButton";
-import { FindDealPagesButton } from "@/components/admin/imports/FindDealPagesButton";
-import { ManageSourceButton } from "@/components/admin/imports/ManageSourceButton";
 import { ManageSourceScheduleControls } from "@/components/admin/imports/ManageSourceScheduleControls";
 import { RunSourceButton } from "@/components/admin/imports/RunSourceButton";
 import { Badge } from "@/components/ui/Badge";
@@ -91,6 +86,14 @@ interface AdminSourcesTableProps {
  * all regardless of role (e.g. 'local-fixture'), and nothing for a regular
  * `admin` viewing an otherwise-schedulable source — they get inspection
  * only, per this table's admin/super_admin split.
+ *
+ * Step 0 Part 11: web-crawl (Website) retailers are deliberately EXCLUDED
+ * from this table's caller (see /admin/sources/page.tsx) — the scheduler
+ * interval/next-run/last-claimed/Manage-Schedule columns here are legacy
+ * batch-collector concepts a normal Website-retailer admin should never
+ * need to see (the deal-hub watcher needs none of them, Part 10). They
+ * remain fully intact HERE, unchanged, for Shopee/feed/api/local-fixture
+ * sources, which still need them.
  */
 export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTableProps) {
   return (
@@ -217,38 +220,7 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
                   )}
                 </td>
                 <td className="py-2.5">
-                  {source.sourceType === WEB_CRAWL_SOURCE_TYPE ? (
-                    source.rootUrl ? (
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap gap-1.5">
-                          <ManageSourceButton
-                            sourceId={source.sourceId}
-                            sourceName={source.name}
-                            isActive={source.isActive}
-                            rootUrl={source.rootUrl}
-                          />
-                          <DiscoverSiteButton sourceId={source.sourceId} sourceName={source.name} />
-                        </div>
-                        <FindDealPagesButton sourceId={source.sourceId} sourceName={source.name} />
-
-                        <details className="pt-0.5">
-                          <summary className="cursor-pointer text-[11px] font-semibold text-ink-500">Advanced ▾</summary>
-                          <div className="mt-1.5 space-y-1.5">
-                            <AddWatchUrlForm sourceId={source.sourceId} />
-                            <CollectProductsButton sourceId={source.sourceId} sourceName={source.name} />
-                            <Link
-                              href={`/admin/sources/${source.sourceId}/discovery`}
-                              className="block text-[11px] font-semibold text-brand-600 underline"
-                            >
-                              View Discovered Pages
-                            </Link>
-                          </div>
-                        </details>
-                      </div>
-                    ) : (
-                      <p className="max-w-40 text-[11px] text-ink-400">Configuration incomplete</p>
-                    )
-                  ) : capabilityFailure === null ? (
+                  {capabilityFailure === null ? (
                     <RunSourceButton sourceId={source.sourceId} sourceName={source.name} />
                   ) : (
                     <p className="max-w-40 text-[11px] text-ink-400">

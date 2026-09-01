@@ -1,0 +1,166 @@
+import Link from "next/link";
+
+import { AddWatchUrlForm } from "@/components/admin/imports/AddWatchUrlForm";
+import { CollectProductsButton } from "@/components/admin/imports/CollectProductsButton";
+import { DeleteRetailerButton } from "@/components/admin/imports/DeleteRetailerButton";
+import { ManageSourceButton } from "@/components/admin/imports/ManageSourceButton";
+import { RestoreRetailerButton } from "@/components/admin/imports/RestoreRetailerButton";
+import { ScanNowButton } from "@/components/admin/imports/ScanNowButton";
+import { Badge } from "@/components/ui/Badge";
+import { deriveRetailerDisplayStatus, RETAILER_STATUS_LABELS } from "@/lib/admin/imports/retailer-status";
+import { statusBadgeTone } from "@/lib/admin/status-badge";
+import type { AdminSourceRow } from "@/lib/admin/imports/types";
+import { formatTimeAgo } from "@/lib/format";
+
+interface AdminWebsiteRetailersTableProps {
+  /** Every web-crawl source — both active and archived; this component splits them itself so the normal table never needs a second data fetch. */
+  sources: AdminSourceRow[];
+}
+
+/** Only ever true for a value this admin area itself wrote via src/operations/retailers/url.ts, which accepts nothing but http(s) — checked again here anyway before ever rendering it as a link, never trusting stored data by itself. */
+function isSafeHttpUrl(value: string): boolean {
+  return value.startsWith("https://") || value.startsWith("http://");
+}
+
+const STATUS_BADGE_KEY: Record<string, string> = {
+  watching: "healthy",
+  no_deal_pages: "inactive",
+  paused: "inactive",
+};
+
+/**
+ * The NORMAL Website-retailer surface (Step 0 Part 5) — the only table a
+ * normal admin needs for the "Add Retailer -> Cheapskit handles everything"
+ * journey. Deliberately does NOT show: scheduler interval/next-run/last-
+ * claimed/Manage Schedule (those are legacy batch-collector concepts, Part
+ * 11 — still shown, unchanged, in AdminSourcesTable for Shopee/feed/api
+ * sources, which this component never renders), Discover Site / Find Deal
+ * Pages as two separate buttons (replaced by the one ScanNowButton, Part
+ * 3), or Add Watch URL / Collect Products / View Discovered Pages inline
+ * (all moved into Manage → Advanced or this row's own Advanced disclosure,
+ * Part 6).
+ *
+ * Status/Deal pages/Last checked are all DERIVED from data the existing
+ * Sources query already loads (retailer-status.ts) — no migration.
+ */
+export function AdminWebsiteRetailersTable({ sources }: AdminWebsiteRetailersTableProps) {
+  const active = sources.filter((source) => source.isActive);
+  const archived = sources.filter((source) => !source.isActive);
+
+  return (
+    <div className="space-y-4">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[900px] text-left text-sm">
+          <thead>
+            <tr className="border-b border-line text-xs text-ink-500">
+              <th scope="col" className="py-2 pr-4 font-medium">Retailer</th>
+              <th scope="col" className="py-2 pr-4 font-medium">Status</th>
+              <th scope="col" className="py-2 pr-4 text-right font-medium">Deal Pages</th>
+              <th scope="col" className="py-2 pr-4 font-medium">Last Checked</th>
+              <th scope="col" className="py-2 font-medium">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {active.map((source) => {
+              const status = deriveRetailerDisplayStatus({ isActive: source.isActive, dealPageCount: source.dealPageCount });
+
+              return (
+                <tr key={source.sourceId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
+                  <td className="py-2.5 pr-4">
+                    <p className="font-semibold text-ink-900">{source.name}</p>
+                    <p className="max-w-72 truncate text-xs text-ink-500">
+                      {source.rootUrl ? (
+                        isSafeHttpUrl(source.rootUrl) ? (
+                          <a href={source.rootUrl} target="_blank" rel="noopener noreferrer" className="hover:text-brand-600 hover:underline">
+                            {source.rootUrl}
+                          </a>
+                        ) : (
+                          source.rootUrl
+                        )
+                      ) : (
+                        "Configuration incomplete"
+                      )}
+                    </p>
+                  </td>
+                  <td className="py-2.5 pr-4">
+                    <Badge tone={statusBadgeTone(STATUS_BADGE_KEY[status])}>{RETAILER_STATUS_LABELS[status]}</Badge>
+                  </td>
+                  <td className="py-2.5 pr-4 text-right tabular-nums">{source.dealPageCount}</td>
+                  <td className="py-2.5 pr-4 text-xs text-ink-500">
+                    {source.lastWatchCheckedAt ? formatTimeAgo(source.lastWatchCheckedAt) : "Never"}
+                  </td>
+                  <td className="py-2.5">
+                    {source.rootUrl ? (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          <ScanNowButton sourceId={source.sourceId} sourceName={source.name} />
+                          <ManageSourceButton
+                            sourceId={source.sourceId}
+                            sourceName={source.name}
+                            isActive={source.isActive}
+                            rootUrl={source.rootUrl}
+                          />
+                          <DeleteRetailerButton sourceId={source.sourceId} sourceName={source.name} />
+                        </div>
+
+                        <details className="pt-0.5">
+                          <summary className="cursor-pointer text-[11px] font-semibold text-ink-500">Advanced ▾</summary>
+                          <div className="mt-1.5 space-y-1.5">
+                            <AddWatchUrlForm sourceId={source.sourceId} />
+                            <CollectProductsButton sourceId={source.sourceId} sourceName={source.name} />
+                            <Link
+                              href={`/admin/sources/${source.sourceId}/discovery`}
+                              className="block text-[11px] font-semibold text-brand-600 underline"
+                            >
+                              View Discovered Pages
+                            </Link>
+                            <Link href="/admin/watcher/diagnostic" className="block text-[11px] font-semibold text-brand-600 underline">
+                              Watch Diagnostic
+                            </Link>
+                          </div>
+                        </details>
+                      </div>
+                    ) : (
+                      <p className="max-w-40 text-[11px] text-ink-400">Configuration incomplete</p>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {archived.length > 0 ? (
+        <details>
+          <summary className="cursor-pointer text-xs font-semibold text-ink-500">
+            Archived Retailers ({archived.length})
+          </summary>
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full min-w-[600px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-line text-xs text-ink-500">
+                  <th scope="col" className="py-2 pr-4 font-medium">Retailer</th>
+                  <th scope="col" className="py-2 font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {archived.map((source) => (
+                  <tr key={source.sourceId} className="border-b border-line/60 align-top last:border-0">
+                    <td className="py-2.5 pr-4">
+                      <p className="font-semibold text-ink-500">{source.name}</p>
+                      <p className="max-w-72 truncate text-xs text-ink-400">{source.rootUrl ?? "Configuration incomplete"}</p>
+                    </td>
+                    <td className="py-2.5">
+                      <RestoreRetailerButton sourceId={source.sourceId} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      ) : null}
+    </div>
+  );
+}

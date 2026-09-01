@@ -1,11 +1,21 @@
 "use server";
 
 /**
- * "Manage" retailer admin actions (Part C/D) — update details, deactivate/
- * reactivate, and watch-target disable/reactivate. Same split as every
- * other admin action in this codebase: requireAdmin() here, resolution +
- * writes delegated to src/operations/retailers/update.ts and
- * src/watcher/watch-target-admin.ts.
+ * "Manage" retailer admin actions (Part C/D, Step 0 Part 8/9) — update
+ * details, deactivate/reactivate, and watch-target disable/reactivate.
+ * Same split as every other admin action in this codebase: requireAdmin()
+ * here, resolution + writes delegated to src/operations/retailers/update.ts,
+ * src/operations/retailers/scan.ts, and src/watcher/watch-target-admin.ts.
+ *
+ * Step 0 Part 8/9: "Admin should NOT need to click another button
+ * afterward" — a rootUrl edit or an archived-retailer restore both trigger
+ * scanRetailerForDeals (the SAME single orchestration Scan Now/Add Retailer
+ * use, Part 1/3 — never a second, competing rescan path) synchronously,
+ * awaited within this same action, so by the time the admin sees "Retailer
+ * updated"/"Retailer reactivated" the rescan has already happened (or
+ * degraded gracefully — a scan failure here is reported alongside the
+ * update, but the update itself is never rolled back for it, same "AI is
+ * an enhancement" posture as everywhere else).
  *
  * Every mutation calls BOTH revalidatePath (so a subsequent navigation
  * sees fresh data) AND next/cache's refresh() (so the CURRENTLY-mounted
@@ -18,6 +28,7 @@ import { refresh, revalidatePath } from "next/cache";
 
 import { isValidUuid } from "@/lib/admin/imports/validation";
 import { requireAdmin } from "@/lib/auth/admin";
+import { scanRetailerForDeals } from "@/operations/retailers/scan";
 import { setRetailerActive, updateRetailer } from "@/operations/retailers/update";
 import { disableWatchTarget, reactivateWatchTarget } from "@/watcher/watch-target-admin";
 
@@ -38,6 +49,19 @@ function revalidateSources(sourceId: string): void {
   refresh();
 }
 
+/** Short, safe suffix describing a rescan's outcome — never a raw error, matching every other action's "no raw DB errors to Admin" rule. */
+function describeRescanOutcome(outcome: Awaited<ReturnType<typeof scanRetailerForDeals>>): string {
+  if (outcome.status === "ok") {
+    return ` Rescanned: ${outcome.result.candidatesAnalyzed} pages analyzed, ${outcome.result.dealPagesRegistered} deal page${outcome.result.dealPagesRegistered === 1 ? "" : "s"} registered.`;
+  }
+
+  if (outcome.status === "ai_unavailable") {
+    return " Rescan ran, but automatic AI scanning could not complete — you can retry with Scan Now.";
+  }
+
+  return " Automatic rescan could not complete — you can retry with Scan Now.";
+}
+
 export async function updateRetailerAction(
   sourceId: string,
   _prevState: UpdateRetailerActionState,
@@ -51,11 +75,12 @@ export async function updateRetailerAction(
 
   const rawName = formData.get("name");
   const rawRootUrl = formData.get("rootUrl");
+  const rootUrlProvided = typeof rawRootUrl === "string" && rawRootUrl.trim().length > 0;
 
   const outcome = await updateRetailer({
     dataSourceId: sourceId,
     name: typeof rawName === "string" && rawName.trim().length > 0 ? rawName : undefined,
-    rootUrl: typeof rawRootUrl === "string" && rawRootUrl.trim().length > 0 ? rawRootUrl : undefined,
+    rootUrl: rootUrlProvided ? rawRootUrl : undefined,
   });
 
   switch (outcome.status) {
@@ -70,14 +95,20 @@ export async function updateRetailerAction(
     case "error":
       return GENERIC_ERROR;
     case "ok": {
-      revalidateSources(sourceId);
-
-      const suffix =
+      const demotedSuffix =
         outcome.demotedWatchTargets > 0
           ? ` ${outcome.demotedWatchTargets} watch target${outcome.demotedWatchTargets === 1 ? "" : "s"} outside the new scope stopped being watched (history preserved).`
           : "";
 
-      return { status: "ok", message: `Retailer updated.${suffix}` };
+      // Part 9: a rootUrl change re-triggers the SAME scan orchestration
+      // Add Retailer/Scan Now use — the admin never has to click a
+      // separate button afterward. A name-only edit never rescans (no
+      // scope change to reassess).
+      const rescanSuffix = rootUrlProvided ? describeRescanOutcome(await scanRetailerForDeals(sourceId)) : "";
+
+      revalidateSources(sourceId);
+
+      return { status: "ok", message: `Retailer updated.${demotedSuffix}${rescanSuffix}` };
     }
   }
 }
@@ -99,9 +130,16 @@ async function performSetActive(sourceId: string, isActive: boolean): Promise<Se
     return { status: "error", message: "Could not update this retailer. Please try again." };
   }
 
+  // Part 8: restoring an archived retailer must NOT immediately trust
+  // stale watcher state — re-run the same scan orchestration so current
+  // deal hubs are reassessed before the watcher resumes. Deactivating
+  // never scans (there is nothing to reassess when turning monitoring
+  // off).
+  const rescanSuffix = isActive ? describeRescanOutcome(await scanRetailerForDeals(sourceId)) : "";
+
   revalidateSources(sourceId);
 
-  return { status: "ok", message: isActive ? "Retailer reactivated." : "Retailer deactivated." };
+  return { status: "ok", message: `${isActive ? "Retailer reactivated." : "Retailer deactivated."}${rescanSuffix}` };
 }
 
 export async function deactivateRetailerAction(

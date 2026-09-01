@@ -8,6 +8,7 @@ const {
   setRetailerActiveMock,
   disableWatchTargetMock,
   reactivateWatchTargetMock,
+  scanRetailerForDealsMock,
 } = vi.hoisted(() => ({
   requireAdminMock: vi.fn(),
   revalidatePathMock: vi.fn(),
@@ -16,6 +17,7 @@ const {
   setRetailerActiveMock: vi.fn(),
   disableWatchTargetMock: vi.fn(),
   reactivateWatchTargetMock: vi.fn(),
+  scanRetailerForDealsMock: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/admin", () => ({ requireAdmin: requireAdminMock }));
@@ -24,6 +26,7 @@ vi.mock("@/operations/retailers/update", () => ({
   updateRetailer: updateRetailerMock,
   setRetailerActive: setRetailerActiveMock,
 }));
+vi.mock("@/operations/retailers/scan", () => ({ scanRetailerForDeals: scanRetailerForDealsMock }));
 vi.mock("@/watcher/watch-target-admin", () => ({
   disableWatchTarget: disableWatchTargetMock,
   reactivateWatchTarget: reactivateWatchTargetMock,
@@ -81,26 +84,16 @@ describe("Authorization — every mutation requires admin (Part M)", () => {
   });
 });
 
-describe("updateRetailerAction", () => {
-  it("reports success and revalidates + refreshes on update", async () => {
+describe("updateRetailerAction — name-only edit never rescans (Step 0 Part 9)", () => {
+  it("reports success and revalidates + refreshes on a name-only update", async () => {
     updateRetailerMock.mockResolvedValue({ status: "ok", demotedWatchTargets: 0 });
 
     const result = await updateRetailerAction(VALID_UUID, IDLE_UPDATE_RETAILER_STATE, formData({ name: "New Name" }));
 
     expect(result).toEqual({ status: "ok", message: "Retailer updated." });
+    expect(scanRetailerForDealsMock).not.toHaveBeenCalled();
     expect(revalidatePathMock).toHaveBeenCalledWith("/admin/sources");
     expect(refreshMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("mentions demoted watch targets in the success message", async () => {
-    updateRetailerMock.mockResolvedValue({ status: "ok", demotedWatchTargets: 2 });
-
-    const result = await updateRetailerAction(VALID_UUID, IDLE_UPDATE_RETAILER_STATE, formData({ rootUrl: "https://x.com/my/" }));
-
-    expect(result.status).toBe("ok");
-    if (result.status === "ok") {
-      expect(result.message).toContain("2 watch targets");
-    }
   });
 
   it("surfaces a safe validation message, never a raw DB error", async () => {
@@ -127,24 +120,67 @@ describe("updateRetailerAction", () => {
   });
 });
 
-describe("deactivate/reactivate", () => {
-  it("deactivateRetailerAction reports a clear message and refreshes", async () => {
+describe("updateRetailerAction — rootUrl change triggers an automatic rescan (Step 0 Part 9)", () => {
+  it("mentions demoted watch targets AND rescans automatically, appending the rescan outcome", async () => {
+    updateRetailerMock.mockResolvedValue({ status: "ok", demotedWatchTargets: 2 });
+    scanRetailerForDealsMock.mockResolvedValue({
+      status: "ok",
+      result: { discovery: {}, candidatesAnalyzed: 10, dealPagesRegistered: 1, verdicts: [], aiProvider: "deepseek", aiModel: "deepseek-v4-flash" },
+    });
+
+    const result = await updateRetailerAction(VALID_UUID, IDLE_UPDATE_RETAILER_STATE, formData({ rootUrl: "https://x.com/my/" }));
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.message).toContain("2 watch targets");
+      expect(result.message).toContain("Rescanned");
+      expect(result.message).toContain("1 deal page");
+    }
+    expect(scanRetailerForDealsMock).toHaveBeenCalledWith(VALID_UUID);
+  });
+
+  it("degrades gracefully when the rescan's AI half is unavailable — the update itself still succeeds", async () => {
+    updateRetailerMock.mockResolvedValue({ status: "ok", demotedWatchTargets: 0 });
+    scanRetailerForDealsMock.mockResolvedValue({ status: "ai_unavailable", reason: "timeout", discovery: {} });
+
+    const result = await updateRetailerAction(VALID_UUID, IDLE_UPDATE_RETAILER_STATE, formData({ rootUrl: "https://x.com/my/" }));
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.message).toContain("Retailer updated");
+      expect(result.message).toContain("Scan Now");
+    }
+  });
+});
+
+describe("deactivate/reactivate — restore triggers an automatic rescan (Step 0 Part 8)", () => {
+  it("deactivateRetailerAction reports a clear message, refreshes, and never rescans", async () => {
     setRetailerActiveMock.mockResolvedValue({ status: "ok" });
 
     const result = await deactivateRetailerAction(VALID_UUID, IDLE_SET_RETAILER_ACTIVE_STATE, new FormData());
 
     expect(result).toEqual({ status: "ok", message: "Retailer deactivated." });
     expect(setRetailerActiveMock).toHaveBeenCalledWith(VALID_UUID, false);
+    expect(scanRetailerForDealsMock).not.toHaveBeenCalled();
     expect(refreshMock).toHaveBeenCalledTimes(1);
   });
 
-  it("reactivateRetailerAction reports a clear message", async () => {
+  it("reactivateRetailerAction triggers scanRetailerForDeals so stale watcher state is reassessed", async () => {
     setRetailerActiveMock.mockResolvedValue({ status: "ok" });
+    scanRetailerForDealsMock.mockResolvedValue({
+      status: "ok",
+      result: { discovery: {}, candidatesAnalyzed: 5, dealPagesRegistered: 2, verdicts: [], aiProvider: "deepseek", aiModel: "deepseek-v4-flash" },
+    });
 
     const result = await reactivateRetailerAction(VALID_UUID, IDLE_SET_RETAILER_ACTIVE_STATE, new FormData());
 
-    expect(result).toEqual({ status: "ok", message: "Retailer reactivated." });
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.message).toContain("Retailer reactivated");
+      expect(result.message).toContain("Rescanned");
+    }
     expect(setRetailerActiveMock).toHaveBeenCalledWith(VALID_UUID, true);
+    expect(scanRetailerForDealsMock).toHaveBeenCalledWith(VALID_UUID);
   });
 });
 

@@ -64,6 +64,7 @@ import {
   loadProductUrlsDiscoveredFrom,
   loadWatchSnapshot,
   markDiscoveredPageNotWatchable,
+  markWatchPageCheckFailed,
   registerNewProductLinks,
   saveKnownDiscountPercents,
   saveWatchSnapshot,
@@ -94,6 +95,13 @@ export async function checkDealWatchPage(
     });
 
     if (!fetchResult.ok) {
+      // Backoff (Part 17): still advance last_checked_at so a persistently
+      // failing target falls back to normal cadence instead of being
+      // retried on literally the next tick, forever — see
+      // markWatchPageCheckFailed's own doc. Never touches
+      // watch_fingerprint/watch_last_changed_at.
+      await markWatchPageCheckFailed(target.discoveredPageId);
+
       return { status: "error", watchUrl: target.normalizedUrl, reason: fetchResult.reason };
     }
 
@@ -126,8 +134,12 @@ export async function checkDealWatchPage(
 
     if (lookup.status === "error") {
       // A snapshot we cannot safely compare against — never guess. No
-      // snapshot write happens, so the last GOOD fingerprint (if any) stays
-      // exactly as it was.
+      // snapshot write happens (fingerprint/last-changed stay exactly as
+      // they were), but last_checked_at still advances (Part 17 backoff —
+      // see markWatchPageCheckFailed's own doc) so a persistent read
+      // failure doesn't get retried every single tick either.
+      await markWatchPageCheckFailed(target.discoveredPageId);
+
       return { status: "error", watchUrl: target.normalizedUrl, reason: "snapshot_lookup_failed" };
     }
 
@@ -216,6 +228,11 @@ export async function checkDealWatchPage(
     };
   } catch (error) {
     console.error("[watcher] checkDealWatchPage threw unexpectedly:", error);
+
+    // Best-effort — markWatchPageCheckFailed already catches/logs its own
+    // failures internally and never throws, so this can't mask the
+    // original error above.
+    await markWatchPageCheckFailed(target.discoveredPageId);
 
     return { status: "error", watchUrl: target.normalizedUrl, reason: "unexpected_error" };
   }

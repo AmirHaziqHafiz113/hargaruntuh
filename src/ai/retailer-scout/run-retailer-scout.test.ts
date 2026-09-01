@@ -159,6 +159,75 @@ describe("runRetailerScout — low confidence rejected (Part H)", () => {
   });
 });
 
+describe("runRetailerScout — Scout threshold boundary at 70 (Step 0 Part 4)", () => {
+  it("69% WATCH does not qualify (deterministic gate never even runs)", async () => {
+    scoutMock.mockResolvedValue({
+      status: "ok",
+      verdicts: [{ url: "https://www.example.com/hot-deals/", verdict: "WATCH", confidence: 69, reason: "close but no" }],
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 10, outputTokens: 5, latencyMs: 100 },
+    });
+
+    const result = await runRetailerScout("source-1");
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.result.registered).toBe(0);
+      expect(result.result.failedFinalQualification).toBe(0);
+    }
+    expect(upsertManualWatchUrlMock).not.toHaveBeenCalled();
+  });
+
+  it("70% WATCH + deterministic pass -> registered", async () => {
+    scoutMock.mockResolvedValue({
+      status: "ok",
+      verdicts: [{ url: "https://www.example.com/hot-deals/", verdict: "WATCH", confidence: 70, reason: "real deal hub" }],
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 10, outputTokens: 5, latencyMs: 100 },
+    });
+
+    const result = await runRetailerScout("source-1");
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.result.registered).toBe(1);
+    }
+    expect(upsertManualWatchUrlMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("70% WATCH + deterministic fail -> not registered", async () => {
+    buildScoutEvidenceMock.mockResolvedValue([evidenceEntry({ productLinkCount: 0, structuredProductCount: 0 })]);
+    scoutMock.mockResolvedValue({
+      status: "ok",
+      verdicts: [{ url: "https://www.example.com/hot-deals/", verdict: "WATCH", confidence: 70, reason: "looked promising" }],
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 10, outputTokens: 5, latencyMs: 100 },
+    });
+
+    const result = await runRetailerScout("source-1");
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.result.registered).toBe(0);
+      expect(result.result.failedFinalQualification).toBe(1);
+    }
+    expect(upsertManualWatchUrlMock).not.toHaveBeenCalled();
+  });
+
+  it("IGNORE at 100% confidence is never registered — confidence never overrides the verdict itself", async () => {
+    scoutMock.mockResolvedValue({
+      status: "ok",
+      verdicts: [{ url: "https://www.example.com/hot-deals/", verdict: "IGNORE", confidence: 100, reason: "definitely not a deal hub" }],
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 10, outputTokens: 5, latencyMs: 100 },
+    });
+
+    const result = await runRetailerScout("source-1");
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.result.registered).toBe(0);
+    }
+    expect(upsertManualWatchUrlMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("runRetailerScout — API key absent -> graceful (Part K)", () => {
   it("returns ai_not_configured and never calls the scout provider or discovered_pages read", async () => {
     isDeepSeekConfiguredMock.mockReturnValue(false);

@@ -20,6 +20,15 @@ export const MAX_SCOUT_REASON_LENGTH = 240;
  * a watch target (Part H). Env-overridable so this can be tuned without a
  * code change; never read directly by anything outside
  * run-retailer-scout.ts.
+ *
+ * Lowered from 75 to 70 (Step 0, Part 4): a real ASUS /my/ scan produced
+ * several legitimate `WATCH — 70%` verdicts that a 75 floor rejected before
+ * the deterministic `assessDealWatchTarget` gate ever got a chance to run
+ * on them at all — i.e. real deal hubs were silently dropped by the AI
+ * threshold alone, upstream of the safety gate this threshold exists
+ * alongside. Safety is unchanged: confidence >= 70 is still only ONE of two
+ * AND-ed conditions (see run-retailer-scout.ts) — DeepSeek confidence alone
+ * can never register a page.
  */
 export function getAiScoutMinConfidence(
   env: { AI_SCOUT_MIN_CONFIDENCE?: string; [key: string]: string | undefined } = process.env
@@ -27,7 +36,7 @@ export function getAiScoutMinConfidence(
   const raw = env.AI_SCOUT_MIN_CONFIDENCE;
   const parsed = raw ? Number(raw) : NaN;
 
-  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 ? parsed : 75;
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 ? parsed : 70;
 }
 
 export const DEEPSEEK_SCOUT_TIMEOUT_MS = 20_000;

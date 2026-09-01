@@ -163,6 +163,41 @@ export async function saveWatchSnapshot(discoveredPageId: string, input: SaveWat
 }
 
 /**
+ * Backoff fix (Step 0 Part 17) — advances ONLY `last_checked_at`, never
+ * `watch_fingerprint`/`watch_last_changed_at`. Before this existed, a
+ * target whose fetch failed (timeout/429/403/5xx) left `last_checked_at`
+ * completely untouched (checkDealWatchPage returns before ever calling
+ * saveWatchSnapshot on an error path) — which meant due-watch-targets.ts's
+ * own due query kept selecting it again on literally the VERY NEXT tick,
+ * forever, for a persistently-broken page: worse than normal cadence, not
+ * better. Calling this on an error path makes a failing target fall back
+ * to the SAME WATCH_PAGE_MIN_INTERVAL_SECONDS cadence a healthy page
+ * already gets — the minimum viable "do not hammer a retailer
+ * indefinitely" behavior, achievable with the EXISTING `last_checked_at`
+ * column and no migration. True exponential/capped backoff (distinguishing
+ * a first failure from a tenth consecutive one) would need either a new
+ * counter column or per-target state a future Durable Object could hold
+ * without touching Supabase at all — see the Step 0 report's own "adaptive
+ * watcher" section for why that was deliberately not built this task.
+ */
+export async function markWatchPageCheckFailed(discoveredPageId: string): Promise<void> {
+  const nowIso = new Date().toISOString();
+
+  try {
+    const { error } = await supabaseAdmin
+      .from("discovered_pages")
+      .update({ last_checked_at: nowIso, updated_at: nowIso })
+      .eq("id", discoveredPageId);
+
+    if (error) {
+      console.error("[watcher] markWatchPageCheckFailed failed:", error.message);
+    }
+  } catch (error) {
+    console.error("[watcher] markWatchPageCheckFailed threw:", error);
+  }
+}
+
+/**
  * Which of `candidateUrls` already exist as a `discovered_pages` row for
  * this source, regardless of page_type/discovery_method/discovery_status
  * — "previously known" (task item 3) means "we have seen this URL before

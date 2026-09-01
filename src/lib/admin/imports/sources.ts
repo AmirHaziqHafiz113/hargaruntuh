@@ -177,11 +177,71 @@ async function loadWebCrawlRootUrls(): Promise<Map<string, string>> {
   }
 }
 
+interface WebCrawlWatchSummary {
+  dealPageCount: number;
+  lastWatchCheckedAt: string | null;
+}
+
+interface RawWatchTargetRow {
+  data_source_id: string;
+  last_checked_at: string | null;
+}
+
+/**
+ * Step 0 Part 5/18: how many CURRENT watch targets (`page_type='sale'`,
+ * `discovery_status='discovered'`) each web-crawl source has, plus the
+ * most recent `last_checked_at` among them — the two facts the normal
+ * Sources row's "Deal pages: N" / "Last checked: age" columns and the
+ * derived Watching/No Deal Pages status (retailer-status.ts) need. One
+ * bounded query across every web-crawl source, grouped in JS — same
+ * "two queries total, never N+1" convention as loadRunSummariesByDataSourceId.
+ */
+async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSummary>> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("discovered_pages")
+      .select("data_source_id, last_checked_at")
+      .eq("page_type", "sale")
+      .eq("discovery_status", "discovered");
+
+    if (error) {
+      console.error("[admin-sources] web-crawl watch-summary query failed:", error.message);
+
+      return new Map();
+    }
+
+    const rows = (data ?? []) as unknown as RawWatchTargetRow[];
+    const result = new Map<string, WebCrawlWatchSummary>();
+
+    for (const row of rows) {
+      const existing = result.get(row.data_source_id);
+
+      if (!existing) {
+        result.set(row.data_source_id, { dealPageCount: 1, lastWatchCheckedAt: row.last_checked_at });
+        continue;
+      }
+
+      existing.dealPageCount += 1;
+
+      if (row.last_checked_at && (!existing.lastWatchCheckedAt || row.last_checked_at > existing.lastWatchCheckedAt)) {
+        existing.lastWatchCheckedAt = row.last_checked_at;
+      }
+    }
+
+    return result;
+  } catch (error) {
+    console.error("[admin-sources] web-crawl watch-summary query threw:", error);
+
+    return new Map();
+  }
+}
+
 export async function getAdminSources(): Promise<AdminSourcesResult> {
-  const [sources, runsBySourceId, rootUrlsBySourceId] = await Promise.all([
+  const [sources, runsBySourceId, rootUrlsBySourceId, watchSummariesBySourceId] = await Promise.all([
     loadAllDataSources(),
     loadRunSummariesByDataSourceId(),
     loadWebCrawlRootUrls(),
+    loadWebCrawlWatchSummaries(),
   ]);
 
   if (sources === null || runsBySourceId === null) {
@@ -207,6 +267,8 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       now
     );
 
+    const watchSummary = watchSummariesBySourceId.get(source.id) ?? { dealPageCount: 0, lastWatchCheckedAt: null };
+
     return {
       sourceId: source.id,
       name: source.name,
@@ -224,6 +286,8 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       latestRunRejectedCount: latest?.items_rejected ?? null,
       latestRunErrorCount: latest?.error_count ?? null,
       health,
+      dealPageCount: watchSummary.dealPageCount,
+      lastWatchCheckedAt: watchSummary.lastWatchCheckedAt,
       scheduling: {
         scheduleEnabled: source.schedule_enabled,
         scheduleIntervalMinutes: source.schedule_interval_minutes,

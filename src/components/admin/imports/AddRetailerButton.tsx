@@ -1,10 +1,86 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState, useTransition } from "react";
 
 import { AdminModal } from "@/components/admin/ui/AdminModal";
 import { addRetailerAction } from "@/lib/admin/retailers/actions";
+import { scanRetailerForDealsAction } from "@/lib/admin/retailers/scan-actions";
+import { IDLE_SCAN_RETAILER_STATE, type ScanRetailerActionState } from "@/lib/admin/retailers/scan-types";
 import { IDLE_ADD_RETAILER_STATE } from "@/lib/admin/retailers/types";
+
+interface ScanningPhaseProps {
+  dataSourceId: string;
+  onDone: () => void;
+}
+
+/**
+ * Step 0 Part 2's automatic post-create scan — fired once, as soon as this
+ * mounts, via the SAME scanRetailerForDealsAction "Scan Now" uses (Part 3:
+ * one orchestration path, not two). Calling the server function directly
+ * inside startTransition (rather than binding it into another
+ * useActionState + hidden auto-submitted form) is the same pattern this
+ * codebase's ManageSourceButton.tsx already uses for a server read
+ * triggered by mount, applied here to a mutation instead.
+ */
+function ScanningPhase({ dataSourceId, onDone }: ScanningPhaseProps) {
+  const [scanState, setScanState] = useState<ScanRetailerActionState>(IDLE_SCAN_RETAILER_STATE);
+  const [isPending, startTransition] = useTransition();
+
+  useEffect(() => {
+    startTransition(async () => {
+      const result = await scanRetailerForDealsAction(dataSourceId, IDLE_SCAN_RETAILER_STATE, new FormData());
+
+      setScanState(result);
+    });
+    // dataSourceId is stable for the lifetime of this component (a fresh
+    // ScanningPhase mounts per retailer creation) — intentionally
+    // triggered once on mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (isPending || scanState.status === "idle") {
+    return (
+      <div className="space-y-3">
+        <p className="text-sm font-semibold text-save-700">Retailer added.</p>
+        <p className="text-sm text-ink-500">Scanning for deal pages...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm font-semibold text-save-700">Retailer added.</p>
+
+      {scanState.status === "ok" ? (
+        <div className="space-y-1 text-sm text-ink-700">
+          <p>{scanState.summary.candidatesAnalyzed} pages analyzed.</p>
+          <p>
+            {scanState.summary.dealPagesRegistered} deal page{scanState.summary.dealPagesRegistered === 1 ? "" : "s"} found.
+          </p>
+          <p className="font-semibold text-save-700">
+            {scanState.summary.dealPagesRegistered > 0
+              ? "Monitoring started automatically."
+              : "No deal hubs were confidently identified yet — try Scan Now later, or add a watch URL manually in Manage → Advanced."}
+          </p>
+        </div>
+      ) : scanState.status === "ai_unavailable" ? (
+        <p className="text-sm text-amber-700">{scanState.message}</p>
+      ) : (
+        <p className="text-sm text-danger-600">{scanState.message ?? "Scan failed. You can retry with Scan Now later."}</p>
+      )}
+
+      <div className="flex items-center justify-end pt-1">
+        <button
+          type="button"
+          onClick={onDone}
+          className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600"
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  );
+}
 
 interface AddRetailerFormProps {
   onClose: () => void;
@@ -17,18 +93,18 @@ interface AddRetailerFormProps {
  * is only ever submitted as plain form data to addRetailerAction, which
  * validates it server-side (src/operations/retailers/url.ts).
  *
- * Deliberately does NOT auto-close the modal the instant the action
- * reports "ok" (a prior version did, via a useEffect) — same "leave the
- * result visible, let the admin dismiss it" pattern every other admin
- * action panel in this codebase already uses (DiscoverSiteButton,
- * AddWatchUrlForm, FindDealPagesButton). Combined with addRetailerAction's
- * own refresh() call (see that file's doc for the root cause this fixes),
- * this means a newly-created retailer is guaranteed visible in the Sources
- * table by the time the admin closes this dialog — no page refresh hack
- * needed.
+ * On a genuine new creation (dataSourceId set), automatically transitions
+ * into ScanningPhase (Step 0 Part 2) — the admin never needs to separately
+ * click Discover/Scan after adding a retailer. On the idempotent
+ * "already exists" outcome (dataSourceId null), no scan is triggered — a
+ * duplicate submit should never have a surprising side effect.
  */
 function AddRetailerForm({ onClose }: AddRetailerFormProps) {
   const [state, formAction, isPending] = useActionState(addRetailerAction, IDLE_ADD_RETAILER_STATE);
+
+  if (state.status === "ok" && state.dataSourceId) {
+    return <ScanningPhase dataSourceId={state.dataSourceId} onDone={onClose} />;
+  }
 
   if (state.status === "ok") {
     return (
@@ -50,7 +126,7 @@ function AddRetailerForm({ onClose }: AddRetailerFormProps) {
   return (
     <form action={formAction} className="space-y-4">
       <p className="text-xs text-ink-500">
-        Add a retailer website. Product discovery will be configured in the next phase.
+        Add a retailer website. Cheapskit will automatically discover deal pages and start monitoring them.
       </p>
 
       <div>

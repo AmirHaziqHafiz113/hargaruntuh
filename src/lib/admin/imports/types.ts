@@ -208,6 +208,10 @@ export interface AdminSourceRow {
   latestRunRejectedCount: number | null;
   latestRunErrorCount: number | null;
   health: AdminSourceHealth;
+  /** Current watch-target count (discovered_pages: page_type='sale', discovery_status='discovered') — 0 for a non-web-crawl source. Drives the normal Sources row's "Deal pages: N" and the derived Watching/No Deal Pages status (retailer-status.ts). */
+  dealPageCount: number;
+  /** Most recent last_checked_at among this source's current watch targets — null if never checked (or non-web-crawl). Drives "Last checked: age". */
+  lastWatchCheckedAt: string | null;
   /**
    * Read-only scheduling visibility (supabase/migrations/0010_source_scheduling.sql).
    * No edit/enable controls exist yet — see the module doc on
