@@ -6,37 +6,50 @@
  * export calls runScheduledTick() (run-scheduled-tick.ts), which in turn
  * calls handleCloudflareScheduledEvent() below inside `ctx.waitUntil()`. See
  * worker/index.ts for the actual Worker entry and wrangler.jsonc for the
- * `triggers.crons` schedule.
+ * `triggers.crons` schedule (every minute — see that file's own comment
+ * for why, and src/operations/scheduler/config.ts's
+ * RECOMMENDED_SCHEDULER_TRIGGER_MINUTES for the "waking often ≠ every
+ * source runs often" reminder).
  *
  * No `@cloudflare/workers-types` types are imported here on purpose — that
  * package is not installed, and this module does not need Cloudflare's
  * runtime types to do its job: it takes no parameters from the triggering
  * event at all.
  *
- * Ordering (task's own "deliberate order" instruction): source ingestion
- * work (runDueSources) runs FIRST, then stale website-run recovery
- * (recoverStaleWebsiteRuns — self-healing for a web-crawl import abandoned
- * mid-chunk, see that module's own doc for the production incident this
- * fixes), then queued manual collections (runQueuedManualCollections — the
- * Website "Collect Products" async flow, which also now resumes any run
- * recovery just returned to `queued`), then social publishing execution
- * (processDueSocialPosts) — deals must already be evaluated/activated
- * before there is anything meaningful to publish about on any given tick,
- * and social publishing is explicitly a secondary concern layered on top of
- * the core import pipeline, never the other way around. All four are
- * awaited in sequence (never concurrently — this Worker invocation has one
- * shared execution-time budget), and each is best-effort from this
- * function's own point of view: every pass after runDueSources() is
+ * -----------------------------------------------------------------------------
+ * Ordering — reprioritized to wire in the continuous deal watcher
+ * -----------------------------------------------------------------------------
+ * recover stale jobs (recoverStaleWebsiteRuns) -> process queued/manual
+ * work (runQueuedManualCollections) -> run due deal-watch pages
+ * (runDueDealWatchPages) -> existing recurring scheduled-source processing
+ * (runDueSources) -> social publishing execution (processDueSocialPosts).
+ *
+ * runDueSources() — previously first — now runs AFTER the watcher pass:
+ * the watcher's own per-tick work is deliberately tiny and bounded
+ * (MAX_WATCH_PAGES_PER_TICK / WATCHER_WORK_BUDGET_MS, config.ts) and this
+ * tick now fires every minute, so giving it a consistent, early share of
+ * every single invocation's time is what actually lets its 60-second
+ * check interval be met in practice; runDueSources' own recurring-source
+ * scan (bounded by MAX_SOURCES_PER_INVOCATION) still runs every tick
+ * exactly as before, just later in the same invocation. Recovery and
+ * queued/manual work stay first, unchanged, since both can unblock a
+ * stuck run that the later passes might otherwise skip. Social publishing
+ * stays last, unchanged: deals must already be evaluated/activated before
+ * there is anything meaningful to publish about.
+ *
+ * All five passes are awaited in sequence (never concurrently — this
+ * Worker invocation has one shared execution-time budget), and each is
+ * best-effort from this function's own point of view: every pass is
  * documented to never throw and is still wrapped in its own try/catch here
  * as defense-in-depth, so a failure in any one can never prevent the
- * others' own results from being recorded/returned (task's own "one
- * subsystem failure must not prevent the others from running" requirement)
- * — and the same already held true for runDueSources() itself before this
- * task.
+ * others' own results from being recorded/returned ("one subsystem
+ * failure must not prevent the others from running").
  */
 
 import "server-only";
 
+import { runDueDealWatchPages } from "./run-due-deal-watch-pages";
+import { formatDealWatchTickSummaryLine } from "./deal-watch-log-summary";
 import { formatSchedulerSummaryLine } from "./log-summary";
 import { recoverStaleWebsiteRuns } from "./recover-stale-website-runs";
 import { runDueSources } from "./run-due-sources";
@@ -45,10 +58,6 @@ import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-reco
 import { processDueSocialPosts } from "@/social/publishing/outbox-service";
 
 export async function handleCloudflareScheduledEvent(): Promise<void> {
-  const result = await runDueSources();
-
-  await recordSchedulerTick(result);
-
   try {
     const recoveryResult = await recoverStaleWebsiteRuns();
 
@@ -78,6 +87,22 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   } catch (error) {
     console.error("[scheduler] queued manual collection pass threw unexpectedly:", error);
   }
+
+  try {
+    const watchResult = await runDueDealWatchPages();
+
+    if (watchResult.status === "ok" && watchResult.summary.checked > 0) {
+      console.log(formatDealWatchTickSummaryLine(watchResult.summary));
+    } else if (watchResult.status === "error") {
+      console.error("[scheduler] deal watcher pass failed to load due watch targets.");
+    }
+  } catch (error) {
+    console.error("[scheduler] deal watcher pass threw unexpectedly:", error);
+  }
+
+  const result = await runDueSources();
+
+  await recordSchedulerTick(result);
 
   try {
     await processDueSocialPosts();

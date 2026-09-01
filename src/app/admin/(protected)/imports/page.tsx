@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { AdminAutoRefresh } from "@/components/admin/AdminAutoRefresh";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminImportFilterForm } from "@/components/admin/imports/AdminImportFilterForm";
 import { AdminImportRunsTable } from "@/components/admin/imports/AdminImportRunsTable";
@@ -44,6 +45,7 @@ export default async function AdminImportsPage(props: PageProps<"/admin/imports"
 
   return (
     <div className="space-y-6">
+      <AdminAutoRefresh intervalSeconds={20} />
       <AdminPageHeader title="Imports" description="Ingestion run history from every tracked data source." />
 
       <MetricCardGroup

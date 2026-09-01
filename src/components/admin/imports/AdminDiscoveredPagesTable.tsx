@@ -31,6 +31,11 @@ function robotsLabel(robotsAllowed: boolean | null): string {
   return robotsAllowed ? "Allowed" : "Disallowed";
 }
 
+/** "Watching" only ever applies to a page_type='sale' row — the deal watcher's own watch target definition (src/watcher/watch-page-repository.ts's loadWatchTargets). Every other page type shows a plain dash: the watcher never checks them. */
+function watchingLabel(pageType: PageType): string {
+  return pageType === "sale" ? "Watching" : "—";
+}
+
 interface AdminDiscoveredPagesTableProps {
   pages: AdminDiscoveredPageRow[];
 }
@@ -39,7 +44,7 @@ interface AdminDiscoveredPagesTableProps {
 export function AdminDiscoveredPagesTable({ pages }: AdminDiscoveredPagesTableProps) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[900px] text-left text-sm">
+      <table className="w-full min-w-[1150px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
             <th scope="col" className="py-2 pr-4 font-medium">URL</th>
@@ -48,6 +53,9 @@ export function AdminDiscoveredPagesTable({ pages }: AdminDiscoveredPagesTablePr
             <th scope="col" className="py-2 pr-4 font-medium">Method</th>
             <th scope="col" className="py-2 pr-4 font-medium">Status</th>
             <th scope="col" className="py-2 pr-4 font-medium">Robots</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Watcher</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Last Checked</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Last Change</th>
             <th scope="col" className="py-2 font-medium">Last Discovered</th>
           </tr>
         </thead>
@@ -62,6 +70,13 @@ export function AdminDiscoveredPagesTable({ pages }: AdminDiscoveredPagesTablePr
               <td className="py-2.5 pr-4 text-ink-500">{DISCOVERY_METHOD_LABEL[page.discoveryMethod]}</td>
               <td className="py-2.5 pr-4 text-ink-500">{DISCOVERY_STATUS_LABEL[page.discoveryStatus]}</td>
               <td className="py-2.5 pr-4 text-ink-500">{robotsLabel(page.robotsAllowed)}</td>
+              <td className="py-2.5 pr-4 text-ink-500">{watchingLabel(page.pageType)}</td>
+              <td className="py-2.5 pr-4 text-xs tabular-nums text-ink-500">
+                {page.lastCheckedAt ? formatDateTime(page.lastCheckedAt) : "—"}
+              </td>
+              <td className="py-2.5 pr-4 text-xs tabular-nums text-ink-500">
+                {page.lastChangedAt ? formatDateTime(page.lastChangedAt) : "—"}
+              </td>
               <td className="py-2.5 text-xs tabular-nums text-ink-500">{formatDateTime(page.lastDiscoveredAt)}</td>
             </tr>
           ))}

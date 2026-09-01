@@ -6,17 +6,20 @@ const {
   processDueSocialPostsMock,
   runQueuedManualCollectionsMock,
   recoverStaleWebsiteRunsMock,
+  runDueDealWatchPagesMock,
 } = vi.hoisted(() => ({
   runDueSourcesMock: vi.fn(),
   recordSchedulerTickMock: vi.fn(),
   processDueSocialPostsMock: vi.fn(),
   runQueuedManualCollectionsMock: vi.fn(),
   recoverStaleWebsiteRunsMock: vi.fn(),
+  runDueDealWatchPagesMock: vi.fn(),
 }));
 
 vi.mock("./run-due-sources", () => ({ runDueSources: runDueSourcesMock }));
 vi.mock("./run-queued-manual-collections", () => ({ runQueuedManualCollections: runQueuedManualCollectionsMock }));
 vi.mock("./recover-stale-website-runs", () => ({ recoverStaleWebsiteRuns: recoverStaleWebsiteRunsMock }));
+vi.mock("./run-due-deal-watch-pages", () => ({ runDueDealWatchPages: runDueDealWatchPagesMock }));
 vi.mock("@/operations/monitoring/scheduler-tick-recorder", () => ({ recordSchedulerTick: recordSchedulerTickMock }));
 vi.mock("@/social/publishing/outbox-service", () => ({ processDueSocialPosts: processDueSocialPostsMock }));
 
@@ -34,6 +37,11 @@ const OK_QUEUED_RESULT = {
 
 const OK_RECOVERY_RESULT = { status: "ok" as const, summary: { checked: 0, recovered: 0 } };
 
+const OK_WATCH_RESULT = {
+  status: "ok" as const,
+  summary: { checked: 0, unchanged: 0, baselined: 0, changed: 0, errors: 0, candidatesInspected: 0, candidatesFilteredOut: 0, handedOff: 0, results: [] },
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   runDueSourcesMock.mockResolvedValue(OK_RESULT);
@@ -41,11 +49,27 @@ beforeEach(() => {
   processDueSocialPostsMock.mockResolvedValue(undefined);
   runQueuedManualCollectionsMock.mockResolvedValue(OK_QUEUED_RESULT);
   recoverStaleWebsiteRunsMock.mockResolvedValue(OK_RECOVERY_RESULT);
+  runDueDealWatchPagesMock.mockResolvedValue(OK_WATCH_RESULT);
 });
 
-describe("handleCloudflareScheduledEvent — ordering", () => {
-  it("runs source ingestion before social publishing processing", async () => {
+describe("handleCloudflareScheduledEvent — ordering (task: wire the watcher into the scheduler)", () => {
+  it("runs recovery, then queued/manual work, then due deal-watch pages, then recurring source processing, then social publishing", async () => {
     const order: string[] = [];
+    recoverStaleWebsiteRunsMock.mockImplementation(async () => {
+      order.push("stale-recovery");
+
+      return OK_RECOVERY_RESULT;
+    });
+    runQueuedManualCollectionsMock.mockImplementation(async () => {
+      order.push("queued-collections");
+
+      return OK_QUEUED_RESULT;
+    });
+    runDueDealWatchPagesMock.mockImplementation(async () => {
+      order.push("deal-watcher");
+
+      return OK_WATCH_RESULT;
+    });
     runDueSourcesMock.mockImplementation(async () => {
       order.push("ingestion");
 
@@ -57,7 +81,38 @@ describe("handleCloudflareScheduledEvent — ordering", () => {
 
     await handleCloudflareScheduledEvent();
 
-    expect(order).toEqual(["ingestion", "social"]);
+    expect(order).toEqual(["stale-recovery", "queued-collections", "deal-watcher", "ingestion", "social"]);
+  });
+});
+
+describe("handleCloudflareScheduledEvent — deal watcher pass (task: wire watcher into scheduler)", () => {
+  it("runs the deal watcher pass on every tick", async () => {
+    await handleCloudflareScheduledEvent();
+
+    expect(runDueDealWatchPagesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("still completes normally and still runs the rest of the tick when the watcher pass rejects", async () => {
+    runDueDealWatchPagesMock.mockRejectedValue(new Error("watcher pass exploded"));
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+
+    expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
+    expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
+
+    consoleErrorSpy.mockRestore();
+  });
+
+  it("still completes normally when the watcher pass reports its own internal error", async () => {
+    runDueDealWatchPagesMock.mockResolvedValue({ status: "error" });
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+
+    expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
+
+    consoleErrorSpy.mockRestore();
   });
 });
 
@@ -98,7 +153,7 @@ describe("handleCloudflareScheduledEvent — social publishing failure does not 
 });
 
 describe("handleCloudflareScheduledEvent — queued manual collections (Website 'Collect Products' async flow)", () => {
-  it("runs the queued-manual-collections pass on every tick, reusing the existing */5-minute trigger", async () => {
+  it("runs the queued-manual-collections pass on every tick", async () => {
     await handleCloudflareScheduledEvent();
 
     expect(runQueuedManualCollectionsMock).toHaveBeenCalledTimes(1);
@@ -125,32 +180,6 @@ describe("handleCloudflareScheduledEvent — queued manual collections (Website 
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
 
     consoleErrorSpy.mockRestore();
-  });
-
-  it("runs source ingestion, then stale website run recovery, then queued manual collections, before social publishing", async () => {
-    const order: string[] = [];
-    runDueSourcesMock.mockImplementation(async () => {
-      order.push("ingestion");
-
-      return OK_RESULT;
-    });
-    recoverStaleWebsiteRunsMock.mockImplementation(async () => {
-      order.push("stale-recovery");
-
-      return OK_RECOVERY_RESULT;
-    });
-    runQueuedManualCollectionsMock.mockImplementation(async () => {
-      order.push("queued-collections");
-
-      return OK_QUEUED_RESULT;
-    });
-    processDueSocialPostsMock.mockImplementation(async () => {
-      order.push("social");
-    });
-
-    await handleCloudflareScheduledEvent();
-
-    expect(order).toEqual(["ingestion", "stale-recovery", "queued-collections", "social"]);
   });
 });
 

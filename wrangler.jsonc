@@ -8,7 +8,15 @@
   "main": "./worker/index.ts",
 
   "triggers": {
-    "crons": ["*/5 * * * *"]
+    // Every minute (was every 5 minutes) — the scheduler waking this often
+    // does NOT mean every source/watch page runs every minute; individual
+    // source/watch-page policy still controls when real work happens (see
+    // src/operations/scheduler/config.ts's RECOMMENDED_SCHEDULER_TRIGGER_MINUTES
+    // doc). Raised specifically so the deal watcher's own 60-second minimum
+    // check interval (src/watcher/config.ts's WATCH_PAGE_MIN_INTERVAL_SECONDS)
+    // can actually be reached — a 5-minute tick could never check a
+    // 60-second-interval watch page on time.
+    "crons": ["* * * * *"]
   },
 
   "assets": {

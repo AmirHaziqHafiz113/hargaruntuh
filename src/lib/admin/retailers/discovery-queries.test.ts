@@ -87,6 +87,7 @@ describe("getAdminDiscoveredPagesPage", () => {
           lastDiscoveredAt: "2026-01-02T00:00:00.000Z",
           lastCheckedAt: null,
           nextCheckAt: null,
+          watchLastChangedAt: null,
         },
       ],
     });
@@ -106,6 +107,8 @@ describe("getAdminDiscoveredPagesPage", () => {
           discoveryStatus: "discovered",
           robotsAllowed: true,
           lastDiscoveredAt: "2026-01-02T00:00:00.000Z",
+          lastCheckedAt: null,
+          lastChangedAt: null,
         },
       ],
       page: 1,

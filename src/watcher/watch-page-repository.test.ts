@@ -1,0 +1,188 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { fromSpy, upsertDiscoveredPagesMock } = vi.hoisted(() => ({
+  fromSpy: vi.fn(),
+  upsertDiscoveredPagesMock: vi.fn(),
+}));
+
+vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
+vi.mock("@/ingestion/adapters/web-crawl/discovery/repository", () => ({ upsertDiscoveredPages: upsertDiscoveredPagesMock }));
+
+import {
+  loadKnownProductUrls,
+  loadWatchSnapshot,
+  loadWatchTargets,
+  registerNewProductLinks,
+  saveWatchSnapshot,
+} from "./watch-page-repository";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("loadWatchTargets — reuses discovered_pages, page_type='sale' (task item 1)", () => {
+  it("scopes the query to page_type sale and discovery_status discovered", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({
+        eq: (col: string, val: unknown) => ({
+          eq: (col2: string, val2: unknown) => ({
+            eq: (col3: string, val3: unknown) => {
+              expect(col).toBe("data_source_id");
+              expect(val).toBe("source-1");
+              expect(col2).toBe("page_type");
+              expect(val2).toBe("sale");
+              expect(col3).toBe("discovery_status");
+              expect(val3).toBe("discovered");
+
+              return Promise.resolve({ data: [], error: null });
+            },
+          }),
+        }),
+      }),
+    });
+
+    await loadWatchTargets("source-1");
+
+    expect(fromSpy).toHaveBeenCalledWith("discovered_pages");
+  });
+
+  it("maps rows to WatchTarget shape", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            eq: () =>
+              Promise.resolve({
+                data: [{ id: "page-1", url: "https://www.example.com/hot-deals", normalized_url: "https://www.example.com/hot-deals" }],
+                error: null,
+              }),
+          }),
+        }),
+      }),
+    });
+
+    const result = await loadWatchTargets("source-1");
+
+    expect(result).toEqual([
+      { discoveredPageId: "page-1", url: "https://www.example.com/hot-deals", normalizedUrl: "https://www.example.com/hot-deals" },
+    ]);
+  });
+
+  it("degrades to an empty array on a query error, never throws", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ eq: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) }),
+    });
+
+    await expect(loadWatchTargets("source-1")).resolves.toEqual([]);
+  });
+});
+
+describe("loadWatchSnapshot", () => {
+  it("returns the stored fingerprint", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { watch_fingerprint: "abc123" }, error: null }) }) }),
+    });
+
+    await expect(loadWatchSnapshot("page-1")).resolves.toEqual({ status: "ok", snapshot: { fingerprint: "abc123" } });
+  });
+
+  it("returns a null fingerprint (never checked before) for a row that genuinely has no stored fingerprint yet", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { watch_fingerprint: null }, error: null }) }) }),
+    });
+
+    await expect(loadWatchSnapshot("page-1")).resolves.toEqual({ status: "ok", snapshot: { fingerprint: null } });
+  });
+
+  it("returns a lookup error (never a false 'first run') when the row itself is missing", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }) }),
+    });
+
+    await expect(loadWatchSnapshot("page-1")).resolves.toEqual({ status: "error" });
+  });
+
+  it("returns a lookup error on a query failure, never throws", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }),
+    });
+
+    await expect(loadWatchSnapshot("page-1")).resolves.toEqual({ status: "error" });
+  });
+});
+
+describe("saveWatchSnapshot", () => {
+  it("always advances last_checked_at, and rewrites watch_fingerprint/watch_last_changed_at only when changed", async () => {
+    const updateSpy = vi.fn().mockReturnValue({ eq: () => Promise.resolve({ error: null }) });
+    fromSpy.mockReturnValue({ update: updateSpy });
+
+    await saveWatchSnapshot("page-1", { fingerprint: "new-fp", changed: true });
+
+    const payload = updateSpy.mock.calls[0][0];
+    expect(payload).toHaveProperty("last_checked_at");
+    expect(payload.watch_fingerprint).toBe("new-fp");
+    expect(payload).toHaveProperty("watch_last_changed_at");
+  });
+
+  it("does not touch watch_fingerprint/watch_last_changed_at when unchanged", async () => {
+    const updateSpy = vi.fn().mockReturnValue({ eq: () => Promise.resolve({ error: null }) });
+    fromSpy.mockReturnValue({ update: updateSpy });
+
+    await saveWatchSnapshot("page-1", { fingerprint: "same-fp", changed: false });
+
+    const payload = updateSpy.mock.calls[0][0];
+    expect(payload).not.toHaveProperty("watch_fingerprint");
+    expect(payload).not.toHaveProperty("watch_last_changed_at");
+    expect(payload).toHaveProperty("last_checked_at");
+  });
+});
+
+describe("loadKnownProductUrls", () => {
+  it("returns an empty set for an empty candidate list without querying", async () => {
+    await expect(loadKnownProductUrls("source-1", [])).resolves.toEqual(new Set());
+    expect(fromSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns the set of already-known normalized_url values", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          in: () => Promise.resolve({ data: [{ normalized_url: "https://www.example.com/product/widget-1" }], error: null }),
+        }),
+      }),
+    });
+
+    const result = await loadKnownProductUrls("source-1", ["https://www.example.com/product/widget-1"]);
+
+    expect(result).toEqual(new Set(["https://www.example.com/product/widget-1"]));
+  });
+});
+
+describe("registerNewProductLinks — reuses the existing discovery upsert (task item 1)", () => {
+  it("does not call upsertDiscoveredPages for an empty list", async () => {
+    await registerNewProductLinks("source-1", "www.example.com", "https://www.example.com/hot-deals", []);
+
+    expect(upsertDiscoveredPagesMock).not.toHaveBeenCalled();
+  });
+
+  it("upserts each new URL with discoveryMethod 'link' and discoveredFrom the watch page URL", async () => {
+    upsertDiscoveredPagesMock.mockResolvedValue({ inserted: 1, updated: 0 });
+
+    await registerNewProductLinks("source-1", "www.example.com", "https://www.example.com/hot-deals", [
+      "https://www.example.com/product/widget-1",
+    ]);
+
+    expect(upsertDiscoveredPagesMock).toHaveBeenCalledWith(
+      "source-1",
+      expect.arrayContaining([
+        expect.objectContaining({
+          rawUrl: "https://www.example.com/product/widget-1",
+          normalizedUrl: "https://www.example.com/product/widget-1",
+          discoveryMethod: "link",
+          discoveredFrom: "https://www.example.com/hot-deals",
+          discoveryStatus: "discovered",
+        }),
+      ])
+    );
+  });
+});

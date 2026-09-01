@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AdminAutoRefresh } from "@/components/admin/AdminAutoRefresh";
 import { AdminImportErrorsTable } from "@/components/admin/imports/AdminImportErrorsTable";
 import { AdminImportRunSummary } from "@/components/admin/imports/AdminImportRunSummary";
 import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
@@ -50,8 +51,16 @@ export default async function AdminImportRunDetailPage(props: PageProps<"/admin/
   const errorPage = readErrorPage(rawSearchParams);
   const errorsResult = await getAdminImportErrorsPage(id, errorPage);
 
+  // Auto-refresh only while the run is genuinely still in flight — a
+  // finished run's page never needs to poll for a status that will never
+  // change again (deal-watcher task item 10's own "audit whether Admin
+  // shows continuously Running" finding: the page itself never used to
+  // refresh at all, regardless of the run's actual status).
+  const isInFlight = runResult.run.status === "queued" || runResult.run.status === "running";
+
   return (
     <div className="space-y-6">
+      {isInFlight ? <AdminAutoRefresh intervalSeconds={15} /> : null}
       <div>
         <Link href="/admin/imports" className="text-sm font-semibold text-ink-500 hover:text-ink-900">
           ← Back to Imports

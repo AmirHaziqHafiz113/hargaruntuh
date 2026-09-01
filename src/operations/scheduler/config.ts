@@ -40,21 +40,25 @@ export const MAX_SOURCES_PER_INVOCATION = 10;
 export const CANDIDATE_FETCH_LIMIT = 50;
 
 /**
- * Documentation only — not read or enforced anywhere in this codebase. The
- * actual cadence is configured wherever the Cloudflare Cron Trigger itself
- * is declared (a `wrangler.toml`/`wrangler.jsonc` `[triggers].crons` entry),
- * which does not exist yet in this repository — see the module doc on
- * src/operations/scheduler/cloudflare-scheduled-handler.ts. Recorded here so
- * the chosen cadence has one canonical place to be read from once that file
- * exists, rather than being decided again from scratch.
+ * Documentation only — not read or enforced anywhere in this codebase; the
+ * actual cadence is configured in wrangler.jsonc's `triggers.crons`
+ * (currently every minute — changed from the previous every-5-minutes
+ * schedule specifically so the deal-watcher's own WATCH_PAGE_MIN_INTERVAL_SECONDS=60
+ * floor, src/watcher/config.ts, can actually be reached: a 5-minute
+ * scheduler tick could never check a 60-second-interval watch page on
+ * time). Recorded here so the chosen cadence has one canonical place to be
+ * read from, rather than being decided again from scratch.
  *
- * A 5-minute scheduler tick does NOT mean every source runs every 5 minutes:
- * the scheduler runs this often merely to check for due work; each
- * individual source only actually runs when its own
+ * A 1-minute scheduler tick does NOT mean every source/watch page runs
+ * every minute: the scheduler wakes this often merely to check for due
+ * work; each individual recurring source only actually runs when its own
  * `schedule_interval_minutes` has elapsed (minimum 15, per
- * MIN_SCHEDULE_INTERVAL_MINUTES above).
+ * MIN_SCHEDULE_INTERVAL_MINUTES above), and each watch page only actually
+ * re-checks once WATCH_PAGE_MIN_INTERVAL_SECONDS has elapsed. Individual
+ * source/watch-page POLICY is what controls when real work happens, not
+ * the wake frequency itself.
  */
-export const RECOMMENDED_SCHEDULER_TRIGGER_MINUTES = 5;
+export const RECOMMENDED_SCHEDULER_TRIGGER_MINUTES = 1;
 
 /**
  * Multi-chunk work-loop speed-up for resumable website collection
@@ -94,3 +98,38 @@ export const MAX_WEBSITE_CHUNKS_PER_TICK = 3;
  * and this budget is what protects a tick full of slow/timing-out pages.
  */
 export const WEBSITE_WORK_BUDGET_MS = 90_000;
+
+/**
+ * Continuous deal-watcher scheduler pass (src/operations/scheduler/run-due-deal-watch-pages.ts):
+ * upper bound on how many watch (deal/sale/clearance) pages one scheduler
+ * invocation checks, across every retailer combined — mirrors
+ * MAX_SOURCES_PER_INVOCATION's own reasoning (bound worst-case work per
+ * invocation, never let one busy area starve the rest of one tick's
+ * shared time). Deliberately small: each watch-page check is already tiny
+ * (at most one page fetch plus up to MAX_NEW_PRODUCTS_PER_WATCH_CHECK
+ * product-page fetches, src/watcher/config.ts) and this pass now runs
+ * EVERY tick (every minute, see RECOMMENDED_SCHEDULER_TRIGGER_MINUTES) —
+ * a low per-tick cap still adds up to real throughput without ever making
+ * one tick's watcher work compete meaningfully with runDueSources'/
+ * runQueuedManualCollections' own share of the same invocation.
+ */
+export const MAX_WATCH_PAGES_PER_TICK = 3;
+
+/**
+ * Conservative wall-clock work BUDGET (ms) for the deal-watcher scheduler
+ * pass — the AUTHORITATIVE stop condition, checked before starting every
+ * new watch-page check within one invocation, same posture as
+ * WEBSITE_WORK_BUDGET_MS above. A check already in flight always finishes
+ * on its own terms (bounded by each page's existing fetch timeout,
+ * DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs = 8s, times at most
+ * 1 + MAX_NEW_PRODUCTS_PER_WATCH_CHECK fetches) — this budget only ever
+ * decides whether to START the next target's check.
+ *
+ * 40s leaves comfortable headroom under this pass's own worst case
+ * (roughly (1 + 10) * 8s ≈ 88s for a single maximally busy target) while
+ * still being short enough that this pass can never meaningfully delay
+ * runDueSources'/runQueuedManualCollections' own work within the SAME
+ * 1-minute tick — MAX_WATCH_PAGES_PER_TICK is a second, independent
+ * bound, not redundant with this one.
+ */
+export const WATCHER_WORK_BUDGET_MS = 40_000;

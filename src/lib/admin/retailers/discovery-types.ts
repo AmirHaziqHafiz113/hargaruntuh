@@ -17,6 +17,9 @@ export interface AdminDiscoveredPageRow {
   discoveryStatus: DiscoveryStatus;
   robotsAllowed: boolean | null;
   lastDiscoveredAt: string;
+  /** Deal watcher (src/watcher/*) state — meaningful only for pageType === 'sale' rows (the only ones the watcher ever checks); null for every other page type. */
+  lastCheckedAt: string | null;
+  lastChangedAt: string | null;
 }
 
 export type AdminDiscoveredPagesResult =

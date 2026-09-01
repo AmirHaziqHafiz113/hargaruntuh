@@ -1,0 +1,134 @@
+/**
+ * Shared contracts for the continuous deal-watcher (task: "Continuous
+ * Deal-Watcher MVP Foundation"). Pure types only — no database, no
+ * network.
+ */
+
+import type { AvailabilityStatus } from "@/ingestion/adapters/web-crawl/types";
+import type { NormalizedListing } from "@/ingestion/types";
+
+/**
+ * Everything a watcher step needs to know about the retailer it is
+ * checking — the watcher's own counterpart to collector.ts's
+ * `CollectorTarget`, extended with the fields the watcher additionally
+ * needs (sourceSlug for the ingestion handoff, retailerName for the
+ * DealJudge's own input).
+ */
+export interface DealWatchRetailerContext {
+  dataSourceId: string;
+  /** Must match an existing, active `data_sources.slug` — required by runIngestion() (see handoff.ts). */
+  sourceSlug: string;
+  hostname: string;
+  marketplaceSlug: string;
+  merchantName: string;
+  externalMerchantId: string;
+  retailerName: string;
+}
+
+/** One watch (deal/sale/clearance) target — a `discovered_pages` row classified `page_type = 'sale'`. Never a general catalogue root (task item 1). */
+export interface WatchTarget {
+  discoveredPageId: string;
+  url: string;
+  normalizedUrl: string;
+}
+
+export type WatchPageCheckResult =
+  | { status: "unchanged"; watchUrl: string }
+  /**
+   * The FIRST-EVER check of this watch page (no prior fingerprint stored).
+   * Every product link currently on the page is registered into
+   * `discovered_pages` as the starting baseline and the fingerprint is
+   * saved — but `productCount` links are deliberately NEVER surfaced as
+   * "new" candidates. A brand-new watch target's entire existing lineup is
+   * not a sudden wave of new deals; only ADDITIONS/CHANGES after this
+   * baseline is established are ever inspected/judged/ingested (task:
+   * "first-run baseline" — do not treat all existing products as
+   * newly-arrived deals, do not create a notification/social storm).
+   */
+  | { status: "baseline"; watchUrl: string; productCount: number }
+  | { status: "changed"; watchUrl: string; newProductUrls: string[] }
+  /**
+   * Any failure (fetch: 403/429/timeout/network; or an unexpected parsing
+   * error) — the previously stored fingerprint/last-changed timestamp are
+   * left completely untouched (see check-deal-watch-page.ts: this status
+   * is always returned BEFORE any snapshot write). Never treated as a
+   * change, never aborts other watch targets — the caller (run-due-deal-watch-pages.ts)
+   * simply moves on and this target is retried on its next due check.
+   */
+  | { status: "error"; watchUrl: string; reason: string };
+
+/**
+ * One product candidate discovered from a changed watch page — the
+ * watcher's own counterpart to collector.ts's `ProductPreviewItem`, kept
+ * intentionally smaller (only what deal-filter.ts/deal-judge.ts/
+ * handoff.ts actually need).
+ */
+export interface WatchProductCandidate {
+  externalProductId: string;
+  title: string;
+  productUrl: string;
+  currentPrice: number | null;
+  referencePrice: number | null;
+  currency: string | null;
+  availability: AvailabilityStatus | null;
+  imageUrl: string | null;
+  brand: string | null;
+  /** The watch (deal/sale) page this candidate was discovered from — provenance only, never itself a claim that this IS a deal. */
+  provenanceWatchUrl: string;
+  /** Set only when a valid, price-observable NormalizedListing could be produced — mirrors collector.ts's own "monitored vs. ingestion-ready" split (extract.ts's core-model doc). */
+  listing: NormalizedListing | null;
+}
+
+export const DEAL_JUDGE_VERDICTS = ["IGNORE", "WATCH", "STRONG_DEAL"] as const;
+export type DealJudgeVerdictLabel = (typeof DEAL_JUDGE_VERDICTS)[number];
+
+/**
+ * What the AI judge (task item 6) is asked about ONE already-filtered
+ * candidate. Every deal-truth fact here (price/discount/savings) was
+ * already computed deterministically by deal-filter.ts BEFORE this input
+ * is built — the judge only ever receives numbers, never raw HTML or a
+ * price it has to derive itself (task item 7).
+ */
+export interface DealJudgeInput {
+  product: {
+    externalProductId: string;
+    title: string;
+    productUrl: string;
+    brand: string | null;
+  };
+  currentPrice: number;
+  referencePrice: number;
+  discountPercent: number;
+  savingsAmount: number;
+  availability: AvailabilityStatus | null;
+  retailer: { sourceId: string; marketplaceSlug: string; name: string };
+  provenance: { watchPageUrl: string };
+  /**
+   * COMMERCIAL priority signal only (task item 8) — whether this listing
+   * currently carries a usable affiliate URL. Never read by the
+   * deterministic deal-truth filter (deal-filter.ts's CheapDealFilterInput
+   * has no such field at all); a judge implementation MAY use it to weigh
+   * merchandising priority (see src/deals/merchandising-priority.ts, reused
+   * by run-deal-watch-check.ts), but must never use it to decide whether a
+   * discount is real.
+   */
+  affiliateAvailable: boolean;
+}
+
+export interface DealJudgeVerdict {
+  verdict: DealJudgeVerdictLabel;
+  /** 0-100. */
+  score: number;
+  /** Short, human-readable, safe to log/display — never raw HTML or a stack trace. */
+  reason: string;
+}
+
+/**
+ * The AI-judge interface (task item 6) — implementations may be
+ * synchronous (the deterministic default, deal-judge.ts) or asynchronous
+ * (a future real AI provider), so `evaluate` is typed to allow either
+ * without callers needing to know which.
+ */
+export interface DealJudge {
+  evaluate(input: DealJudgeInput): Promise<DealJudgeVerdict> | DealJudgeVerdict;
+}

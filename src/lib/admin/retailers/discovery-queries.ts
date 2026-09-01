@@ -86,6 +86,8 @@ export async function getAdminDiscoveredPagesPage(
       discoveryStatus: row.discoveryStatus,
       robotsAllowed: row.robotsAllowed,
       lastDiscoveredAt: row.lastDiscoveredAt,
+      lastCheckedAt: row.lastCheckedAt,
+      lastChangedAt: row.watchLastChangedAt,
     })),
     page: safePage,
     pageSize,

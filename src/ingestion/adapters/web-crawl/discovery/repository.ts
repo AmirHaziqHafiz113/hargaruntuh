@@ -143,6 +143,8 @@ export interface DiscoveredPageRow {
   lastDiscoveredAt: string;
   lastCheckedAt: string | null;
   nextCheckAt: string | null;
+  /** Deal watcher (src/watcher/*) state — when watch_fingerprint last actually CHANGED, not merely re-checked. Only ever set for page_type='sale' rows; null for every other row (never checked by the watcher, since only 'sale' rows are watch targets). See supabase/migrations/0021_deal_watch_snapshot.sql. */
+  watchLastChangedAt: string | null;
 }
 
 export interface GetDiscoveredPagesParams {
@@ -193,6 +195,7 @@ interface RawDiscoveredPageRow {
   last_discovered_at: string;
   last_checked_at: string | null;
   next_check_at: string | null;
+  watch_last_changed_at: string | null;
 }
 
 function toDiscoveredPageRow(row: RawDiscoveredPageRow): DiscoveredPageRow {
@@ -211,6 +214,7 @@ function toDiscoveredPageRow(row: RawDiscoveredPageRow): DiscoveredPageRow {
     lastDiscoveredAt: row.last_discovered_at,
     lastCheckedAt: row.last_checked_at,
     nextCheckAt: row.next_check_at,
+    watchLastChangedAt: row.watch_last_changed_at,
   };
 }
 
@@ -264,7 +268,7 @@ export async function getDiscoveredPages(params: GetDiscoveredPagesParams): Prom
     let listQuery = supabaseAdmin
       .from("discovered_pages")
       .select(
-        "id, url, normalized_url, page_type, page_type_confidence, page_type_reason, discovery_status, discovery_method, discovered_from, robots_allowed, first_discovered_at, last_discovered_at, last_checked_at, next_check_at"
+        "id, url, normalized_url, page_type, page_type_confidence, page_type_reason, discovery_status, discovery_method, discovered_from, robots_allowed, first_discovered_at, last_discovered_at, last_checked_at, next_check_at, watch_last_changed_at"
       )
       .eq("data_source_id", params.dataSourceId);
 

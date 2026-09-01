@@ -31,6 +31,28 @@
  * writes to `deals`/`listings`, and this signal never feeds back into
  * whether a page IS a deal, only whether it is worth re-checking soon. See
  * monitoring-priority.ts's own doc for the full reasoning.
+ *
+ * -----------------------------------------------------------------------------
+ * Role since the Continuous Deal-Watcher foundation (src/watcher/*)
+ * -----------------------------------------------------------------------------
+ * This module is NOT deleted and NOT modified for that task — it remains
+ * exactly as capable as before. Its ROLE changes: it is no longer the
+ * PRIMARY continuous deal-discovery strategy. That is now src/watcher/'s
+ * job — a change-first check of identified deal/sale/clearance pages
+ * (`discovered_pages.page_type = 'sale'`), which only ever fetches a
+ * product page when something on a watched deal page actually changed.
+ * This collector's own `product`-typed, catalogue-wide chunked sweep stays
+ * available as:
+ *   - a MANUAL fallback ("Collect Products" in admin, unchanged),
+ *   - INITIAL discovery for a newly onboarded retailer (before enough
+ *     watch-page history exists to rely on change-first checks alone),
+ *   - a HISTORICAL/periodic monitoring fallback for product pages that
+ *     never surface on any watched deal page at all.
+ * Nothing in src/watcher/ imports from this file, and nothing here imports
+ * from src/watcher/ — the two are deliberately independent, reusing only
+ * the SAME lower-level building blocks (extract.ts, normalize.ts,
+ * validation.ts, discovery/fetch.ts) that both this collector and the
+ * watcher's own per-page inspection compose.
  */
 
 import "server-only";
