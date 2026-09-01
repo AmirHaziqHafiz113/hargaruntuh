@@ -8,6 +8,7 @@
  */
 
 import type { DiscoveryMethod, PageType } from "@/ingestion/adapters/web-crawl/discovery/types";
+import type { DeepSeekFailureReason } from "@/ai/deepseek/client";
 
 export const RETAILER_SCOUT_VERDICTS = ["WATCH", "IGNORE"] as const;
 export type RetailerScoutVerdictLabel = (typeof RETAILER_SCOUT_VERDICTS)[number];
@@ -67,10 +68,25 @@ export interface RetailerScoutUsage {
   latencyMs: number;
 }
 
+/**
+ * The client's own envelope/HTTP-level reasons (missing_choices,
+ * missing_message, empty_content, invalid_json, http_401, http_429,
+ * http_5xx, timeout), extended with two CONTENT-level reasons only
+ * Retailer Scout can diagnose (it's the layer that knows the expected
+ * `{"results":[...]}` schema and the set of known candidate URLs):
+ *   - schema_invalid: content parsed as JSON but wasn't the expected shape
+ *     (no top-level "results" array).
+ *   - invented_url: every entry in an otherwise well-shaped response named
+ *     a URL that was never supplied as a candidate (a total-response
+ *     failure mode, distinct from the normal per-entry silent-drop — see
+ *     deepseek-scout.ts's own doc for that ordinary case).
+ */
+export type RetailerScoutFailureReason = DeepSeekFailureReason | "schema_invalid" | "invented_url";
+
 export type RetailerScoutOutcome =
   | { status: "ok"; verdicts: RetailerScoutCandidateVerdict[]; usage: RetailerScoutUsage }
   | { status: "not_configured" }
-  | { status: "unavailable"; reason: string };
+  | { status: "unavailable"; reason: RetailerScoutFailureReason };
 
 /**
  * The AI-provider interface (Part C) — implementations may be swapped

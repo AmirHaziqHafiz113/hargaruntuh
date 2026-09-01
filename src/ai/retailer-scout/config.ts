@@ -31,4 +31,4 @@ export function getAiScoutMinConfidence(
 }
 
 export const DEEPSEEK_SCOUT_TIMEOUT_MS = 20_000;
-export const DEEPSEEK_SCOUT_MAX_OUTPUT_TOKENS = 2_000;
+export const DEEPSEEK_SCOUT_MAX_OUTPUT_TOKENS = 2_500;
