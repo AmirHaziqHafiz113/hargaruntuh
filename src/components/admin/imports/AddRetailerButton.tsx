@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useState } from "react";
 
 import { AdminModal } from "@/components/admin/ui/AdminModal";
 import { addRetailerAction } from "@/lib/admin/retailers/actions";
@@ -16,15 +16,36 @@ interface AddRetailerFormProps {
  * is never fetched, rendered as a link, or otherwise used client-side; it
  * is only ever submitted as plain form data to addRetailerAction, which
  * validates it server-side (src/operations/retailers/url.ts).
+ *
+ * Deliberately does NOT auto-close the modal the instant the action
+ * reports "ok" (a prior version did, via a useEffect) — same "leave the
+ * result visible, let the admin dismiss it" pattern every other admin
+ * action panel in this codebase already uses (DiscoverSiteButton,
+ * AddWatchUrlForm, FindDealPagesButton). Combined with addRetailerAction's
+ * own refresh() call (see that file's doc for the root cause this fixes),
+ * this means a newly-created retailer is guaranteed visible in the Sources
+ * table by the time the admin closes this dialog — no page refresh hack
+ * needed.
  */
 function AddRetailerForm({ onClose }: AddRetailerFormProps) {
   const [state, formAction, isPending] = useActionState(addRetailerAction, IDLE_ADD_RETAILER_STATE);
 
-  useEffect(() => {
-    if (state.status === "ok") {
-      onClose();
-    }
-  }, [state.status, onClose]);
+  if (state.status === "ok") {
+    return (
+      <div className="space-y-4">
+        <p className="text-sm font-semibold text-save-700">{state.message}</p>
+        <div className="flex items-center justify-end pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <form action={formAction} className="space-y-4">

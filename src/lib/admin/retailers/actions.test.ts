@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { requireAdminMock, onboardRetailerMock, revalidatePathMock } = vi.hoisted(() => ({
+const { requireAdminMock, onboardRetailerMock, revalidatePathMock, refreshMock } = vi.hoisted(() => ({
   requireAdminMock: vi.fn(),
   onboardRetailerMock: vi.fn(),
   revalidatePathMock: vi.fn(),
+  refreshMock: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/admin", () => ({ requireAdmin: requireAdminMock }));
 vi.mock("@/operations/retailers/onboard", () => ({ onboardRetailer: onboardRetailerMock }));
-vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
+vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock, refresh: refreshMock }));
 
 import { addRetailerAction } from "./actions";
 import { IDLE_ADD_RETAILER_STATE } from "./types";
@@ -71,6 +72,33 @@ describe("addRetailerAction", () => {
 
     expect(result.status).toBe("ok");
     expect(revalidatePathMock).toHaveBeenCalledWith("/admin/sources");
+  });
+
+  it("calls refresh() so the already-mounted /admin/sources page shows the new source immediately (Part A root-cause fix)", async () => {
+    onboardRetailerMock.mockResolvedValue({
+      status: "created",
+      marketplaceId: "mkt-1",
+      dataSourceId: "src-1",
+      dataSourceName: "Harvey Norman Malaysia",
+    });
+
+    await addRetailerAction(
+      IDLE_ADD_RETAILER_STATE,
+      formData({ name: "Harvey Norman Malaysia", rootUrl: "https://www.harveynorman.com.my/" })
+    );
+
+    expect(refreshMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call refresh() when creation did not actually happen (already_exists)", async () => {
+    onboardRetailerMock.mockResolvedValue({ status: "already_exists", dataSourceName: "Harvey Norman Malaysia" });
+
+    await addRetailerAction(
+      IDLE_ADD_RETAILER_STATE,
+      formData({ name: "Harvey Norman Malaysia", rootUrl: "https://www.harveynorman.com.my/" })
+    );
+
+    expect(refreshMock).not.toHaveBeenCalled();
   });
 
   it("reports 'Retailer already exists' without treating it as an error", async () => {

@@ -4,6 +4,7 @@ import { AddWatchUrlForm } from "@/components/admin/imports/AddWatchUrlForm";
 import { CollectProductsButton } from "@/components/admin/imports/CollectProductsButton";
 import { DiscoverSiteButton } from "@/components/admin/imports/DiscoverSiteButton";
 import { FindDealPagesButton } from "@/components/admin/imports/FindDealPagesButton";
+import { ManageSourceButton } from "@/components/admin/imports/ManageSourceButton";
 import { ManageSourceScheduleControls } from "@/components/admin/imports/ManageSourceScheduleControls";
 import { RunSourceButton } from "@/components/admin/imports/RunSourceButton";
 import { Badge } from "@/components/ui/Badge";
@@ -219,16 +220,30 @@ export function AdminSourcesTable({ sources, isSuperAdmin }: AdminSourcesTablePr
                   {source.sourceType === WEB_CRAWL_SOURCE_TYPE ? (
                     source.rootUrl ? (
                       <div className="space-y-1.5">
-                        <DiscoverSiteButton sourceId={source.sourceId} sourceName={source.name} />
+                        <div className="flex flex-wrap gap-1.5">
+                          <ManageSourceButton
+                            sourceId={source.sourceId}
+                            sourceName={source.name}
+                            isActive={source.isActive}
+                            rootUrl={source.rootUrl}
+                          />
+                          <DiscoverSiteButton sourceId={source.sourceId} sourceName={source.name} />
+                        </div>
                         <FindDealPagesButton sourceId={source.sourceId} sourceName={source.name} />
-                        <AddWatchUrlForm sourceId={source.sourceId} />
-                        <CollectProductsButton sourceId={source.sourceId} sourceName={source.name} />
-                        <Link
-                          href={`/admin/sources/${source.sourceId}/discovery`}
-                          className="block text-[11px] font-semibold text-brand-600 underline"
-                        >
-                          View Discovered Pages
-                        </Link>
+
+                        <details className="pt-0.5">
+                          <summary className="cursor-pointer text-[11px] font-semibold text-ink-500">Advanced ▾</summary>
+                          <div className="mt-1.5 space-y-1.5">
+                            <AddWatchUrlForm sourceId={source.sourceId} />
+                            <CollectProductsButton sourceId={source.sourceId} sourceName={source.name} />
+                            <Link
+                              href={`/admin/sources/${source.sourceId}/discovery`}
+                              className="block text-[11px] font-semibold text-brand-600 underline"
+                            >
+                              View Discovered Pages
+                            </Link>
+                          </div>
+                        </details>
                       </div>
                     ) : (
                       <p className="max-w-40 text-[11px] text-ink-400">Configuration incomplete</p>
