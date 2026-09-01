@@ -133,3 +133,29 @@ export const MAX_WATCH_PAGES_PER_TICK = 3;
  * bound, not redundant with this one.
  */
 export const WATCHER_WORK_BUDGET_MS = 40_000;
+
+/**
+ * Step 1 Part 9/31: independent second verification for a website deal
+ * candidate — src/operations/scheduler/run-due-website-deal-verifications.ts.
+ * Upper bound on how many due candidates one scheduler invocation
+ * re-verifies, across every retailer combined — same worst-case-bounding
+ * reasoning as MAX_WATCH_PAGES_PER_TICK. Each verification is at most one
+ * product-page re-fetch plus one AI Deal Judge call
+ * (src/deals/verify-website-candidate.ts), so this stays small enough to
+ * never meaningfully compete with the watcher's or runDueSources' own
+ * share of the same 1-minute tick.
+ */
+export const MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK = 3;
+
+/**
+ * Conservative wall-clock work BUDGET (ms) for the website deal
+ * verification scheduler pass — the AUTHORITATIVE stop condition, checked
+ * before starting every new candidate's verification within one
+ * invocation, same posture as WATCHER_WORK_BUDGET_MS above. A verification
+ * already in flight always finishes on its own terms (bounded by the
+ * product-page fetch's own timeout plus one bounded DeepSeek Deal Judge
+ * call, src/ai/deal-judge/config.ts's DEEPSEEK_JUDGE_TIMEOUT_MS=20s) — this
+ * budget only ever decides whether to START the next candidate's
+ * verification.
+ */
+export const WEBSITE_DEAL_VERIFICATION_WORK_BUDGET_MS = 40_000;

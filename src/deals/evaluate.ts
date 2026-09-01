@@ -7,14 +7,18 @@
  * Detection is based on Cheapskit's OWN observations. `listings.original_price`
  * is never consulted here: a marketplace's "was" price is a claim, not evidence,
  * and may later serve as supporting context but not as the reference price.
- * This already applies identically to every source, web-crawl included — Phase
- * 5 needed no change here.
+ * This already applies identically to every TRUSTED source this function
+ * still manages.
  *
- * Phase 5: a web-crawl-sourced listing may now qualify a deal exactly like
- * any other, but source-policy.ts's DealEvaluationPolicy keeps it from ever
- * auto-activating — it lands as `candidate` and waits for Phase 6
- * verification, even at a score that would otherwise go straight to
- * `active`. Every other source's behavior is unchanged.
+ * Step 1: a web-crawl-sourced listing is now skipped ENTIRELY by this pass
+ * (source-policy.ts's DealEvaluationPolicy.manageAutomatically === false) —
+ * its whole deal lifecycle (candidate creation via either an observed
+ * price drop OR a verified retailer reference price, independent second
+ * verification, DeepSeek-judged activation, expiry) belongs exclusively to
+ * the dedicated AI-gated pipeline (src/deals/website-candidate.ts,
+ * src/deals/verify-website-candidate.ts), never this generic sweep — see
+ * source-policy.ts's own doc for why. Every trusted (non-web-crawl)
+ * source's behavior here is completely unchanged.
  *
  * Server-only: reaches the database through repository.ts.
  */
@@ -89,6 +93,19 @@ async function evaluateListing(
   // constraint isn't scoped to management_source, so a second active row here
   // would fail anyway. This listing is left exactly as it is.
   if (existing?.managementSource === "manual") {
+    tally.unchanged += 1;
+
+    return;
+  }
+
+  // Step 1: a listing whose source policy disallows automatic management
+  // (web-crawl) is skipped ENTIRELY — never created, updated, OR expired
+  // here. Its whole deal lifecycle now belongs exclusively to the
+  // dedicated AI-gated pipeline (src/deals/website-candidate.ts +
+  // src/deals/verify-website-candidate.ts), never this generic sweep — see
+  // source-policy.ts's own doc for why this prevents a second, non-AI-
+  // gated path to the same `deals` rows.
+  if (!policy.manageAutomatically) {
     tally.unchanged += 1;
 
     return;

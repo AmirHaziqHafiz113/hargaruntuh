@@ -1,15 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { loadDueWatchTargetsMock, processOneWatchTargetMock, handOffDealWatchCandidatesMock } = vi.hoisted(() => ({
+const { loadDueWatchTargetsMock, processOneWatchTargetMock, createDeepSeekDealVerifierMock } = vi.hoisted(() => ({
   loadDueWatchTargetsMock: vi.fn(),
   processOneWatchTargetMock: vi.fn(),
-  handOffDealWatchCandidatesMock: vi.fn(),
+  createDeepSeekDealVerifierMock: vi.fn(),
 }));
 
 vi.mock("@/watcher/due-watch-targets", () => ({ loadDueWatchTargets: loadDueWatchTargetsMock }));
 vi.mock("@/watcher/process-watch-target", () => ({ processOneWatchTarget: processOneWatchTargetMock }));
-vi.mock("@/watcher/handoff", () => ({ handOffDealWatchCandidates: handOffDealWatchCandidatesMock }));
-vi.mock("@/watcher/deal-judge", () => ({ createNoOpDealJudge: () => ({ evaluate: vi.fn() }) }));
+vi.mock("@/ai/deal-verifier/deepseek-verifier", () => ({ createDeepSeekDealVerifier: createDeepSeekDealVerifierMock }));
 
 import { runDueDealWatchPages } from "./run-due-deal-watch-pages";
 import { MAX_WATCH_PAGES_PER_TICK, WATCHER_WORK_BUDGET_MS } from "./config";
@@ -29,19 +28,23 @@ function dueTarget(id: string, sourceSlug = "senheng-my") {
   };
 }
 
+function emptyAiCounters() {
+  return { aiVerifierCalls: 0, aiVerifierVerified: 0, aiVerifierUncertain: 0, aiVerifierInvalid: 0, aiVerifierUnavailable: 0, dealCandidatesCreated: 0 };
+}
+
 function unchangedResult() {
   return {
     checkResult: { status: "unchanged" as const, watchUrl: "https://www.example.com/x", productsSeen: 0 },
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
     periodicRechecks: 0,
-    judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
-    handedOffListings: [],
+    ...emptyAiCounters(),
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  createDeepSeekDealVerifierMock.mockReturnValue({ verify: vi.fn() });
   processOneWatchTargetMock.mockResolvedValue(unchangedResult());
 });
 
@@ -64,6 +67,18 @@ describe("runDueDealWatchPages — 3-target cap respected (task item 12)", () =>
     await runDueDealWatchPages();
 
     expect(loadDueWatchTargetsMock).toHaveBeenCalledWith(expect.any(Date), MAX_WATCH_PAGES_PER_TICK);
+  });
+});
+
+describe("runDueDealWatchPages — a fresh DeepSeek DealVerifier is used per target (Step 1 Part 3)", () => {
+  it("passes the verifier into processOneWatchTarget", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    const fakeVerifier = { verify: vi.fn() };
+    createDeepSeekDealVerifierMock.mockReturnValue(fakeVerifier);
+
+    await runDueDealWatchPages();
+
+    expect(processOneWatchTargetMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), fakeVerifier);
   });
 });
 
@@ -119,8 +134,7 @@ describe("runDueDealWatchPages — one target failure doesn't stop the next (tas
         candidatesInspected: 0,
         candidatesFilteredOut: 0,
         periodicRechecks: 0,
-        judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
-        handedOffListings: [],
+        ...emptyAiCounters(),
       })
       .mockResolvedValueOnce(unchangedResult());
 
@@ -134,19 +148,8 @@ describe("runDueDealWatchPages — one target failure doesn't stop the next (tas
   });
 });
 
-describe("runDueDealWatchPages — hands off qualifying candidates per target", () => {
-  it("calls handOffDealWatchCandidates with the target's own listings and sourceSlug", async () => {
-    const listing = {
-      marketplaceSlug: "senheng",
-      externalProductId: "sku-1",
-      externalMerchantId: "senheng",
-      title: "Widget",
-      merchantName: "Senheng",
-      currentPrice: 89,
-      currency: "MYR",
-      productUrl: "https://www.example.com/product/widget",
-    };
-
+describe("runDueDealWatchPages — aggregates AI-verifier/candidate counters per target (Step 1 Part 32)", () => {
+  it("surfaces dealCandidatesCreated/aiVerifier* on a 'changed' outcome", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1", "senheng-my")]);
     processOneWatchTargetMock.mockResolvedValue({
       checkResult: {
@@ -161,27 +164,23 @@ describe("runDueDealWatchPages — hands off qualifying candidates per target", 
       candidatesInspected: 1,
       candidatesFilteredOut: 0,
       periodicRechecks: 0,
-      judged: { IGNORE: 0, WATCH: 1, STRONG_DEAL: 0 },
-      handedOffListings: [listing],
+      aiVerifierCalls: 1,
+      aiVerifierVerified: 1,
+      aiVerifierUncertain: 0,
+      aiVerifierInvalid: 0,
+      aiVerifierUnavailable: 0,
+      dealCandidatesCreated: 1,
     });
 
     const result = await runDueDealWatchPages();
 
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [listing]);
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
-    expect(result.summary.handedOff).toBe(1);
+    expect(result.summary.dealCandidatesCreated).toBe(1);
+    expect(result.summary.aiVerifierCalls).toBe(1);
+    expect(result.summary.aiVerifierVerified).toBe(1);
     expect(result.summary.changed).toBe(1);
     expect(result.summary.productsNew).toBe(1);
-  });
-
-  it("does not call handOffDealWatchCandidates when a target has nothing to hand off", async () => {
-    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
-    processOneWatchTargetMock.mockResolvedValue(unchangedResult());
-
-    await runDueDealWatchPages();
-
-    expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
   });
 
   it("surfaces discountsChanged/periodicRechecks on a 'changed' outcome (task's own required example line)", async () => {
@@ -199,8 +198,7 @@ describe("runDueDealWatchPages — hands off qualifying candidates per target", 
       candidatesInspected: 5,
       candidatesFilteredOut: 0,
       periodicRechecks: 3,
-      judged: { IGNORE: 0, WATCH: 5, STRONG_DEAL: 0 },
-      handedOffListings: [],
+      ...emptyAiCounters(),
     });
 
     const result = await runDueDealWatchPages();
@@ -219,8 +217,7 @@ describe("runDueDealWatchPages — hands off qualifying candidates per target", 
       candidatesInspected: 3,
       candidatesFilteredOut: 1,
       periodicRechecks: 3,
-      judged: { IGNORE: 0, WATCH: 2, STRONG_DEAL: 0 },
-      handedOffListings: [],
+      ...emptyAiCounters(),
     });
 
     const result = await runDueDealWatchPages();
@@ -254,7 +251,13 @@ describe("runDueDealWatchPages — never throws", () => {
         candidatesInspected: 0,
         filteredOut: 0,
         periodicRechecks: 0,
-        handedOff: 0,
+        aiVerifierCalls: 0,
+        aiVerifierVerified: 0,
+        aiVerifierUncertain: 0,
+        aiVerifierInvalid: 0,
+        aiVerifierUnavailable: 0,
+        dealCandidatesCreated: 0,
+        dealsExpired: 0,
         results: [],
       },
     });

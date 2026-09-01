@@ -1,27 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const {
-  loadWatchTargetsMock,
-  checkDealWatchPageMock,
-  inspectCandidateProductPageMock,
-  handOffDealWatchCandidatesMock,
-  loadDealHubProductRecheckCandidatesMock,
-} = vi.hoisted(() => ({
+const { loadWatchTargetsMock, processOneWatchTargetMock } = vi.hoisted(() => ({
   loadWatchTargetsMock: vi.fn(),
-  checkDealWatchPageMock: vi.fn(),
-  inspectCandidateProductPageMock: vi.fn(),
-  handOffDealWatchCandidatesMock: vi.fn(),
-  loadDealHubProductRecheckCandidatesMock: vi.fn(),
+  processOneWatchTargetMock: vi.fn(),
 }));
 
 vi.mock("./watch-page-repository", () => ({ loadWatchTargets: loadWatchTargetsMock }));
-vi.mock("./check-deal-watch-page", () => ({ checkDealWatchPage: checkDealWatchPageMock }));
-vi.mock("./inspect-candidate", () => ({ inspectCandidateProductPage: inspectCandidateProductPageMock }));
-vi.mock("./handoff", () => ({ handOffDealWatchCandidates: handOffDealWatchCandidatesMock }));
-vi.mock("./periodic-recheck-repository", () => ({ loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock }));
+vi.mock("./process-watch-target", () => ({ processOneWatchTarget: processOneWatchTargetMock }));
 
 import { runDealWatchCheck } from "./run-deal-watch-check";
-import type { DealJudge, DealJudgeInput, DealJudgeVerdict, DealWatchRetailerContext, WatchProductCandidate } from "./types";
+import type { DealVerifier } from "@/ai/deal-verifier/types";
+import type { DealWatchRetailerContext } from "./types";
 
 const CONTEXT: DealWatchRetailerContext = {
   dataSourceId: "source-1",
@@ -35,270 +24,104 @@ const CONTEXT: DealWatchRetailerContext = {
 
 const TARGET = { discoveredPageId: "page-1", url: "https://www.example.com/hot-deals", normalizedUrl: "https://www.example.com/hot-deals" };
 
-function candidate(overrides: Partial<WatchProductCandidate> = {}): WatchProductCandidate {
+function emptyAiCounters() {
+  return { aiVerifierCalls: 0, aiVerifierVerified: 0, aiVerifierUncertain: 0, aiVerifierInvalid: 0, aiVerifierUnavailable: 0, dealCandidatesCreated: 0 };
+}
+
+function targetResult(overrides: Record<string, unknown> = {}) {
   return {
-    externalProductId: "sku-1",
-    title: "Widget",
-    productUrl: "https://www.example.com/product/widget",
-    currentPrice: 89,
-    referencePrice: 129,
-    currency: "MYR",
-    availability: "in_stock",
-    imageUrl: null,
-    brand: null,
-    provenanceWatchUrl: TARGET.normalizedUrl,
-    listing: {
-      marketplaceSlug: "senheng",
-      externalProductId: "sku-1",
-      externalMerchantId: "senheng",
-      title: "Widget",
-      merchantName: "Senheng",
-      currentPrice: 89,
-      currency: "MYR",
-      productUrl: "https://www.example.com/product/widget",
-    },
+    checkResult: { status: "unchanged" as const, watchUrl: TARGET.normalizedUrl, productsSeen: 1 },
+    candidatesInspected: 0,
+    candidatesFilteredOut: 0,
+    periodicRechecks: 0,
+    ...emptyAiCounters(),
     ...overrides,
   };
 }
 
-/** A judge whose verdict is scripted per call, and which records exactly what it was asked to evaluate — for asserting "AI interface receives only filtered candidates". */
-function scriptedJudge(verdicts: DealJudgeVerdict[]): DealJudge & { received: DealJudgeInput[] } {
-  const received: DealJudgeInput[] = [];
-  let call = 0;
-
-  return {
-    received,
-    evaluate(input: DealJudgeInput): DealJudgeVerdict {
-      received.push(input);
-
-      return verdicts[call++] ?? verdicts[verdicts.length - 1];
-    },
-  };
-}
+const FAKE_VERIFIER = { verify: vi.fn() } as unknown as DealVerifier;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  handOffDealWatchCandidatesMock.mockResolvedValue({ runId: "run-1", status: "succeeded" });
-  loadDealHubProductRecheckCandidatesMock.mockResolvedValue([]);
+  processOneWatchTargetMock.mockResolvedValue(targetResult());
 });
 
-describe("runDealWatchCheck — unchanged deal page produces no product fetches (task item 14)", () => {
-  it("never calls inspectCandidateProductPage when the watch page is unchanged", async () => {
+describe("runDealWatchCheck — loops every watch target for the source", () => {
+  it("calls processOneWatchTarget once per target, with the supplied (or default) verifier", async () => {
+    loadWatchTargetsMock.mockResolvedValue([TARGET, { ...TARGET, discoveredPageId: "page-2", normalizedUrl: "https://www.example.com/clearance" }]);
+
+    const summary = await runDealWatchCheck(CONTEXT, { verifier: FAKE_VERIFIER });
+
+    expect(processOneWatchTargetMock).toHaveBeenCalledTimes(2);
+    expect(processOneWatchTargetMock).toHaveBeenCalledWith(CONTEXT, TARGET, FAKE_VERIFIER);
+    expect(summary.watchPagesChecked).toBe(2);
+  });
+
+  it("defaults to a real DeepSeek verifier when none is supplied — never throws just from being constructed", async () => {
     loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: TARGET.normalizedUrl, productsSeen: 1 });
 
-    const summary = await runDealWatchCheck(CONTEXT);
-
-    expect(inspectCandidateProductPageMock).not.toHaveBeenCalled();
-    expect(summary).toMatchObject({ watchPagesChecked: 1, watchPagesChanged: 0, candidatesInspected: 0, handedOff: 0 });
+    await expect(runDealWatchCheck(CONTEXT)).resolves.toBeDefined();
+    expect(processOneWatchTargetMock).toHaveBeenCalledTimes(1);
   });
 });
 
-describe("runDealWatchCheck — AI interface receives only filtered candidates (task item 14)", () => {
-  it("does not call the judge for a candidate that fails the cheap deterministic filter", async () => {
-    loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: 1,
-      newUrls: ["https://www.example.com/product/widget"],
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    // No trustworthy discount at all (no reference price) — must never reach the judge.
-    inspectCandidateProductPageMock.mockResolvedValue(candidate({ referencePrice: null }));
+describe("runDealWatchCheck — per-status tallies", () => {
+  it("counts changed/baseline/not_watchable correctly", async () => {
+    loadWatchTargetsMock.mockResolvedValue([
+      { ...TARGET, discoveredPageId: "p1" },
+      { ...TARGET, discoveredPageId: "p2" },
+      { ...TARGET, discoveredPageId: "p3" },
+    ]);
+    processOneWatchTargetMock
+      .mockResolvedValueOnce(targetResult({ checkResult: { status: "changed", watchUrl: TARGET.normalizedUrl, productsSeen: 1, newUrls: [], priceChangedUrls: [], discountChangedUrls: [], removedUrls: [] } }))
+      .mockResolvedValueOnce(targetResult({ checkResult: { status: "baseline", watchUrl: TARGET.normalizedUrl, productsSeen: 5 } }))
+      .mockResolvedValueOnce(targetResult({ checkResult: { status: "not_watchable", watchUrl: TARGET.normalizedUrl, reason: "informational page" } }));
 
-    const judge = scriptedJudge([{ verdict: "STRONG_DEAL", score: 90, reason: "n/a" }]);
-    const summary = await runDealWatchCheck(CONTEXT, { judge });
+    const summary = await runDealWatchCheck(CONTEXT, { verifier: FAKE_VERIFIER });
 
-    expect(judge.received).toHaveLength(0);
+    expect(summary).toMatchObject({ watchPagesChecked: 3, watchPagesChanged: 1, watchPagesBaselined: 1, watchPagesNotWatchable: 1 });
+  });
+});
+
+describe("runDealWatchCheck — aggregates AI-verifier/candidate counters across every watch page (Step 1 Part 32)", () => {
+  it("sums dealCandidatesCreated and every aiVerifier* counter across targets", async () => {
+    loadWatchTargetsMock.mockResolvedValue([
+      { ...TARGET, discoveredPageId: "p1" },
+      { ...TARGET, discoveredPageId: "p2" },
+    ]);
+    processOneWatchTargetMock
+      .mockResolvedValueOnce(
+        targetResult({ candidatesInspected: 2, candidatesFilteredOut: 1, aiVerifierCalls: 1, aiVerifierVerified: 1, dealCandidatesCreated: 1 })
+      )
+      .mockResolvedValueOnce(targetResult({ candidatesInspected: 1, aiVerifierCalls: 1, aiVerifierUncertain: 1 }));
+
+    const summary = await runDealWatchCheck(CONTEXT, { verifier: FAKE_VERIFIER });
+
+    expect(summary.candidatesInspected).toBe(3);
     expect(summary.candidatesFilteredOut).toBe(1);
-    expect(summary.handedOff).toBe(0);
+    expect(summary.aiVerifierCalls).toBe(2);
+    expect(summary.aiVerifierVerified).toBe(1);
+    expect(summary.aiVerifierUncertain).toBe(1);
+    expect(summary.dealCandidatesCreated).toBe(1);
   });
 
-  it("calls the judge for a candidate that DOES pass the cheap filter, with the deterministic discount/savings already computed", async () => {
+  it("never calls fetch itself — every network call is delegated to processOneWatchTarget (mocked here)", async () => {
     loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: 1,
-      newUrls: ["https://www.example.com/product/widget"],
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    inspectCandidateProductPageMock.mockResolvedValue(candidate());
-
-    const judge = scriptedJudge([{ verdict: "WATCH", score: 40, reason: "n/a" }]);
-    await runDealWatchCheck(CONTEXT, { judge });
-
-    expect(judge.received).toHaveLength(1);
-    expect(judge.received[0]).toMatchObject({ currentPrice: 89, referencePrice: 129, discountPercent: expect.any(Number), savingsAmount: expect.any(Number) });
-  });
-});
-
-describe("runDealWatchCheck — verdict routing (task item 9/14)", () => {
-  it("IGNORE creates nothing — no handoff at all", async () => {
-    loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: 1,
-      newUrls: ["https://www.example.com/product/widget"],
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    inspectCandidateProductPageMock.mockResolvedValue(candidate());
-
-    const judge = scriptedJudge([{ verdict: "IGNORE", score: 0, reason: "out of stock" }]);
-    const summary = await runDealWatchCheck(CONTEXT, { judge });
-
-    expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
-    expect(summary.handedOff).toBe(0);
-    expect(summary.judged.IGNORE).toBe(1);
-  });
-
-  it("WATCH can remain tracked — handed off to the existing ingestion pipeline", async () => {
-    loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: 1,
-      newUrls: ["https://www.example.com/product/widget"],
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    inspectCandidateProductPageMock.mockResolvedValue(candidate());
-
-    const judge = scriptedJudge([{ verdict: "WATCH", score: 35, reason: "n/a" }]);
-    const summary = await runDealWatchCheck(CONTEXT, { judge });
-
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledTimes(1);
-    expect(summary.judged.WATCH).toBe(1);
-    expect(summary.handedOff).toBe(1);
-  });
-
-  it("STRONG_DEAL enters the existing candidate path — handed off exactly like WATCH, never a separate deal-writing path", async () => {
-    loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: 1,
-      newUrls: ["https://www.example.com/product/widget"],
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    inspectCandidateProductPageMock.mockResolvedValue(candidate());
-
-    const judge = scriptedJudge([{ verdict: "STRONG_DEAL", score: 90, reason: "n/a" }]);
-    const summary = await runDealWatchCheck(CONTEXT, { judge });
-
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledTimes(1);
-    const [, listings] = handOffDealWatchCandidatesMock.mock.calls[0];
-    expect(listings).toEqual([candidate().listing]);
-    expect(summary.judged.STRONG_DEAL).toBe(1);
-  });
-
-  it("first retailer RRP observation does not activate a deal — this orchestration only ever calls the ingestion handoff, never a deals table directly", async () => {
-    loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: 1,
-      newUrls: ["https://www.example.com/product/widget"],
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    // Only a retailer reference price is known so far — a genuine, first,
-    // trustworthy discount signal, but Cheapskit's OWN deal truth (whether
-    // it ever becomes `active`) is entirely evaluateDeals()'s job, not this
-    // orchestration's.
-    inspectCandidateProductPageMock.mockResolvedValue(candidate());
-
-    const judge = scriptedJudge([{ verdict: "STRONG_DEAL", score: 90, reason: "n/a" }]);
-    await runDealWatchCheck(CONTEXT, { judge });
-
-    // The ONLY database-affecting call this orchestration ever makes for a
-    // qualifying candidate is the shared ingestion handoff — never a direct
-    // deals-table write.
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("runDealWatchCheck — affiliate availability affects priority only, not truth (task item 8/14)", () => {
-  it("passing the cheap filter and reaching the judge is unaffected by affiliateUrl being present or absent", async () => {
-    loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: 1,
-      newUrls: ["https://www.example.com/product/widget"],
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    inspectCandidateProductPageMock.mockResolvedValue(
-      candidate({ listing: { ...candidate().listing!, affiliateUrl: "https://affiliate.example.com/widget" } })
-    );
-
-    const judge = scriptedJudge([{ verdict: "WATCH", score: 40, reason: "n/a" }]);
-    await runDealWatchCheck(CONTEXT, { judge });
-
-    expect(judge.received[0].affiliateAvailable).toBe(true);
-    // The deal-truth fields the judge receives are computed purely from
-    // price data — affiliateAvailable is carried as a SEPARATE field, never
-    // folded into discountPercent/savingsAmount.
-    expect(judge.received[0].discountPercent).toBeCloseTo(31.01, 1);
-  });
-});
-
-describe("runDealWatchCheck — no external AI API called end to end (task item 14/16)", () => {
-  it("never calls fetch when run with the default (no-op) judge", async () => {
-    loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: 1,
-      newUrls: ["https://www.example.com/product/widget"],
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    inspectCandidateProductPageMock.mockResolvedValue(candidate());
 
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
-    await runDealWatchCheck(CONTEXT);
+    await runDealWatchCheck(CONTEXT, { verifier: FAKE_VERIFIER });
 
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });
 });
 
-describe("runDealWatchCheck — watcher execution bounded (task item 13/14)", () => {
-  it("never inspects more than MAX_NEW_PRODUCTS_PER_WATCH_CHECK candidates for one changed watch page", async () => {
-    const { MAX_NEW_PRODUCTS_PER_WATCH_CHECK } = await import("./config");
+describe("runDealWatchCheck — never writes to deals/listings/price_history itself (structural)", () => {
+  it("this module's own source has no repository import — every write is delegated to processOneWatchTarget/createVerifiedWebsiteDealCandidate", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(new URL("./run-deal-watch-check.ts", import.meta.url), "utf8");
 
-    loadWatchTargetsMock.mockResolvedValue([TARGET]);
-    const manyUrls = Array.from({ length: MAX_NEW_PRODUCTS_PER_WATCH_CHECK + 5 }, (_, i) => `https://www.example.com/product/${i}`);
-    checkDealWatchPageMock.mockResolvedValue({
-      status: "changed",
-      watchUrl: TARGET.normalizedUrl,
-      productsSeen: manyUrls.length,
-      newUrls: manyUrls,
-      priceChangedUrls: [],
-      discountChangedUrls: [],
-      removedUrls: [],
-    });
-    inspectCandidateProductPageMock.mockResolvedValue(candidate());
-
-    await runDealWatchCheck(CONTEXT, { judge: scriptedJudge([{ verdict: "WATCH", score: 40, reason: "n/a" }]) });
-
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(MAX_NEW_PRODUCTS_PER_WATCH_CHECK);
+    expect(source).not.toMatch(/deals\/repository|deals\/website-repository|supabaseAdmin/);
   });
 });

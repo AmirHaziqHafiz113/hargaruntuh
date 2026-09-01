@@ -398,11 +398,16 @@ export interface WebsiteCandidateForVerification {
   dealCurrentPrice: number;
   /** Cheapskit's own previously observed price this candidate was created from — `deals.reference_price`. Never the retailer's RRP. */
   previousObservedPrice: number | null;
+  /** Step 1 Part 9/16: the deal's own `reason` jsonb as last written (by createVerifiedWebsiteDealCandidate or an earlier verification pass) — read so a later stage (e.g. patchDealReason) can layer new AI metadata onto it without a caller needing to re-read the row itself. May carry `evidenceType`/`eventType`/`aiVerifier` from candidate creation. */
+  dealReason: Record<string, unknown> | null;
   listingId: string;
   listingIsActive: boolean;
+  listingTitle: string;
   listingExternalProductId: string;
   listingProductUrl: string;
   listingCurrency: string;
+  /** Step 1 Part 27: whether this listing currently has a usable affiliate_url — commercial CONTEXT for the DealJudge only, never a deal-truth signal. */
+  affiliateAvailable: boolean;
   rating: number | null;
   reviewCount: number | null;
   marketplaceId: string;
@@ -410,6 +415,8 @@ export interface WebsiteCandidateForVerification {
   marketplaceName: string;
   sourceType: string;
   sourceIsActive: boolean;
+  /** `data_sources.id` — Step 1 Part 12's DealJudgeInput.retailer.sourceId. */
+  sourceId: string;
   /** `data_sources.configuration` — parsed by the caller via checkWebCrawlSourceReadiness, same as everywhere else this column is read. */
   sourceConfiguration: unknown;
 }
@@ -421,11 +428,14 @@ interface RawVerificationDealRow {
   starts_at: string;
   current_price: number | string;
   reference_price: number | string | null;
+  reason: Record<string, unknown> | null;
   listing: {
     id: string;
     is_active: boolean;
+    title: string;
     external_product_id: string;
     product_url: string;
+    affiliate_url: string | null;
     currency: string;
     rating: number | string | null;
     review_count: number | null;
@@ -434,6 +444,7 @@ interface RawVerificationDealRow {
 }
 
 interface RawSourceRow {
+  id: string;
   source_type: string;
   is_active: boolean;
   configuration: unknown;
@@ -452,11 +463,14 @@ export async function loadWebsiteCandidateForVerification(
         starts_at,
         current_price,
         reference_price,
+        reason,
         listing:listings!inner (
           id,
           is_active,
+          title,
           external_product_id,
           product_url,
+          affiliate_url,
           currency,
           rating,
           review_count,
@@ -483,7 +497,7 @@ export async function loadWebsiteCandidateForVerification(
 
   const { data: sourceData, error: sourceError } = await supabaseAdmin
     .from("data_sources")
-    .select("source_type, is_active, configuration")
+    .select("id, source_type, is_active, configuration")
     .eq("marketplace_id", row.listing.marketplace.id)
     .maybeSingle();
 
@@ -504,10 +518,13 @@ export async function loadWebsiteCandidateForVerification(
     dealStartsAt: row.starts_at,
     dealCurrentPrice: toNumber(row.current_price),
     previousObservedPrice: toNullableNumber(row.reference_price),
+    dealReason: row.reason,
     listingId: row.listing.id,
     listingIsActive: row.listing.is_active,
+    listingTitle: row.listing.title,
     listingExternalProductId: row.listing.external_product_id,
     listingProductUrl: row.listing.product_url,
+    affiliateAvailable: row.listing.affiliate_url !== null,
     listingCurrency: row.listing.currency,
     rating: toNullableNumber(row.listing.rating),
     reviewCount: toNullableNumber(row.listing.review_count),
@@ -516,6 +533,7 @@ export async function loadWebsiteCandidateForVerification(
     marketplaceName: row.listing.marketplace.name,
     sourceType: source.source_type,
     sourceIsActive: source.is_active,
+    sourceId: source.id,
     sourceConfiguration: source.configuration,
   };
 }

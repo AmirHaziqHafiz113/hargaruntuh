@@ -10,8 +10,11 @@ interface VerifyDealButtonProps {
   dealId: string;
 }
 
-const OUTCOME_LABEL: Record<"verified" | "failed" | "inconclusive", string> = {
-  verified: "Verified",
+const OUTCOME_LABEL: Record<"activated" | "watch" | "rejected" | "expired" | "failed" | "inconclusive", string> = {
+  activated: "Activated",
+  watch: "Watching",
+  rejected: "Rejected",
+  expired: "Expired",
   failed: "Failed",
   inconclusive: "Inconclusive",
 };
@@ -22,10 +25,12 @@ const OUTCOME_LABEL: Record<"verified" | "failed" | "inconclusive", string> = {
  * regardless (src/deals/verify-website-candidate.ts), this is just the
  * visibility gate so the button never appears where it could never apply.
  *
- * Re-fetches the retailer's page and compares it against Cheapskit's own
- * observed price history — never the retailer's crossed-out/RRP price. On
- * "Verified" the deal becomes Active and the existing automatic social
- * pipeline may pick it up; on "Failed"/"Inconclusive" nothing is published.
+ * Re-fetches the retailer's page, re-checks the discount against
+ * Cheapskit's own observed price history (never the retailer's
+ * crossed-out/RRP price), then asks the AI Deal Judge whether it's worth
+ * publishing. "Activated" means it just went live and the existing
+ * automatic social pipeline may pick it up; "Watching"/"Rejected"/"Failed"/
+ * "Inconclusive" all mean nothing new was published.
  */
 export function VerifyDealButton({ dealId }: VerifyDealButtonProps) {
   const boundAction = verifyDealAction.bind(null, dealId);
@@ -58,9 +63,9 @@ export function VerifyDealButton({ dealId }: VerifyDealButtonProps) {
         <div className="mt-1 max-w-44 space-y-0.5 text-[11px] text-ink-500">
           <p
             className={
-              state.outcome === "verified"
+              state.outcome === "activated"
                 ? "font-semibold text-save-700"
-                : state.outcome === "failed"
+                : state.outcome === "failed" || state.outcome === "rejected" || state.outcome === "expired"
                   ? "font-semibold text-red-600"
                   : "font-semibold text-ink-500"
             }
@@ -77,6 +82,11 @@ export function VerifyDealButton({ dealId }: VerifyDealButtonProps) {
             Confirmed: {state.productConfirmed === null ? "—" : state.productConfirmed ? "Yes" : "No"} · Identity:{" "}
             {state.identityMatched === null ? "—" : state.identityMatched ? "Match" : "Mismatch"}
           </p>
+          {state.judgeVerdict !== null ? (
+            <p>
+              AI Judge: {state.judgeVerdict} ({state.judgeScore})
+            </p>
+          ) : null}
         </div>
       ) : null}
     </div>

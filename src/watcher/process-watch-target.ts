@@ -5,8 +5,8 @@
  *   changed/discount-changed product link -> (when "changed" or
  *   "unchanged") optionally recheck a small rotating subset of this hub's
  *   own already-known products -> passesCheapDealFilter() ->
- *   DealJudge.evaluate() -> collect qualifying listings ->
- *   handOffDealWatchCandidates()
+ *   createVerifiedWebsiteDealCandidate() (DealVerifier -> existing
+ *   ingestion handoff -> existing deal repository, Step 1 Part 6/7/8)
  *
  * Extracted out of run-deal-watch-check.ts (the per-SOURCE orchestrator,
  * which loops this over every watch page for one retailer) so the
@@ -28,20 +28,41 @@
  * (Senheng's real cards: currentPrice/referencePrice/discountPercent can
  * all stay byte-identical while the underlying price moves) can leave the
  * v3 fingerprint completely unable to detect on its own.
+ *
+ * -----------------------------------------------------------------------------
+ * Step 1 — DealJudge replaced by DealVerifier at THIS stage
+ * -----------------------------------------------------------------------------
+ * Prior versions called a (no-op) DealJudge here and unconditionally
+ * batched every non-IGNORE candidate's listing into ONE handoff call at
+ * the end of processOneWatchTarget. Step 1 moves DealJudge to a LATER,
+ * independent-second-verification stage (src/deals/verify-website-
+ * candidate.ts, at least 60s after candidate creation — Part 9) and
+ * inserts a REAL DealVerifier gate HERE instead, at first detection (Part
+ * 6/7/8): "does this evidence genuinely represent a deal, or is it
+ * misleading?" — a materially different question than "is it worth
+ * publishing?". Each qualifying candidate now calls
+ * createVerifiedWebsiteDealCandidate() (src/deals/website-candidate.ts)
+ * individually — that function owns its OWN handoff call (and, only when
+ * VERIFIED, the resulting candidate `deals` row) rather than this module
+ * batching listings for one handoff at the end; a candidate whose
+ * evidence isn't verified is simply never handed off at all (Part 6:
+ * "ZERO AI [writes]... keep product/listing internally if already
+ * observed").
  */
 
 import "server-only";
 
-import { calculateMerchandisingPriority } from "@/deals/merchandising-priority";
-import type { NormalizedListing } from "@/ingestion/types";
+import { createVerifiedWebsiteDealCandidate, expireNonQualifyingWebsiteDeal } from "@/deals/website-candidate";
+import type { DealVerifier } from "@/ai/deal-verifier/types";
 
 import { checkDealWatchPage } from "./check-deal-watch-page";
 import { MAX_DEAL_PRODUCT_RECHECKS_PER_TICK, MAX_NEW_PRODUCTS_PER_WATCH_CHECK } from "./config";
 import { passesCheapDealFilter } from "./deal-filter";
 import { inspectCandidateProductPage } from "./inspect-candidate";
+import { loadKnownListingPrices } from "./known-listing-prices";
 import { loadDealHubProductRecheckCandidates } from "./periodic-recheck-repository";
 import { selectPeriodicRecheckCandidates } from "./periodic-recheck";
-import type { DealJudge, DealJudgeVerdictLabel, DealWatchRetailerContext, WatchPageCheckResult, WatchTarget } from "./types";
+import type { DealWatchRetailerContext, WatchPageCheckResult, WatchTarget } from "./types";
 
 export interface ProcessWatchTargetResult {
   checkResult: WatchPageCheckResult;
@@ -49,31 +70,50 @@ export interface ProcessWatchTargetResult {
   candidatesFilteredOut: number;
   /** Of candidatesInspected, how many were selected via the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta — always <= MAX_DEAL_PRODUCT_RECHECKS_PER_TICK. */
   periodicRechecks: number;
-  judged: Record<DealJudgeVerdictLabel, number>;
-  handedOffListings: NormalizedListing[];
+  /** Step 1 Part 32 observability — DealVerifier calls and their outcomes. */
+  aiVerifierCalls: number;
+  aiVerifierVerified: number;
+  aiVerifierUncertain: number;
+  aiVerifierInvalid: number;
+  aiVerifierUnavailable: number;
+  /** Website deal candidates created/refreshed this pass (Part 32: dealCandidatesCreated). */
+  dealCandidatesCreated: number;
+  /** Part 21/23/32: existing candidate/active deals expired this pass because a fresh detail-page observation no longer supports them (e.g. price recovered) — purely deterministic, never from a fetch failure. */
+  dealsExpired: number;
 }
 
-function emptyJudgedCounts(): Record<DealJudgeVerdictLabel, number> {
-  return { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 };
+function emptyResult(checkResult: WatchPageCheckResult): ProcessWatchTargetResult {
+  return {
+    checkResult,
+    candidatesInspected: 0,
+    candidatesFilteredOut: 0,
+    periodicRechecks: 0,
+    aiVerifierCalls: 0,
+    aiVerifierVerified: 0,
+    aiVerifierUncertain: 0,
+    aiVerifierInvalid: 0,
+    aiVerifierUnavailable: 0,
+    dealCandidatesCreated: 0,
+    dealsExpired: 0,
+  };
 }
 
 /**
- * Fetch + deterministic filter + judge + (maybe) collect for ONE candidate
- * URL — the exact same pipeline for a delta-triggered URL and a
- * periodic-recheck URL; the only thing that differs between them is HOW
+ * Fetch + deterministic filter + AI-verify + (maybe) create a candidate for
+ * ONE candidate URL — the exact same pipeline for a delta-triggered URL and
+ * a periodic-recheck URL; the only thing that differs between them is HOW
  * the URL was selected, never what happens to it once selected.
- * discountPercent is used ONLY as a trigger upstream of this function — it
- * plays no role here at all: `filter`/`verdict`/the listing handed off are
- * built entirely from the candidate's OWN detail-page extraction (task
- * item 3: "DiscountPercent is only a TRIGGER... existing truth remains
- * detail-page current price -> observed history -> candidate ->
- * verification -> active").
+ * `retailerDisplayedDiscountPercent` is not currently threaded through from
+ * the card-local badge WatchPageCheckResult only returns URL lists, not
+ * per-URL signal data) — passed as null, a documented, safe simplification
+ * (optional context for the AI, never required for correctness).
  */
-async function inspectFilterJudgeAndCollect(
+async function inspectFilterVerifyAndCreate(
   url: string,
   context: DealWatchRetailerContext,
   watchUrl: string,
-  judge: DealJudge,
+  verifier: DealVerifier,
+  previousObservedPrice: number | null,
   result: ProcessWatchTargetResult
 ): Promise<void> {
   const candidate = await inspectCandidateProductPage(url, context, watchUrl);
@@ -84,85 +124,97 @@ async function inspectFilterJudgeAndCollect(
 
   result.candidatesInspected += 1;
 
-  const filter = passesCheapDealFilter({ currentPrice: candidate.currentPrice, referencePrice: candidate.referencePrice });
+  const filter = passesCheapDealFilter({
+    currentPrice: candidate.currentPrice,
+    referencePrice: candidate.referencePrice,
+    previousObservedPrice,
+  });
 
   if (!filter.passes) {
     result.candidatesFilteredOut += 1;
+
+    // Part 21/23: this is a GENUINE fresh detail-page observation (never a
+    // fetch failure — inspectCandidateProductPage already returned a
+    // non-null candidate above) that no longer supports a deal. Purely
+    // deterministic, no AI: expires WHATEVER automated candidate/active
+    // deal currently exists for this exact product, a no-op for the
+    // overwhelming majority of filtered-out products that were never a
+    // deal at all.
+    const expiry = await expireNonQualifyingWebsiteDeal(candidate.productUrl);
+
+    if (expiry === "expired") {
+      result.dealsExpired += 1;
+    }
+
     return;
   }
 
   if (!candidate.listing) {
     // A trustworthy discount SIGNAL but no valid, price-observable
-    // NormalizedListing to actually ingest — nothing safe to hand off.
+    // NormalizedListing to actually ingest — nothing safe to hand off, and
+    // nothing worth spending an AI call verifying either.
     return;
   }
 
-  const affiliateAvailable = Boolean(candidate.listing.affiliateUrl);
+  result.aiVerifierCalls += 1;
 
-  const verdict = await judge.evaluate({
-    product: {
-      externalProductId: candidate.externalProductId,
-      title: candidate.title,
-      productUrl: candidate.productUrl,
-      brand: candidate.brand,
-    },
-    // Non-null: guaranteed by filter.passes above.
-    currentPrice: candidate.currentPrice as number,
-    referencePrice: candidate.referencePrice as number,
+  const outcome = await createVerifiedWebsiteDealCandidate({
+    candidate,
+    context,
+    provenanceWatchUrl: watchUrl,
     discountPercent: filter.discountPercent as number,
     savingsAmount: filter.savingsAmount as number,
-    availability: candidate.availability,
-    retailer: { sourceId: context.dataSourceId, marketplaceSlug: context.marketplaceSlug, name: context.retailerName },
-    provenance: { watchPageUrl: watchUrl },
-    affiliateAvailable,
+    evidenceType: filter.evidenceType!,
+    previousObservedPrice,
+    retailerDisplayedDiscountPercent: null,
+    verifier,
   });
 
-  result.judged[verdict.verdict] += 1;
-
-  if (verdict.verdict === "IGNORE") {
-    return;
+  switch (outcome.status) {
+    case "candidate_upserted":
+      result.dealCandidatesCreated += 1;
+      result.aiVerifierVerified += 1;
+      break;
+    case "active_refreshed":
+      // Part 21: a still-qualifying re-observation of an ALREADY active
+      // deal — genuinely VERIFIED, just never counted as a newly CREATED
+      // candidate (nothing new was created; the existing active deal's
+      // facts were refreshed in place).
+      result.aiVerifierVerified += 1;
+      break;
+    case "not_verified":
+      if (outcome.verdict === "INVALID") {
+        result.aiVerifierInvalid += 1;
+      } else {
+        // Below-threshold VERIFIED counts as UNCERTAIN for observability —
+        // it never created a candidate either way.
+        result.aiVerifierUncertain += 1;
+      }
+      break;
+    case "ai_unavailable":
+      result.aiVerifierUnavailable += 1;
+      break;
+    default:
+      // no_listing / manual_takeover / ingestion_failed / listing_lookup_failed —
+      // none of these are AI-verdict outcomes; nothing further to tally.
+      break;
   }
-
-  // Commercial/merchandising priority (task item 8) — computed here so a
-  // future caller can sort/surface by it, kept entirely separate from
-  // `verdict` (deal truth) and not yet consumed by anything.
-  calculateMerchandisingPriority({
-    dealScore: verdict.score,
-    affiliateAvailable,
-    freshnessHours: 0,
-    discountPercent: filter.discountPercent,
-    savingsAmount: filter.savingsAmount,
-  });
-
-  // Both WATCH and STRONG_DEAL are worth tracking (task item 9: retailer
-  // RRP alone must never itself produce an active Cheapskit deal — only
-  // WATCHING/inspection). Deal TRUTH remains entirely evaluateDeals()'s
-  // own decision, downstream of handOffDealWatchCandidates, regardless of
-  // verdict.
-  result.handedOffListings.push(candidate.listing);
 }
 
 export async function processOneWatchTarget(
   context: DealWatchRetailerContext,
   target: WatchTarget,
-  judge: DealJudge
+  verifier: DealVerifier
 ): Promise<ProcessWatchTargetResult> {
   const checkResult = await checkDealWatchPage(context, target);
-
-  const result: ProcessWatchTargetResult = {
-    checkResult,
-    candidatesInspected: 0,
-    candidatesFilteredOut: 0,
-    periodicRechecks: 0,
-    judged: emptyJudgedCounts(),
-    handedOffListings: [],
-  };
+  const result = emptyResult(checkResult);
 
   if (checkResult.status !== "changed" && checkResult.status !== "unchanged") {
     return result;
   }
 
   const deltaUrls = new Set<string>();
+  let boundedDeltaUrls: string[] = [];
 
   if (checkResult.status === "changed") {
     // Task item 7A/7B/7C: inspect a URL only when it's new, its deal-page
@@ -171,14 +223,9 @@ export async function processOneWatchTarget(
     // never every product on a changed page. New URLs take priority, then
     // price-changed, then discount-changed, when the combined set exceeds
     // the per-check bound.
-    const boundedUrls = [...checkResult.newUrls, ...checkResult.priceChangedUrls, ...checkResult.discountChangedUrls]
+    boundedDeltaUrls = [...checkResult.newUrls, ...checkResult.priceChangedUrls, ...checkResult.discountChangedUrls]
       .filter((url, index, all) => all.indexOf(url) === index)
       .slice(0, MAX_NEW_PRODUCTS_PER_WATCH_CHECK);
-
-    for (const url of boundedUrls) {
-      deltaUrls.add(url);
-      await inspectFilterJudgeAndCollect(url, context, checkResult.watchUrl, judge, result);
-    }
   }
 
   // Bounded periodic recheck (task item 4) — runs on "changed" AND
@@ -189,12 +236,31 @@ export async function processOneWatchTarget(
   // THIS watch page) — never every product on the page, never the old
   // catalogue crawler.
   const recheckCandidates = await loadDealHubProductRecheckCandidates(context.dataSourceId, checkResult.watchUrl);
-  const eligibleForRecheck = recheckCandidates.filter((candidate) => !deltaUrls.has(candidate.url));
+  const eligibleForRecheck = recheckCandidates.filter((candidate) => !boundedDeltaUrls.includes(candidate.url));
   const periodicUrls = selectPeriodicRecheckCandidates(eligibleForRecheck, MAX_DEAL_PRODUCT_RECHECKS_PER_TICK);
+
+  // ONE batched read for Cheapskit's own previously observed price (Part 6
+  // Path A) across every URL this tick will inspect — never per-URL, and
+  // read BEFORE any handoff/ingestion this tick could perform, so it never
+  // reflects a write this SAME tick just made.
+  const allUrls = [...boundedDeltaUrls, ...periodicUrls.map((candidate) => candidate.url)];
+  const previousPrices = await loadKnownListingPrices(allUrls);
+
+  for (const url of boundedDeltaUrls) {
+    deltaUrls.add(url);
+    await inspectFilterVerifyAndCreate(url, context, checkResult.watchUrl, verifier, previousPrices.get(url) ?? null, result);
+  }
 
   for (const candidate of periodicUrls) {
     result.periodicRechecks += 1;
-    await inspectFilterJudgeAndCollect(candidate.url, context, checkResult.watchUrl, judge, result);
+    await inspectFilterVerifyAndCreate(
+      candidate.url,
+      context,
+      checkResult.watchUrl,
+      verifier,
+      previousPrices.get(candidate.url) ?? null,
+      result
+    );
   }
 
   return result;

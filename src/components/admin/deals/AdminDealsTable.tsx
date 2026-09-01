@@ -156,6 +156,18 @@ export function AdminDealsTable({ deals }: AdminDealsTableProps) {
 
                 <td className="py-2.5 pr-4">
                   <Badge tone={statusBadgeTone(deal.status)}>{STATUS_LABELS[deal.status]}</Badge>
+                  {deal.ai ? (
+                    <div className="mt-1 max-w-48 space-y-0.5 text-[11px] text-ink-500">
+                      {deal.ai.judgeVerdict ? (
+                        <p>
+                          AI: {deal.ai.judgeVerdict}
+                          {deal.ai.judgeScore !== null ? ` (${deal.ai.judgeScore})` : ""}
+                        </p>
+                      ) : null}
+                      {deal.ai.judgeReason ? <p className="truncate" title={deal.ai.judgeReason}>{deal.ai.judgeReason}</p> : null}
+                      {deal.ai.lastVerifiedAt ? <p>Verified: {formatDateTime(deal.ai.lastVerifiedAt)}</p> : null}
+                    </div>
+                  ) : null}
                 </td>
 
                 <td className="py-2.5 pr-4 text-ink-700">

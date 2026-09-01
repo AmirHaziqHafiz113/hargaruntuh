@@ -9,6 +9,15 @@
  * line per TICK (formatDealWatchTickSummaryLine) — never per-link,
  * per-price, or any other sub-page-level detail. Never logs raw HTML,
  * a stack trace, or source configuration/credentials.
+ *
+ * Step 1 Part 32/33: `handedOff` (a whole-tick batch count that no longer
+ * exists — handoff now happens per-candidate inside
+ * src/deals/website-candidate.ts) is replaced by the AI-verifier outcome
+ * counters (aiVerifierCalls/Verified/Uncertain/Invalid/Unavailable) and
+ * dealCandidatesCreated — the DeepSeek client's OWN call-level log
+ * (src/ai/deepseek/client.ts) already captures aiProvider/aiModel/
+ * promptTokens/completionTokens/latencyMs per call; this line stays a
+ * PIPELINE-level aggregate, never a raw AI response or prompt.
  */
 
 import type { DealWatchTargetOutcome, DealWatchTickSummary } from "./run-due-deal-watch-pages";
@@ -19,7 +28,10 @@ export function formatDealWatchTargetLogLine(outcome: DealWatchTargetOutcome): s
     `productsSeen=${outcome.productsSeen} productsNew=${outcome.productsNew} pricesChanged=${outcome.pricesChanged} ` +
     `discountsChanged=${outcome.discountsChanged} productsRemoved=${outcome.productsRemoved} ` +
     `periodicRechecks=${outcome.periodicRechecks} candidatesInspected=${outcome.candidatesInspected} ` +
-    `filteredOut=${outcome.filteredOut} handedOff=${outcome.handedOff} durationMs=${outcome.durationMs}`;
+    `filteredOut=${outcome.filteredOut} aiVerifierCalls=${outcome.aiVerifierCalls} ` +
+    `aiVerifierVerified=${outcome.aiVerifierVerified} aiVerifierUncertain=${outcome.aiVerifierUncertain} ` +
+    `aiVerifierInvalid=${outcome.aiVerifierInvalid} aiVerifierUnavailable=${outcome.aiVerifierUnavailable} ` +
+    `dealCandidatesCreated=${outcome.dealCandidatesCreated} dealsExpired=${outcome.dealsExpired} durationMs=${outcome.durationMs}`;
 
   return outcome.reason ? `${base} reason=${outcome.reason}` : base;
 }
@@ -35,6 +47,9 @@ export function formatDealWatchTickSummaryLine(summary: DealWatchTickSummary): s
     `productsSeen=${summary.productsSeen} productsNew=${summary.productsNew} pricesChanged=${summary.pricesChanged} ` +
     `discountsChanged=${summary.discountsChanged} productsRemoved=${summary.productsRemoved} ` +
     `periodicRechecks=${summary.periodicRechecks} candidatesInspected=${summary.candidatesInspected} ` +
-    `filteredOut=${summary.filteredOut} handedOff=${summary.handedOff}`
+    `filteredOut=${summary.filteredOut} aiVerifierCalls=${summary.aiVerifierCalls} ` +
+    `aiVerifierVerified=${summary.aiVerifierVerified} aiVerifierUncertain=${summary.aiVerifierUncertain} ` +
+    `aiVerifierInvalid=${summary.aiVerifierInvalid} aiVerifierUnavailable=${summary.aiVerifierUnavailable} ` +
+    `dealCandidatesCreated=${summary.dealCandidatesCreated} dealsExpired=${summary.dealsExpired}`
   );
 }

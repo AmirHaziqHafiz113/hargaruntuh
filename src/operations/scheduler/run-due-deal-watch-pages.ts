@@ -5,8 +5,8 @@
  *
  *   loadDueWatchTargets() -> processOneWatchTarget() per due target,
  *   oldest-due-first, sequentially, bounded by BOTH MAX_WATCH_PAGES_PER_TICK
- *   and WATCHER_WORK_BUDGET_MS (config.ts) -> hand off any qualifying
- *   candidates for that target -> typed per-target + aggregate summary.
+ *   and WATCHER_WORK_BUDGET_MS (config.ts) -> typed per-target + aggregate
+ *   summary.
  *
  * Deliberately mirrors run-queued-manual-collections.ts's own shape: a
  * bounded, budget-checked loop over a due-ordered candidate list, never
@@ -23,6 +23,14 @@
  * bounded, delta-only ones processOneWatchTarget() itself performs via
  * inspectCandidateProductPage.
  *
+ * Step 1: handoff-to-ingestion and website `deals` candidate creation now
+ * both happen INSIDE processOneWatchTarget() (via
+ * src/deals/website-candidate.ts, per-candidate, gated on a real DeepSeek
+ * DealVerifier call) — this pass no longer collects `handedOffListings`
+ * and calls handOffDealWatchCandidates() itself; it only aggregates the
+ * typed per-target AI-verifier counters processOneWatchTarget() already
+ * reports.
+ *
  * V2 note (WATCHER V2 — qualified deal hubs + product-card change
  * detection): once a page is disqualified (`not_watchable`), due-watch-targets.ts's
  * own `page_type = 'sale'` query naturally stops selecting it on every
@@ -31,11 +39,9 @@
 
 import "server-only";
 
-import { createNoOpDealJudge } from "@/watcher/deal-judge";
+import { createDeepSeekDealVerifier } from "@/ai/deal-verifier/deepseek-verifier";
 import { loadDueWatchTargets, type DueWatchTarget } from "@/watcher/due-watch-targets";
-import { handOffDealWatchCandidates } from "@/watcher/handoff";
 import { processOneWatchTarget } from "@/watcher/process-watch-target";
-import type { DealJudgeVerdictLabel } from "@/watcher/types";
 
 import { MAX_WATCH_PAGES_PER_TICK, WATCHER_WORK_BUDGET_MS } from "./config";
 import { formatDealWatchStartLogLine, formatDealWatchTargetLogLine } from "./deal-watch-log-summary";
@@ -62,8 +68,15 @@ export interface DealWatchTargetOutcome {
   filteredOut: number;
   /** Of candidatesInspected, how many came from the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta — always <= MAX_DEAL_PRODUCT_RECHECKS_PER_TICK. */
   periodicRechecks: number;
-  judged: Record<DealJudgeVerdictLabel, number>;
-  handedOff: number;
+  /** Step 1 Part 32 observability. */
+  aiVerifierCalls: number;
+  aiVerifierVerified: number;
+  aiVerifierUncertain: number;
+  aiVerifierInvalid: number;
+  aiVerifierUnavailable: number;
+  dealCandidatesCreated: number;
+  /** Part 21/23/32: existing candidate/active deals expired this check because a fresh detail-page observation no longer supported them. */
+  dealsExpired: number;
   durationMs: number;
   /** Set for status === "error" (safeFetchText's own short reason, or "snapshot_lookup_failed"/"unexpected_error") OR status === "not_watchable" (assessDealWatchTarget's own reason). */
   reason?: string;
@@ -84,7 +97,13 @@ export interface DealWatchTickSummary {
   candidatesInspected: number;
   filteredOut: number;
   periodicRechecks: number;
-  handedOff: number;
+  aiVerifierCalls: number;
+  aiVerifierVerified: number;
+  aiVerifierUncertain: number;
+  aiVerifierInvalid: number;
+  aiVerifierUnavailable: number;
+  dealCandidatesCreated: number;
+  dealsExpired: number;
   results: DealWatchTargetOutcome[];
 }
 
@@ -103,8 +122,13 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
     candidatesInspected: 0,
     filteredOut: 0,
     periodicRechecks: 0,
-    judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
-    handedOff: 0,
+    aiVerifierCalls: 0,
+    aiVerifierVerified: 0,
+    aiVerifierUncertain: 0,
+    aiVerifierInvalid: 0,
+    aiVerifierUnavailable: 0,
+    dealCandidatesCreated: 0,
+    dealsExpired: 0,
     durationMs,
     ...(reason ? { reason } : {}),
   };
@@ -114,13 +138,12 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
   console.log(formatDealWatchStartLogLine(due.context.sourceSlug, due.target.normalizedUrl));
 
   const startedAt = Date.now();
-  const judge = createNoOpDealJudge();
-  const result = await processOneWatchTarget(due.context, due.target, judge);
+  // Real DeepSeek DealVerifier every tick (Part 3) — degrades gracefully
+  // (never crashes the scheduler) when DEEPSEEK_API_KEY is absent or the
+  // call fails, exactly like the AI Retailer Scout it mirrors (Part 14).
+  const verifier = createDeepSeekDealVerifier();
+  const result = await processOneWatchTarget(due.context, due.target, verifier);
   const durationMs = Date.now() - startedAt;
-
-  if (result.handedOffListings.length > 0) {
-    await handOffDealWatchCandidates({ sourceSlug: due.context.sourceSlug }, result.handedOffListings);
-  }
 
   const { checkResult } = result;
 
@@ -136,8 +159,13 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
       outcome.candidatesInspected = result.candidatesInspected;
       outcome.filteredOut = result.candidatesFilteredOut;
       outcome.periodicRechecks = result.periodicRechecks;
-      outcome.judged = result.judged;
-      outcome.handedOff = result.handedOffListings.length;
+      outcome.aiVerifierCalls = result.aiVerifierCalls;
+      outcome.aiVerifierVerified = result.aiVerifierVerified;
+      outcome.aiVerifierUncertain = result.aiVerifierUncertain;
+      outcome.aiVerifierInvalid = result.aiVerifierInvalid;
+      outcome.aiVerifierUnavailable = result.aiVerifierUnavailable;
+      outcome.dealCandidatesCreated = result.dealCandidatesCreated;
+      outcome.dealsExpired = result.dealsExpired;
       break;
     case "baseline":
       outcome = emptyOutcome(due, "baseline", durationMs);
@@ -162,8 +190,13 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
         candidatesInspected: result.candidatesInspected,
         filteredOut: result.candidatesFilteredOut,
         periodicRechecks: result.periodicRechecks,
-        judged: result.judged,
-        handedOff: result.handedOffListings.length,
+        aiVerifierCalls: result.aiVerifierCalls,
+        aiVerifierVerified: result.aiVerifierVerified,
+        aiVerifierUncertain: result.aiVerifierUncertain,
+        aiVerifierInvalid: result.aiVerifierInvalid,
+        aiVerifierUnavailable: result.aiVerifierUnavailable,
+        dealCandidatesCreated: result.dealCandidatesCreated,
+        dealsExpired: result.dealsExpired,
         durationMs,
       };
       break;
@@ -190,7 +223,13 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     candidatesInspected: 0,
     filteredOut: 0,
     periodicRechecks: 0,
-    handedOff: 0,
+    aiVerifierCalls: 0,
+    aiVerifierVerified: 0,
+    aiVerifierUncertain: 0,
+    aiVerifierInvalid: 0,
+    aiVerifierUnavailable: 0,
+    dealCandidatesCreated: 0,
+    dealsExpired: 0,
     results,
   };
 
@@ -221,7 +260,13 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.candidatesInspected += result.candidatesInspected;
     summary.filteredOut += result.filteredOut;
     summary.periodicRechecks += result.periodicRechecks;
-    summary.handedOff += result.handedOff;
+    summary.aiVerifierCalls += result.aiVerifierCalls;
+    summary.aiVerifierVerified += result.aiVerifierVerified;
+    summary.aiVerifierUncertain += result.aiVerifierUncertain;
+    summary.aiVerifierInvalid += result.aiVerifierInvalid;
+    summary.aiVerifierUnavailable += result.aiVerifierUnavailable;
+    summary.dealCandidatesCreated += result.dealCandidatesCreated;
+    summary.dealsExpired += result.dealsExpired;
   }
 
   return summary;

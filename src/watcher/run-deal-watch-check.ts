@@ -1,8 +1,7 @@
 /**
  * runDealWatchCheck — checks EVERY watch page for one retailer source, in
  * one call: `loadWatchTargets(dataSourceId)` -> processOneWatchTarget()
- * per page -> hand off every qualifying candidate across the whole source
- * in one ingestion batch.
+ * per page -> aggregate summary.
  *
  * Server-only. This is the per-SOURCE entry point (e.g. a future "check
  * this retailer's deal pages now" admin action) — the scheduler's own
@@ -11,21 +10,26 @@
  * interleave due targets ACROSS different retailers in one shared,
  * budget-capped loop, not exhaust one source's full page list before
  * moving to the next.
+ *
+ * Step 1: handoff-to-ingestion and website `deals` candidate creation now
+ * both happen INSIDE processOneWatchTarget() (per-candidate, AI-verifier-
+ * gated — see src/deals/website-candidate.ts) — this module no longer
+ * collects listings to hand off itself, it only aggregates the typed
+ * AI-verifier/candidate counters processOneWatchTarget() already reports.
  */
 
 import "server-only";
 
-import type { NormalizedListing } from "@/ingestion/types";
+import { createDeepSeekDealVerifier } from "@/ai/deal-verifier/deepseek-verifier";
+import type { DealVerifier } from "@/ai/deal-verifier/types";
 
-import { createNoOpDealJudge } from "./deal-judge";
-import { handOffDealWatchCandidates } from "./handoff";
 import { processOneWatchTarget } from "./process-watch-target";
-import type { DealJudge, DealJudgeVerdictLabel, DealWatchRetailerContext } from "./types";
+import type { DealWatchRetailerContext } from "./types";
 import { loadWatchTargets } from "./watch-page-repository";
 
 export interface RunDealWatchCheckOptions {
-  /** Defaults to createNoOpDealJudge() — see deal-judge.ts. Overridable so a future real AI provider (or a test double) can be substituted without touching this orchestration. */
-  judge?: DealJudge;
+  /** Defaults to createDeepSeekDealVerifier() — see src/ai/deal-verifier/deepseek-verifier.ts. Overridable so a test double can be substituted without touching this orchestration. */
+  verifier?: DealVerifier;
 }
 
 export interface DealWatchCheckSummary {
@@ -36,13 +40,19 @@ export interface DealWatchCheckSummary {
   /** Disqualified this check (task item 2/3) — flipped to page_type='other', never selected as a watch target again. */
   watchPagesNotWatchable: number;
   candidatesInspected: number;
-  /** Failed deal-filter.ts's cheap deterministic screen — never reached the DealJudge. */
+  /** Failed deal-filter.ts's cheap deterministic screen — never reached the AI verifier. */
   candidatesFilteredOut: number;
   /** Of candidatesInspected, how many came from the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta. */
   periodicRechecks: number;
-  judged: Record<DealJudgeVerdictLabel, number>;
-  /** How many candidates were actually handed off to the existing ingestion pipeline (WATCH + STRONG_DEAL with an ingestible listing). */
-  handedOff: number;
+  aiVerifierCalls: number;
+  aiVerifierVerified: number;
+  aiVerifierUncertain: number;
+  aiVerifierInvalid: number;
+  aiVerifierUnavailable: number;
+  /** Website deal candidates created/refreshed across every watch page this source has. */
+  dealCandidatesCreated: number;
+  /** Part 21/23/32: existing candidate/active deals expired across every watch page this source has, because a fresh detail-page observation no longer supported them. */
+  dealsExpired: number;
 }
 
 function emptySummary(): DealWatchCheckSummary {
@@ -54,8 +64,13 @@ function emptySummary(): DealWatchCheckSummary {
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
     periodicRechecks: 0,
-    judged: { IGNORE: 0, WATCH: 0, STRONG_DEAL: 0 },
-    handedOff: 0,
+    aiVerifierCalls: 0,
+    aiVerifierVerified: 0,
+    aiVerifierUncertain: 0,
+    aiVerifierInvalid: 0,
+    aiVerifierUnavailable: 0,
+    dealCandidatesCreated: 0,
+    dealsExpired: 0,
   };
 }
 
@@ -63,16 +78,15 @@ export async function runDealWatchCheck(
   context: DealWatchRetailerContext,
   options: RunDealWatchCheckOptions = {}
 ): Promise<DealWatchCheckSummary> {
-  const judge = options.judge ?? createNoOpDealJudge();
+  const verifier = options.verifier ?? createDeepSeekDealVerifier();
   const summary = emptySummary();
-  const listingsToHandOff: NormalizedListing[] = [];
 
   const targets = await loadWatchTargets(context.dataSourceId);
 
   for (const target of targets) {
     summary.watchPagesChecked += 1;
 
-    const result = await processOneWatchTarget(context, target, judge);
+    const result = await processOneWatchTarget(context, target, verifier);
 
     if (result.checkResult.status === "changed") {
       summary.watchPagesChanged += 1;
@@ -85,15 +99,13 @@ export async function runDealWatchCheck(
     summary.candidatesInspected += result.candidatesInspected;
     summary.candidatesFilteredOut += result.candidatesFilteredOut;
     summary.periodicRechecks += result.periodicRechecks;
-    summary.judged.IGNORE += result.judged.IGNORE;
-    summary.judged.WATCH += result.judged.WATCH;
-    summary.judged.STRONG_DEAL += result.judged.STRONG_DEAL;
-    listingsToHandOff.push(...result.handedOffListings);
-  }
-
-  if (listingsToHandOff.length > 0) {
-    await handOffDealWatchCandidates({ sourceSlug: context.sourceSlug }, listingsToHandOff);
-    summary.handedOff = listingsToHandOff.length;
+    summary.aiVerifierCalls += result.aiVerifierCalls;
+    summary.aiVerifierVerified += result.aiVerifierVerified;
+    summary.aiVerifierUncertain += result.aiVerifierUncertain;
+    summary.aiVerifierInvalid += result.aiVerifierInvalid;
+    summary.aiVerifierUnavailable += result.aiVerifierUnavailable;
+    summary.dealCandidatesCreated += result.dealCandidatesCreated;
+    summary.dealsExpired += result.dealsExpired;
   }
 
   return summary;

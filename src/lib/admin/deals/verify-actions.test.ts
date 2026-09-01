@@ -47,13 +47,21 @@ describe("verifyDealAction", () => {
     });
   });
 
-  it("maps a verified result to the client state and revalidates admin/public surfaces", async () => {
+  it("maps an activated result to the client state and revalidates admin/public surfaces", async () => {
     verifyWebsiteDealCandidateMock.mockResolvedValue({
       status: "ok",
       result: {
-        outcome: "verified",
-        reason: "Price re-confirmed; deal activated",
-        facts: { previousObservedPrice: 899, candidatePrice: 599, refetchedPrice: 599, productConfirmed: true, identityMatched: true },
+        outcome: "activated",
+        reason: "AI judged STRONG_DEAL (score 91) — activated",
+        facts: {
+          previousObservedPrice: 899,
+          candidatePrice: 599,
+          refetchedPrice: 599,
+          productConfirmed: true,
+          identityMatched: true,
+          judgeVerdict: "STRONG_DEAL",
+          judgeScore: 91,
+        },
         promoted: true,
       },
     });
@@ -62,24 +70,112 @@ describe("verifyDealAction", () => {
 
     expect(result).toEqual({
       status: "result",
-      outcome: "verified",
-      reason: "Price re-confirmed; deal activated",
+      outcome: "activated",
+      reason: "AI judged STRONG_DEAL (score 91) — activated",
       previousObservedPrice: 899,
       candidatePrice: 599,
       refetchedPrice: 599,
       productConfirmed: true,
       identityMatched: true,
+      judgeVerdict: "STRONG_DEAL",
+      judgeScore: 91,
     });
     expect(revalidatePathMock).toHaveBeenCalledWith("/admin/deals");
   });
 
-  it("maps a failed result (e.g. price recovered) without treating it as an error", async () => {
+  it("maps a watch result (AI judged WATCH) without treating it as an error", async () => {
+    verifyWebsiteDealCandidateMock.mockResolvedValue({
+      status: "ok",
+      result: {
+        outcome: "watch",
+        reason: "AI judged WATCH: modest saving",
+        facts: {
+          previousObservedPrice: 899,
+          candidatePrice: 599,
+          refetchedPrice: 599,
+          productConfirmed: true,
+          identityMatched: true,
+          judgeVerdict: "WATCH",
+          judgeScore: 40,
+        },
+        promoted: false,
+      },
+    });
+
+    const result = await verifyDealAction(DEAL_ID, IDLE_VERIFY_DEAL_ACTION_STATE, new FormData());
+
+    expect(result.status).toBe("result");
+    if (result.status !== "result") return;
+    expect(result.outcome).toBe("watch");
+  });
+
+  it("maps a rejected result (AI judged IGNORE) without treating it as an error", async () => {
+    verifyWebsiteDealCandidateMock.mockResolvedValue({
+      status: "ok",
+      result: {
+        outcome: "rejected",
+        reason: "AI judged not worth publishing: trivial saving",
+        facts: {
+          previousObservedPrice: 899,
+          candidatePrice: 599,
+          refetchedPrice: 599,
+          productConfirmed: true,
+          identityMatched: true,
+          judgeVerdict: "IGNORE",
+          judgeScore: 5,
+        },
+        promoted: false,
+      },
+    });
+
+    const result = await verifyDealAction(DEAL_ID, IDLE_VERIFY_DEAL_ACTION_STATE, new FormData());
+
+    expect(result.status).toBe("result");
+    if (result.status !== "result") return;
+    expect(result.outcome).toBe("rejected");
+  });
+
+  it("maps an expired result (price recovered) without treating it as an error", async () => {
+    verifyWebsiteDealCandidateMock.mockResolvedValue({
+      status: "ok",
+      result: {
+        outcome: "expired",
+        reason: "Price recovered — no longer qualifies",
+        facts: {
+          previousObservedPrice: 899,
+          candidatePrice: 599,
+          refetchedPrice: 899,
+          productConfirmed: true,
+          identityMatched: true,
+          judgeVerdict: null,
+          judgeScore: null,
+        },
+        promoted: false,
+      },
+    });
+
+    const result = await verifyDealAction(DEAL_ID, IDLE_VERIFY_DEAL_ACTION_STATE, new FormData());
+
+    expect(result.status).toBe("result");
+    if (result.status !== "result") return;
+    expect(result.outcome).toBe("expired");
+  });
+
+  it("maps a failed result (e.g. identity mismatch) without treating it as an error", async () => {
     verifyWebsiteDealCandidateMock.mockResolvedValue({
       status: "ok",
       result: {
         outcome: "failed",
-        reason: "Price recovered — no longer qualifies",
-        facts: { previousObservedPrice: 899, candidatePrice: 599, refetchedPrice: 899, productConfirmed: true, identityMatched: true },
+        reason: "Product identity mismatch",
+        facts: {
+          previousObservedPrice: 899,
+          candidatePrice: 599,
+          refetchedPrice: 599,
+          productConfirmed: true,
+          identityMatched: false,
+          judgeVerdict: null,
+          judgeScore: null,
+        },
         promoted: false,
       },
     });
@@ -97,7 +193,15 @@ describe("verifyDealAction", () => {
       result: {
         outcome: "inconclusive",
         reason: "Re-fetch failed: timeout",
-        facts: { previousObservedPrice: 899, candidatePrice: 599, refetchedPrice: null, productConfirmed: null, identityMatched: null },
+        facts: {
+          previousObservedPrice: 899,
+          candidatePrice: 599,
+          refetchedPrice: null,
+          productConfirmed: null,
+          identityMatched: null,
+          judgeVerdict: null,
+          judgeScore: null,
+        },
         promoted: false,
       },
     });

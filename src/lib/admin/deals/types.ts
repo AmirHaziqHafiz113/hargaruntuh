@@ -18,6 +18,15 @@ export const ADMIN_DEAL_STATUS_FILTERS = [
 
 export type AdminDealStatusFilter = (typeof ADMIN_DEAL_STATUS_FILTERS)[number];
 
+/**
+ * Step 1 Part 17: /admin/deals defaults to "Deals Worth Publishing" —
+ * active, AI-judged-STRONG_DEAL deals only — rather than every raw
+ * product/candidate/AI-IGNORE/AI-WATCH/expired/rejected row. An admin can
+ * still reach the full list by explicitly choosing "All Statuses" in the
+ * filter form (?status=all).
+ */
+export const DEFAULT_ADMIN_DEAL_STATUS_FILTER: AdminDealStatusFilter = "active";
+
 export const ADMIN_DEAL_MANAGEMENT_FILTERS = ["all", "automated", "manual"] as const;
 
 export type AdminDealManagementFilter = (typeof ADMIN_DEAL_MANAGEMENT_FILTERS)[number];
@@ -60,6 +69,26 @@ export interface AdminDealFilters {
 }
 
 /**
+ * Step 1 Part 18/33: the AI metadata layered onto a website deal's own
+ * `deals.reason` jsonb by src/deals/website-candidate.ts (aiVerifier) and
+ * src/deals/verify-website-candidate.ts (aiJudge) — read-only display data,
+ * parsed defensively from JSON that was never validated against a strict
+ * schema at write time. `null` (the whole object, or any individual field)
+ * simply means that stage hasn't run yet for this deal, e.g. a
+ * trusted-marketplace deal never carries any of this.
+ */
+export interface AdminDealAiMetadata {
+  verifierVerdict: string | null;
+  verifierConfidence: number | null;
+  verifierReason: string | null;
+  judgeVerdict: string | null;
+  judgeScore: number | null;
+  judgeReason: string | null;
+  /** The later of aiVerifier.verifiedAt / aiJudge.judgedAt, when either is present — "last verified" for the admin card (Part 18). */
+  lastVerifiedAt: string | null;
+}
+
+/**
  * One row in the admin deals table — full operational detail the public
  * deal views never expose (every status, management_source, raw
  * timestamps). Never derived from public RLS-scoped reads.
@@ -89,6 +118,8 @@ export interface AdminDealRow {
   socialPost: { id: string; status: string } | null;
   /** True when this listing's marketplace is backed by a `web-crawl` data source (Phase 5/6) — drives whether the "Verify Deal" action (src/components/admin/deals/VerifyDealButton.tsx) can render for this row. Never a UI redesign signal beyond that one conditional. */
   isWebsiteSource: boolean;
+  /** Null when this deal carries no AI metadata at all (e.g. a trusted-marketplace deal, or a website deal not yet AI-verified). */
+  ai: AdminDealAiMetadata | null;
 }
 
 export type AdminDealsPageResult =
@@ -126,13 +157,15 @@ export type VerifyDealActionState =
   | { status: "idle" }
   | {
       status: "result";
-      outcome: "verified" | "failed" | "inconclusive";
+      outcome: "activated" | "watch" | "rejected" | "expired" | "failed" | "inconclusive";
       reason: string;
       previousObservedPrice: number | null;
       candidatePrice: number;
       refetchedPrice: number | null;
       productConfirmed: boolean | null;
       identityMatched: boolean | null;
+      judgeVerdict: string | null;
+      judgeScore: number | null;
     }
   | { status: "not_eligible"; message: string }
   | { status: "error"; message: string };

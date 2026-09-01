@@ -37,7 +37,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { DealStatus, ManagementSource } from "@/deals/types";
 import { loadSocialPostSummariesForDeals } from "@/lib/admin/social/queries";
 
-import { ADMIN_DEALS_PAGE_SIZE, type AdminDealFilters, type AdminDealRow, type AdminDealsPageResult } from "./types";
+import { ADMIN_DEALS_PAGE_SIZE, type AdminDealAiMetadata, type AdminDealFilters, type AdminDealRow, type AdminDealsPageResult } from "./types";
 import { buildContainsPattern, splitAdminDealQueryWords } from "./validation";
 
 export { ADMIN_DEALS_PAGE_SIZE };
@@ -183,6 +183,7 @@ const ADMIN_DEAL_SELECT = `
   detected_at,
   starts_at,
   expires_at,
+  reason,
   listing:listings!inner (
     id,
     title,
@@ -205,6 +206,7 @@ interface RawAdminDealRow {
   detected_at: string;
   starts_at: string;
   expires_at: string | null;
+  reason: Record<string, unknown> | null;
   listing: {
     id: string;
     title: string;
@@ -213,6 +215,52 @@ interface RawAdminDealRow {
     merchant: { name: string } | null;
     product: { slug: string | null } | null;
   } | null;
+}
+
+function readString(record: Record<string, unknown> | undefined, key: string): string | null {
+  const value = record?.[key];
+
+  return typeof value === "string" ? value : null;
+}
+
+function readNumber(record: Record<string, unknown> | undefined, key: string): number | null {
+  const value = record?.[key];
+
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Step 1 Part 18/33: parses the aiVerifier/aiJudge shapes
+ * src/deals/website-candidate.ts and src/deals/verify-website-candidate.ts
+ * write into `deals.reason` — defensively, since this jsonb was never
+ * validated against a strict schema at write time. Returns null when
+ * neither stage has ever run for this deal.
+ */
+function parseAiMetadata(reason: Record<string, unknown> | null): AdminDealAiMetadata | null {
+  if (!reason) {
+    return null;
+  }
+
+  const aiVerifier = typeof reason.aiVerifier === "object" && reason.aiVerifier !== null ? (reason.aiVerifier as Record<string, unknown>) : undefined;
+  const aiJudge = typeof reason.aiJudge === "object" && reason.aiJudge !== null ? (reason.aiJudge as Record<string, unknown>) : undefined;
+
+  if (!aiVerifier && !aiJudge) {
+    return null;
+  }
+
+  const verifiedAt = readString(aiVerifier, "verifiedAt");
+  const judgedAt = readString(aiJudge, "judgedAt");
+  const lastVerifiedAt = [verifiedAt, judgedAt].filter((value): value is string => value !== null).sort().at(-1) ?? null;
+
+  return {
+    verifierVerdict: readString(aiVerifier, "verdict"),
+    verifierConfidence: readNumber(aiVerifier, "confidence"),
+    verifierReason: readString(aiVerifier, "reason"),
+    judgeVerdict: readString(aiJudge, "verdict"),
+    judgeScore: readNumber(aiJudge, "score"),
+    judgeReason: readString(aiJudge, "reason"),
+    lastVerifiedAt,
+  };
 }
 
 function mapAdminDealRow(
@@ -247,6 +295,7 @@ function mapAdminDealRow(
     expiresAt: row.expires_at,
     socialPost: socialPost ? { id: socialPost.postId, status: socialPost.status } : null,
     isWebsiteSource: webCrawlMarketplaceIds.has(row.listing.marketplace.id),
+    ai: parseAiMetadata(row.reason),
   };
 }
 

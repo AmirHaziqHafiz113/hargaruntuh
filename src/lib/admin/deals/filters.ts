@@ -14,6 +14,7 @@ import {
   ADMIN_DEALS_PAGE_SIZE,
   ADMIN_DEALS_PAGE_SIZE_OPTIONS,
   DEFAULT_ADMIN_DEAL_SORT,
+  DEFAULT_ADMIN_DEAL_STATUS_FILTER,
   type AdminDealFilters,
   type AdminDealManagementFilter,
   type AdminDealSort,
@@ -25,12 +26,13 @@ function firstValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+/** Step 1 Part 17: no `?status=` at all means "Deals Worth Publishing" (active only) — an admin must explicitly choose `?status=all` to see every deal. */
 function readStatus(raw: string | string[] | undefined): AdminDealStatusFilter {
   const value = firstValue(raw);
 
   return (ADMIN_DEAL_STATUS_FILTERS as readonly string[]).includes(value ?? "")
     ? (value as AdminDealStatusFilter)
-    : "all";
+    : DEFAULT_ADMIN_DEAL_STATUS_FILTER;
 }
 
 function readManagement(raw: string | string[] | undefined): AdminDealManagementFilter {

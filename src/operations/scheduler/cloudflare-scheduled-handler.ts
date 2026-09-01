@@ -21,8 +21,18 @@
  * -----------------------------------------------------------------------------
  * recover stale jobs (recoverStaleWebsiteRuns) -> process queued/manual
  * work (runQueuedManualCollections) -> run due deal-watch pages
- * (runDueDealWatchPages) -> existing recurring scheduled-source processing
- * (runDueSources) -> social publishing execution (processDueSocialPosts).
+ * (runDueDealWatchPages) -> due website deal candidate verification
+ * (runDueWebsiteDealVerifications, Step 1 Part 31) -> existing recurring
+ * scheduled-source processing (runDueSources) -> social publishing
+ * execution (processDueSocialPosts).
+ *
+ * runDueWebsiteDealVerifications() runs immediately after the watcher pass
+ * that creates candidates, and before runDueSources()/social — a candidate
+ * must independently re-verify (and, when it qualifies, be judged) before
+ * there is anything for the social pipeline to publish. Its own per-tick
+ * work is small and bounded (MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK /
+ * WEBSITE_DEAL_VERIFICATION_WORK_BUDGET_MS, config.ts), so it never
+ * meaningfully delays the rest of the same invocation.
  *
  * runDueSources() — previously first — now runs AFTER the watcher pass:
  * the watcher's own per-tick work is deliberately tiny and bounded
@@ -49,7 +59,9 @@
 import "server-only";
 
 import { runDueDealWatchPages } from "./run-due-deal-watch-pages";
+import { runDueWebsiteDealVerifications } from "./run-due-website-deal-verifications";
 import { formatDealWatchTickSummaryLine } from "./deal-watch-log-summary";
+import { formatWebsiteDealVerificationTickSummaryLine } from "./website-deal-verification-log-summary";
 import { formatSchedulerSummaryLine } from "./log-summary";
 import { recoverStaleWebsiteRuns } from "./recover-stale-website-runs";
 import { runDueSources } from "./run-due-sources";
@@ -98,6 +110,16 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     }
   } catch (error) {
     console.error("[scheduler] deal watcher pass threw unexpectedly:", error);
+  }
+
+  try {
+    const verificationResult = await runDueWebsiteDealVerifications();
+
+    if (verificationResult.status === "ok" && verificationResult.summary.checked > 0) {
+      console.log(formatWebsiteDealVerificationTickSummaryLine(verificationResult.summary));
+    }
+  } catch (error) {
+    console.error("[scheduler] website deal verification pass threw unexpectedly:", error);
   }
 
   const result = await runDueSources();

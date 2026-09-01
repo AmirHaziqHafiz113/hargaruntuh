@@ -175,62 +175,26 @@ const QUALIFYING_HIGH_SCORE_ASSESSMENT = {
   },
 };
 
-describe("evaluateDeals — website source policy (Phase 5): qualifying activation is forced to candidate", () => {
-  it("forces a website listing that would otherwise score 'active' to remain 'candidate', and never queues it for social", async () => {
+describe("evaluateDeals — Step 1: web-crawl listings are skipped ENTIRELY (exclusive AI-gated pipeline)", () => {
+  it("never creates a deal for a web-crawl listing that would otherwise qualify at a high score — no evaluateDeals()-driven path exists for web-crawl anymore", async () => {
     repositoryMocks.loadActiveListings.mockResolvedValue([WEB_CRAWL_LISTING]);
-    repositoryMocks.upsertQualifyingDeal.mockResolvedValue("deal-web-1");
     findPreviousDistinctPriceMock.mockReturnValue(899);
     assessDealMock.mockReturnValue(QUALIFYING_HIGH_SCORE_ASSESSMENT);
 
     const result = await evaluateDeals();
 
     expect(result.activated).toBe(0);
-    expect(result.candidates).toBe(1);
-    expect(repositoryMocks.upsertQualifyingDeal).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "candidate", currentPrice: 599, referencePrice: 899 }),
-      null
-    );
-    expect(autoQueueMock).not.toHaveBeenCalled();
-  });
-
-  it("still creates a candidate (never nothing) for a website listing whose drop qualifies at a lower score that would already be 'candidate' regardless of source", async () => {
-    repositoryMocks.loadActiveListings.mockResolvedValue([WEB_CRAWL_LISTING]);
-    repositoryMocks.upsertQualifyingDeal.mockResolvedValue("deal-web-2");
-    findPreviousDistinctPriceMock.mockReturnValue(699);
-    assessDealMock.mockReturnValue({ ...QUALIFYING_HIGH_SCORE_ASSESSMENT, status: "candidate", score: 45 });
-
-    const result = await evaluateDeals();
-
-    expect(result.candidates).toBe(1);
-    expect(repositoryMocks.upsertQualifyingDeal).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "candidate", referencePrice: 699 }),
-      null
-    );
-    expect(autoQueueMock).not.toHaveBeenCalled();
-  });
-
-  it("does not create a deal for a website listing on its first-ever observation (no previous distinct price yet)", async () => {
-    repositoryMocks.loadActiveListings.mockResolvedValue([WEB_CRAWL_LISTING]);
-    findPreviousDistinctPriceMock.mockReturnValue(null);
-
-    const result = await evaluateDeals();
-
-    expect(result.qualifying).toBe(0);
+    expect(result.candidates).toBe(0);
     expect(result.unchanged).toBe(1);
+    // The listing is skipped BEFORE price history is even consulted —
+    // assessDeal/findPreviousDistinctPrice are never called for it at all.
+    expect(findPreviousDistinctPriceMock).not.toHaveBeenCalled();
     expect(assessDealMock).not.toHaveBeenCalled();
     expect(repositoryMocks.upsertQualifyingDeal).not.toHaveBeenCalled();
+    expect(autoQueueMock).not.toHaveBeenCalled();
   });
 
-  it("does not create a deal when the same price has been observed twice (no distinct previous price)", async () => {
-    repositoryMocks.loadActiveListings.mockResolvedValue([WEB_CRAWL_LISTING]);
-    findPreviousDistinctPriceMock.mockReturnValue(null);
-
-    await evaluateDeals();
-
-    expect(repositoryMocks.upsertQualifyingDeal).not.toHaveBeenCalled();
-  });
-
-  it("does not duplicate a candidate when repeated monitoring reports the same qualifying price state — reuses the existing automated deal", async () => {
+  it("never expires an existing web-crawl candidate/active deal either — expiry is now the dedicated pipeline's own job", async () => {
     repositoryMocks.loadActiveListings.mockResolvedValue([WEB_CRAWL_LISTING]);
     repositoryMocks.findExistingDeal.mockResolvedValue({
       id: "deal-web-1",
@@ -238,35 +202,33 @@ describe("evaluateDeals — website source policy (Phase 5): qualifying activati
       startsAt: "2026-01-01T00:00:00Z",
       managementSource: "automated",
     });
-    repositoryMocks.upsertQualifyingDeal.mockResolvedValue("deal-web-1");
-    findPreviousDistinctPriceMock.mockReturnValue(899);
-    assessDealMock.mockReturnValue(QUALIFYING_HIGH_SCORE_ASSESSMENT);
-
-    await evaluateDeals();
-
-    expect(repositoryMocks.upsertQualifyingDeal).toHaveBeenCalledTimes(1);
-    expect(repositoryMocks.upsertQualifyingDeal).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "candidate" }),
-      expect.objectContaining({ id: "deal-web-1" })
-    );
-  });
-
-  it("expires an existing website candidate once the price recovers and no longer qualifies (existing lifecycle, unmodified)", async () => {
-    repositoryMocks.loadActiveListings.mockResolvedValue([WEB_CRAWL_LISTING]);
-    const existingCandidate = {
-      id: "deal-web-1",
-      status: "candidate",
-      startsAt: "2026-01-01T00:00:00Z",
-      managementSource: "automated" as const,
-    };
-    repositoryMocks.findExistingDeal.mockResolvedValue(existingCandidate);
-    findPreviousDistinctPriceMock.mockReturnValue(599);
-    assessDealMock.mockReturnValue({ ...QUALIFYING_HIGH_SCORE_ASSESSMENT, qualifies: false, status: null });
 
     const result = await evaluateDeals();
 
-    expect(repositoryMocks.expireDeal).toHaveBeenCalledWith(existingCandidate);
-    expect(result.expired).toBe(1);
+    expect(result.expired).toBe(0);
+    expect(result.unchanged).toBe(1);
+    expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.upsertQualifyingDeal).not.toHaveBeenCalled();
+    // A manual takeover is checked first and would also short-circuit —
+    // this asserts the SOURCE-POLICY skip specifically, by using an
+    // automated existing deal that would otherwise be eligible for
+    // expiry under the OLD (pre-Step-1) behavior.
+    expect(repositoryMocks.findExistingDeal).toHaveBeenCalledWith(WEB_CRAWL_LISTING.listingId);
+  });
+
+  it("a manually-managed web-crawl deal is still left untouched (manual-takeover check still runs first, for any source)", async () => {
+    repositoryMocks.loadActiveListings.mockResolvedValue([WEB_CRAWL_LISTING]);
+    repositoryMocks.findExistingDeal.mockResolvedValue({
+      id: "deal-web-1",
+      status: "active",
+      startsAt: "2026-01-01T00:00:00Z",
+      managementSource: "manual",
+    });
+
+    const result = await evaluateDeals();
+
+    expect(result.unchanged).toBe(1);
+    expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
     expect(repositoryMocks.upsertQualifyingDeal).not.toHaveBeenCalled();
   });
 });
@@ -299,8 +261,17 @@ describe("evaluateDeals — existing (non-web-crawl) source behavior is unchange
 
     const result = await evaluateDeals();
 
+    // LISTING (trusted) is still fully managed by this pass; WEB_CRAWL_LISTING
+    // is skipped entirely (Step 1) rather than becoming a "candidate" here —
+    // only ONE upsertQualifyingDeal call total, for LISTING.
     expect(result.activated).toBe(1);
-    expect(result.candidates).toBe(1);
+    expect(result.candidates).toBe(0);
+    expect(result.unchanged).toBe(1);
+    expect(repositoryMocks.upsertQualifyingDeal).toHaveBeenCalledTimes(1);
+    expect(repositoryMocks.upsertQualifyingDeal).toHaveBeenCalledWith(
+      expect.objectContaining({ listingId: LISTING.listingId }),
+      null
+    );
     expect(autoQueueMock).toHaveBeenCalledWith([expect.objectContaining({ dealId: "deal-1" })]);
   });
 });

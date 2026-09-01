@@ -73,5 +73,7 @@ export async function verifyDealAction(
     refetchedPrice: result.facts.refetchedPrice,
     productConfirmed: result.facts.productConfirmed,
     identityMatched: result.facts.identityMatched,
+    judgeVerdict: result.facts.judgeVerdict,
+    judgeScore: result.facts.judgeScore,
   };
 }

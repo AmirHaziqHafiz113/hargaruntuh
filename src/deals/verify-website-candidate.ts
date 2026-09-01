@@ -1,13 +1,15 @@
 /**
- * Website deal candidate verification — Phase 6, MVP: human-triggered only
- * (task item 11 — no auto-verification, no scheduling, no auto-retry, no
- * auto-activation).
+ * Website deal candidate verification — Phase 6 MVP, extended Step 1
+ * (Part 9/10/11/12/15): admin-triggered ("Verify Deal") AND, per Part 9,
+ * the automatic scheduler's own due-candidate pass
+ * (src/operations/scheduler/run-due-website-deal-verifications.ts) both
+ * call this SAME function — one verification engine, never two.
  *
  * A thin layer AROUND the existing deal engine, never a redesign of it
  * (task item 1):
- *   - score.ts, discount/savings thresholds, and findPreviousDistinctPrice
- *     are untouched and imported as-is — assessDeal() is called exactly the
- *     same way evaluateDeals() already calls it.
+ *   - score.ts, discount/savings thresholds, and assessDeal() are untouched
+ *     and imported as-is — called exactly the same way evaluateDeals()
+ *     already calls them.
  *   - The fetch/extraction stack is the SAME one collector.ts uses
  *     (safeFetchText + extractProductFromHtml) — no second scraper, no
  *     browser automation, no anti-bot bypass.
@@ -16,35 +18,42 @@
  *     autoQueueSocialCandidatesForActivatedDeals() evaluateDeals() already
  *     uses — the social pipeline is never touched or duplicated.
  *
- * verifyWebsiteDealCandidate(dealId) flow:
+ * verifyWebsiteDealCandidate(dealId) flow (Step 1):
  *
  *   load candidate (fresh) -> eligibility check -> re-fetch productUrl ->
- *   extract -> identity/confirmation/price checks -> compare against the
- *   candidate's own recorded price and Cheapskit's observed previous price
- *   (never the retailer's referencePrice/RRP) -> one of:
+ *   extract -> identity/confirmation/price checks -> fresh deterministic
+ *   qualification (assessDeal against Cheapskit's OWN stored reference
+ *   price, never the retailer's referencePrice/RRP) -> one of:
  *
- *     verified      -> promoteVerifiedCandidateToActive() -> social queue
- *     failed         -> price recovered/no-longer-qualifies: expireDeal()
- *                        (existing lifecycle, unmodified)
- *                    -> price moved to a DIFFERENT still-qualifying value:
- *                        persist through the existing ingestion path
- *                        (persistListing/insertPriceHistory), then let
- *                        evaluateDeals() produce the correct current
- *                        candidate state — never blindly activates the old
- *                        (now stale) candidate price
- *                    -> identity mismatch / currency mismatch: reported,
- *                        nothing else touched
- *     inconclusive  -> fetch/extraction/price-availability problem; NOTHING
- *                        is written — no promotion, no expiry, no ingestion.
- *                        An admin may retry later.
+ *     no longer qualifies -> expireDeal() (existing lifecycle, unmodified) ->
+ *       outcome "expired"
+ *     identity/currency mismatch -> reported, nothing else touched ->
+ *       outcome "failed"
+ *     still qualifies -> DealJudge.evaluate() (Part 9: "continue to
+ *       DealJudge") -> refreshDealFacts() syncs the deal's own stored
+ *       numbers to this fresh observation -> patchDealReason() records the
+ *       aiJudge verdict -> one of:
+ *         STRONG_DEAL + score >= threshold -> promoteVerifiedCandidateToActive()
+ *           -> social queue (Part 15's full auto-activation gate)
+ *         IGNORE -> rejectDealAsNotWorthPublishing() (Part 16: reuses the
+ *           existing `rejected` status, never a new one)
+ *         WATCH (or STRONG_DEAL below threshold, or AI unavailable) ->
+ *           remains `candidate`, retried on a later tick (Part 14: AI
+ *           failure must never activate/reject, only retain state)
+ *     inconclusive -> fetch/extraction/price-availability problem; NOTHING
+ *       is written — no promotion, no expiry, no ingestion, no AI call.
+ *       An admin (or the next scheduler tick) may retry later.
  *
- * No new table, no new deal-verification columns. The verification result
- * is ephemeral — returned directly to the admin action, never persisted
- * (task item 13's explicit MVP preference).
+ * No new table, no new deal-verification columns — every Step 1 addition
+ * (aiVerifier/aiJudge/evidenceType/eventType) lives in the EXISTING
+ * `deals.reason` jsonb (Part 16/39), via website-repository.ts's
+ * patchDealReason/rejectDealAsNotWorthPublishing/refreshDealFacts.
  */
 
 import "server-only";
 
+import { getAiDealJudgeMinScore } from "@/ai/deal-judge/config";
+import { createDeepSeekDealJudge } from "@/ai/deal-judge/deepseek-judge";
 import {
   insertPriceHistory,
   persistListing,
@@ -59,14 +68,17 @@ import { extractProductFromHtml } from "@/ingestion/adapters/web-crawl/extract";
 import { normalizeRetailerCatalogItem } from "@/ingestion/adapters/web-crawl/normalize";
 import type { PriceObservation, RetailerCatalogItem } from "@/ingestion/adapters/web-crawl/types";
 import { autoQueueSocialCandidatesForActivatedDeals } from "@/social/automation/queue-service";
-import { evaluateDeals } from "./evaluate";
+import type { DealJudge, DealJudgeInput, DealJudgeVerdictLabel } from "@/watcher/types";
+
 import {
   expireDeal,
   loadWebsiteCandidateForVerification,
   promoteVerifiedCandidateToActive,
+  type ExistingDealRow,
   type WebsiteCandidateForVerification,
 } from "./repository";
 import { assessDeal } from "./score";
+import { patchDealReason, refreshDealFacts, rejectDealAsNotWorthPublishing } from "./website-repository";
 
 const WEB_CRAWL_SOURCE_TYPE_LITERAL = "web-crawl";
 
@@ -79,7 +91,15 @@ export type VerificationEligibilityFailureReason =
   | "source_inactive"
   | "source_misconfigured";
 
-export type VerificationOutcome = "verified" | "failed" | "inconclusive";
+/**
+ * Step 1: reflects the deal's actual database effect, not just "did the
+ * discount check out" — see this module's own doc for the full
+ * outcome->action mapping. `expired` (price recovered, deal retired) is
+ * kept distinct from `failed` (identity/currency mismatch — nothing
+ * written) specifically so a scheduler-level `dealsExpired` observability
+ * counter (Part 32) can count it without string-matching a reason.
+ */
+export type VerificationOutcome = "activated" | "watch" | "rejected" | "expired" | "failed" | "inconclusive";
 
 /** Concise, admin-safe facts — every field the admin UI needs (task item 10), never a raw error message or HTML. */
 export interface VerificationFacts {
@@ -88,14 +108,17 @@ export interface VerificationFacts {
   refetchedPrice: number | null;
   productConfirmed: boolean | null;
   identityMatched: boolean | null;
+  /** Set only once the deterministic re-check passed and DealJudge actually ran (Part 10-12). */
+  judgeVerdict: DealJudgeVerdictLabel | null;
+  judgeScore: number | null;
 }
 
 export interface VerificationResult {
   outcome: VerificationOutcome;
-  /** Short, human-safe explanation — e.g. "price recovered", "price changed, candidate refreshed", "fetch failed", "product identity mismatch". */
+  /** Short, human-safe explanation — e.g. "price recovered", "AI judged WATCH", "fetch failed", "product identity mismatch". */
   reason: string;
   facts: VerificationFacts;
-  /** True only when outcome === "verified" AND the conditional promotion write actually succeeded. */
+  /** True only when outcome === "activated" AND the conditional promotion write actually succeeded. */
   promoted: boolean;
 }
 
@@ -103,12 +126,18 @@ export type VerifyWebsiteDealCandidateResult =
   | { status: "ok"; result: VerificationResult }
   | { status: "not_eligible"; reason: VerificationEligibilityFailureReason };
 
+export interface VerifyWebsiteDealCandidateOptions {
+  judge?: DealJudge;
+}
+
 const EMPTY_FACTS: VerificationFacts = {
   previousObservedPrice: null,
   candidatePrice: 0,
   refetchedPrice: null,
   productConfirmed: null,
   identityMatched: null,
+  judgeVerdict: null,
+  judgeScore: null,
 };
 
 function checkEligibility(candidate: WebsiteCandidateForVerification): VerificationEligibilityFailureReason | null {
@@ -150,16 +179,34 @@ async function refetchProductPage(productUrl: string, hostname: string) {
   });
 }
 
+function readOptionalString(reason: Record<string, unknown> | null, key: string): string | undefined {
+  const value = reason?.[key];
+
+  return typeof value === "string" ? value : undefined;
+}
+
+function toExistingDealRow(candidate: WebsiteCandidateForVerification): ExistingDealRow {
+  return {
+    id: candidate.dealId,
+    status: candidate.dealStatus,
+    startsAt: candidate.dealStartsAt,
+    managementSource: candidate.managementSource,
+  };
+}
+
 /**
- * "Price moved to a different, still-qualifying value" — reuses the exact
- * ingestion persistence path (never a second write path) to record the new
- * observation, then defers the resulting candidate STATE entirely to
- * evaluateDeals() (unmodified) rather than computing it here. Best-effort:
- * a failure here still reports "failed" (price changed) to the admin —
- * the OLD stale candidate is never activated either way, so a persistence
- * hiccup degrades to "try Collect Products later", never to a wrong deal.
+ * Persists a re-fetched price that DIFFERS from the deal's own recorded
+ * price into `listings`/`price_history` through the SAME ingestion
+ * persistence path collector.ts uses (never a second write path) — keeps
+ * `listings.current_price` in sync with the fresh observation the deal's
+ * own numbers (refreshDealFacts, right after this call) are about to
+ * reflect, since public deal pages display `listings.current_price`, not
+ * `deals.current_price` (see src/lib/deals/public-deals.ts). Best-effort:
+ * a failure here still lets verification continue — the worst case is a
+ * cosmetic mismatch on the public card until the next normal watcher pass,
+ * never a wrong deal decision.
  */
-async function refreshFromNewerPrice(
+async function refreshListingPriceObservation(
   candidate: WebsiteCandidateForVerification,
   item: RetailerCatalogItem,
   price: PriceObservation
@@ -195,18 +242,41 @@ async function refreshFromNewerPrice(
     if (persisted.priceChanged) {
       await insertPriceHistory(persisted.listingId, validated.value.currentPrice, validated.value.originalPrice);
     }
-
-    // Reuses the whole-catalog evaluator as-is (task's own "let deal
-    // evaluation produce the correct current candidate state") — an
-    // admin-triggered, rare action, so re-evaluating every active listing
-    // is an accepted, simple cost, not a hot path needing a narrower query.
-    await evaluateDeals();
   } catch (error) {
-    console.error("[deals] failed to refresh a website listing during verification:", error);
+    console.error("[deals] failed to refresh a website listing's price during verification:", error);
   }
 }
 
-export async function verifyWebsiteDealCandidate(dealId: string): Promise<VerifyWebsiteDealCandidateResult> {
+async function promoteWithSocial(dealId: string): Promise<boolean> {
+  const promoted = await promoteVerifiedCandidateToActive(dealId);
+
+  if (!promoted) {
+    return false;
+  }
+
+  try {
+    await autoQueueSocialCandidatesForActivatedDeals([
+      {
+        dealId: promoted.dealId,
+        score: promoted.score,
+        discountPercent: promoted.discountPercent,
+        savingsAmount: promoted.savingsAmount,
+        currentPrice: promoted.currentPrice,
+        referencePrice: promoted.referencePrice,
+      },
+    ]);
+  } catch (error) {
+    console.error("[deals] automatic social queueing threw unexpectedly after verification:", error);
+  }
+
+  return true;
+}
+
+export async function verifyWebsiteDealCandidate(
+  dealId: string,
+  options: VerifyWebsiteDealCandidateOptions = {}
+): Promise<VerifyWebsiteDealCandidateResult> {
+  const judge = options.judge ?? createDeepSeekDealJudge();
   const candidate = await loadWebsiteCandidateForVerification(dealId);
 
   if (!candidate) {
@@ -280,85 +350,126 @@ export async function verifyWebsiteDealCandidate(dealId: string): Promise<Verify
   }
 
   if (candidate.previousObservedPrice === null) {
-    // Defensive: a candidate should never exist without a previously
-    // observed price (see source-policy.ts/evaluate.ts), but this function
+    // Defensive: a candidate should never exist without a stored reference
+    // price (see source-policy.ts/website-candidate.ts), but this function
     // never assumes that invariant holds without checking.
     return {
       status: "ok",
-      result: { outcome: "inconclusive", reason: "No previously observed price on record for this listing", facts, promoted: false },
+      result: { outcome: "inconclusive", reason: "No reference price on record for this listing", facts, promoted: false },
     };
   }
 
   const refetchedPrice = extraction.price.currentPrice;
-  const stillQualifies = assessDeal({
+
+  // Part 9: "fresh fetch -> same identity -> fresh hard facts ->
+  // deterministic qualification again". Compared against Cheapskit's own
+  // stored reference price — never the retailer's re-fetched referencePrice/
+  // RRP — regardless of whether refetchedPrice happens to exactly match the
+  // candidate's originally recorded price.
+  const assessment = assessDeal({
     currentPrice: refetchedPrice,
     previousPrice: candidate.previousObservedPrice,
     rating: candidate.rating,
     reviewCount: candidate.reviewCount,
-  }).qualifies;
+  });
 
-  if (refetchedPrice === candidate.dealCurrentPrice && stillQualifies) {
+  if (!assessment.qualifies) {
+    await expireDeal(toExistingDealRow(candidate)).catch((error) => {
+      console.error("[deals] failed to expire a website candidate after price recovery:", error);
+    });
+
+    return {
+      status: "ok",
+      result: { outcome: "expired", reason: "Price recovered — no longer qualifies", facts, promoted: false },
+    };
+  }
+
+  if (refetchedPrice !== candidate.dealCurrentPrice) {
+    await refreshListingPriceObservation(candidate, extraction.item, extraction.price);
+  }
+
+  const judgeInput: DealJudgeInput = {
+    product: {
+      externalProductId: candidate.listingExternalProductId,
+      title: candidate.listingTitle,
+      productUrl: candidate.listingProductUrl,
+      brand: null,
+    },
+    currentPrice: refetchedPrice,
+    referencePrice: candidate.previousObservedPrice,
+    discountPercent: assessment.discountPercent,
+    savingsAmount: assessment.savingsAmount,
+    previousObservedPrice: candidate.previousObservedPrice,
+    availability: extraction.item.availability,
+    retailer: { sourceId: candidate.sourceId, marketplaceSlug: candidate.marketplaceSlug, name: candidate.marketplaceName },
+    provenance: { watchPageUrl: candidate.listingProductUrl },
+    affiliateAvailable: candidate.affiliateAvailable,
+    evidenceType: readOptionalString(candidate.dealReason, "evidenceType") as DealJudgeInput["evidenceType"],
+    eventType: readOptionalString(candidate.dealReason, "eventType") as DealJudgeInput["eventType"],
+  };
+
+  const verdict = await judge.evaluate(judgeInput);
+
+  facts.judgeVerdict = verdict.verdict;
+  facts.judgeScore = verdict.score;
+
+  // Sync the deal's own stored numbers to THIS fresh observation regardless
+  // of verdict — never touches status/reason (see refreshDealFacts's own
+  // doc for why each write stays single-purpose).
+  await refreshDealFacts(candidate.dealId, {
+    currentPrice: refetchedPrice,
+    referencePrice: candidate.previousObservedPrice,
+    savingsAmount: assessment.savingsAmount,
+    discountPercent: assessment.discountPercent,
+    score: verdict.score,
+  });
+
+  const nowIso = new Date().toISOString();
+  const aiJudgePatch = {
+    aiJudge: { verdict: verdict.verdict, score: verdict.score, reason: verdict.reason, judgedAt: nowIso },
+  };
+
+  if (verdict.verdict === "IGNORE") {
+    await rejectDealAsNotWorthPublishing(toExistingDealRow(candidate), aiJudgePatch);
+
+    return {
+      status: "ok",
+      result: { outcome: "rejected", reason: `AI judged not worth publishing: ${verdict.reason}`, facts, promoted: false },
+    };
+  }
+
+  const minScore = getAiDealJudgeMinScore();
+
+  if (verdict.verdict === "STRONG_DEAL" && verdict.score >= minScore) {
     const promoted = await promoteWithSocial(candidate.dealId);
+
+    await patchDealReason(candidate.dealId, aiJudgePatch);
 
     return {
       status: "ok",
       result: {
-        outcome: "verified",
-        reason: promoted ? "Price re-confirmed; deal activated" : "Price re-confirmed, but the candidate had already changed — nothing was activated",
+        outcome: promoted ? "activated" : "watch",
+        reason: promoted
+          ? `AI judged STRONG_DEAL (score ${verdict.score}) — activated`
+          : "AI judged STRONG_DEAL, but the candidate had already changed — nothing was activated",
         facts,
         promoted,
       },
     };
   }
 
-  // The re-fetched price differs from what the candidate recorded (or no
-  // longer qualifies). Either way, this SPECIFIC candidate is never
-  // activated — see the module doc's A/B split.
-  if (!stillQualifies) {
-    await expireDeal({
-      id: candidate.dealId,
-      status: candidate.dealStatus,
-      startsAt: candidate.dealStartsAt,
-      managementSource: candidate.managementSource,
-    }).catch((error) => {
-      console.error("[deals] failed to expire a website candidate after price recovery:", error);
-    });
-
-    return {
-      status: "ok",
-      result: { outcome: "failed", reason: "Price recovered — no longer qualifies", facts, promoted: false },
-    };
-  }
-
-  await refreshFromNewerPrice(candidate, extraction.item, extraction.price);
+  await patchDealReason(candidate.dealId, aiJudgePatch);
 
   return {
     status: "ok",
-    result: { outcome: "failed", reason: "Price changed, candidate refreshed", facts, promoted: false },
+    result: {
+      outcome: "watch",
+      reason:
+        verdict.verdict === "STRONG_DEAL"
+          ? `AI judged STRONG_DEAL (score ${verdict.score}) but below the activation threshold — retained for later re-judging`
+          : `AI judged WATCH: ${verdict.reason}`,
+      facts,
+      promoted: false,
+    },
   };
-}
-
-async function promoteWithSocial(dealId: string): Promise<boolean> {
-  const promoted = await promoteVerifiedCandidateToActive(dealId);
-
-  if (!promoted) {
-    return false;
-  }
-
-  try {
-    await autoQueueSocialCandidatesForActivatedDeals([
-      {
-        dealId: promoted.dealId,
-        score: promoted.score,
-        discountPercent: promoted.discountPercent,
-        savingsAmount: promoted.savingsAmount,
-        currentPrice: promoted.currentPrice,
-        referencePrice: promoted.referencePrice,
-      },
-    ]);
-  } catch (error) {
-    console.error("[deals] automatic social queueing threw unexpectedly after verification:", error);
-  }
-
-  return true;
 }

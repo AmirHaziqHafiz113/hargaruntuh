@@ -16,8 +16,13 @@ function outcome(overrides: Partial<DealWatchTargetOutcome> = {}): DealWatchTarg
     candidatesInspected: 3,
     filteredOut: 1,
     periodicRechecks: 0,
-    handedOff: 2,
-    judged: { IGNORE: 0, WATCH: 1, STRONG_DEAL: 1 },
+    aiVerifierCalls: 2,
+    aiVerifierVerified: 1,
+    aiVerifierUncertain: 1,
+    aiVerifierInvalid: 0,
+    aiVerifierUnavailable: 0,
+    dealCandidatesCreated: 1,
+    dealsExpired: 0,
     durationMs: 734,
     ...overrides,
   };
@@ -47,7 +52,13 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
     expect(line).toContain("periodicRechecks=0");
     expect(line).toContain("candidatesInspected=3");
     expect(line).toContain("filteredOut=1");
-    expect(line).toContain("handedOff=2");
+    expect(line).toContain("aiVerifierCalls=2");
+    expect(line).toContain("aiVerifierVerified=1");
+    expect(line).toContain("aiVerifierUncertain=1");
+    expect(line).toContain("aiVerifierInvalid=0");
+    expect(line).toContain("aiVerifierUnavailable=0");
+    expect(line).toContain("dealCandidatesCreated=1");
+    expect(line).toContain("dealsExpired=0");
     expect(line).toContain("durationMs=734");
   });
 
@@ -66,7 +77,17 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
 
   it("supports every V2 status, including not_watchable", () => {
     const line = formatDealWatchTargetLogLine(
-      outcome({ status: "not_watchable", productsSeen: 0, productsNew: 0, pricesChanged: 0, candidatesInspected: 0, filteredOut: 0, handedOff: 0, reason: "URL reads as an informational/utility page" })
+      outcome({
+        status: "not_watchable",
+        productsSeen: 0,
+        productsNew: 0,
+        pricesChanged: 0,
+        candidatesInspected: 0,
+        filteredOut: 0,
+        aiVerifierCalls: 0,
+        dealCandidatesCreated: 0,
+        reason: "URL reads as an informational/utility page",
+      })
     );
 
     expect(line).toContain("status=not_watchable");
@@ -103,7 +124,13 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
       candidatesInspected: 3,
       filteredOut: 1,
       periodicRechecks: 1,
-      handedOff: 2,
+      aiVerifierCalls: 2,
+      aiVerifierVerified: 1,
+      aiVerifierUncertain: 1,
+      aiVerifierInvalid: 0,
+      aiVerifierUnavailable: 0,
+      dealCandidatesCreated: 1,
+      dealsExpired: 0,
       results: [],
     });
 
@@ -113,6 +140,8 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
     expect(line).toContain("notWatchable=0");
     expect(line).toContain("discountsChanged=2");
     expect(line).toContain("periodicRechecks=1");
-    expect(line).toContain("handedOff=2");
+    expect(line).toContain("aiVerifierCalls=2");
+    expect(line).toContain("dealCandidatesCreated=1");
+    expect(line).toContain("dealsExpired=0");
   });
 });

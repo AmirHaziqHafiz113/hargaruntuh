@@ -140,12 +140,27 @@ export interface WatchProductCandidate {
 export const DEAL_JUDGE_VERDICTS = ["IGNORE", "WATCH", "STRONG_DEAL"] as const;
 export type DealJudgeVerdictLabel = (typeof DEAL_JUDGE_VERDICTS)[number];
 
+/** Step 1 Part 10 — which evidence path established this deal's reference price. Mirrors src/watcher/deal-filter.ts's DealEvidenceType exactly (kept as a separate literal union here, not imported, so this file's own DealJudge contract never depends on the watcher's internal filter module). */
+export const DEAL_JUDGE_EVIDENCE_TYPES = ["OBSERVED_DROP", "RETAILER_REFERENCE"] as const;
+export type DealJudgeEvidenceType = (typeof DEAL_JUDGE_EVIDENCE_TYPES)[number];
+
+/** Step 1 Part 10 — why this candidate is being judged right now. */
+export const DEAL_JUDGE_EVENT_TYPES = ["NEW_DEAL", "PRICE_DROP", "REACTIVATION"] as const;
+export type DealJudgeEventType = (typeof DEAL_JUDGE_EVENT_TYPES)[number];
+
 /**
- * What the AI judge (task item 6) is asked about ONE already-filtered
- * candidate. Every deal-truth fact here (price/discount/savings) was
- * already computed deterministically by deal-filter.ts BEFORE this input
- * is built — the judge only ever receives numbers, never raw HTML or a
- * price it has to derive itself (task item 7).
+ * What the AI judge (task item 6; extended Step 1 Part 10) is asked about
+ * ONE already-filtered candidate. Every deal-truth fact here (price/
+ * discount/savings) was already computed deterministically by
+ * deal-filter.ts BEFORE this input is built — the judge only ever receives
+ * numbers, never raw HTML or a price it has to derive itself (task item 7).
+ *
+ * `previousObservedPrice`/`retailerDisplayedDiscount`/`categoryIfKnown`/
+ * `evidenceType`/`eventType` are Step 1 additions, all OPTIONAL so the
+ * EXISTING no-op judge (deal-judge.ts) and every existing caller/test keep
+ * working completely unchanged — this is a strictly additive extension of
+ * the same interface (Part 3: "existing interface; connect a real DeepSeek
+ * implementation now", never a competing new contract).
  */
 export interface DealJudgeInput {
   product: {
@@ -153,11 +168,17 @@ export interface DealJudgeInput {
     title: string;
     productUrl: string;
     brand: string | null;
+    /** Best-effort category, when known — optional context only, never required for judging. */
+    categoryIfKnown?: string | null;
   };
   currentPrice: number;
   referencePrice: number;
   discountPercent: number;
   savingsAmount: number;
+  /** Cheapskit's own previously observed price for this listing, when one exists — null/omitted for a genuine first observation (cold start). */
+  previousObservedPrice?: number | null;
+  /** The retailer's own displayed "-NN%" badge on the deal hub, if any — a CLAIM, distinct from the deterministically computed `discountPercent`. */
+  retailerDisplayedDiscount?: number | null;
   availability: AvailabilityStatus | null;
   retailer: { sourceId: string; marketplaceSlug: string; name: string };
   provenance: { watchPageUrl: string };
@@ -168,9 +189,14 @@ export interface DealJudgeInput {
    * has no such field at all); a judge implementation MAY use it to weigh
    * merchandising priority (see src/deals/merchandising-priority.ts, reused
    * by run-deal-watch-check.ts), but must never use it to decide whether a
-   * discount is real.
+   * discount is real (Step 1 Part 27: affiliateAvailable=false must never
+   * make a real deal fake).
    */
   affiliateAvailable: boolean;
+  /** Which evidence path qualified this candidate — see src/watcher/deal-filter.ts's DealEvidenceType. */
+  evidenceType?: DealJudgeEvidenceType;
+  /** Why this candidate is being judged right now. */
+  eventType?: DealJudgeEventType;
 }
 
 export interface DealJudgeVerdict {

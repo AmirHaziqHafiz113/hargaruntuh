@@ -69,3 +69,12 @@ export const reviewTiers = [
  * unbounded history into memory.
  */
 export const priceHistoryLookback = 20;
+
+/**
+ * Step 1 Part 9: minimum age (seconds) a website deal candidate must reach
+ * before independent second verification is allowed to run — never
+ * verified/activated from the SAME fetch that first discovered it. Used by
+ * src/deals/website-repository.ts's loadDueWebsiteDealCandidates() and
+ * src/operations/scheduler/run-due-website-deal-verifications.ts.
+ */
+export const WEBSITE_DEAL_MIN_VERIFICATION_AGE_SECONDS = 60;

@@ -7,6 +7,7 @@ import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
 import { AdminPagination } from "@/components/admin/ui/AdminPagination";
 import { parseAdminDealFilters } from "@/lib/admin/deals/filters";
 import { getAdminDealsPage } from "@/lib/admin/deals/queries";
+import { DEFAULT_ADMIN_DEAL_STATUS_FILTER } from "@/lib/admin/deals/types";
 
 export const metadata: Metadata = {
   title: "Admin Deals",
@@ -29,14 +30,17 @@ export default async function AdminDealsPage(props: PageProps<"/admin/deals">) {
 
   const hasActiveFilters =
     filters.query.length > 0 ||
-    filters.status !== "all" ||
+    filters.status !== DEFAULT_ADMIN_DEAL_STATUS_FILTER ||
     filters.management !== "all" ||
     filters.marketplaceSlug !== undefined ||
     filters.minScore !== undefined;
 
   return (
     <div className="space-y-6">
-      <AdminPageHeader title="Deals" description="Every tracked deal record — every status and management source." />
+      <AdminPageHeader
+        title="Deals Worth Publishing"
+        description="Active, AI-verified deals only. Choose “All Statuses” below to see candidates, watched, rejected, and expired deals too."
+      />
 
       <AdminDealFilterForm filters={filters} />
 
@@ -48,7 +52,7 @@ export default async function AdminDealsPage(props: PageProps<"/admin/deals">) {
           message={
             hasActiveFilters
               ? "No deals match these filters."
-              : "No deals recorded yet."
+              : "No active deals right now. Cheapskit will surface them automatically once found."
           }
           clearFiltersHref="/admin/deals"
         />
