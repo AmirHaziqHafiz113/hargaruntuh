@@ -7,6 +7,7 @@
 import "server-only";
 
 import { getDiscoveredPages } from "@/ingestion/adapters/web-crawl/discovery/repository";
+import { isWithinSourceScope } from "@/ingestion/adapters/web-crawl/discovery/url";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { parseWebCrawlConfiguration, WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 
@@ -57,6 +58,52 @@ export async function getAdminDiscoverySource(sourceId: string): Promise<AdminDi
     console.error("[admin-discovery] source lookup threw:", error);
 
     return { status: "error" };
+  }
+}
+
+export interface WebCrawlSourceOption {
+  sourceId: string;
+  name: string;
+}
+
+/**
+ * Active `web-crawl` sources whose configured hostname is in scope for
+ * `hostname` — used by the Watch Diagnostic's "Add to Watcher" (task item 7)
+ * to offer only sources a given URL could actually belong to, without
+ * requiring the admin to already know the source's internal id. Reuses the
+ * same isWithinSourceScope every discovery/registration write path already
+ * uses, never a second hostname-matching rule.
+ */
+export async function listWebCrawlSourcesForHostname(hostname: string): Promise<WebCrawlSourceOption[]> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("data_sources")
+      .select("id, name, configuration")
+      .eq("source_type", WEB_CRAWL_SOURCE_TYPE)
+      .eq("is_active", true);
+
+    if (error) {
+      console.error("[admin-discovery] web-crawl source list failed:", error.message);
+
+      return [];
+    }
+
+    const rows = (data ?? []) as Array<{ id: string; name: string; configuration: unknown }>;
+    const matches: WebCrawlSourceOption[] = [];
+
+    for (const row of rows) {
+      const configuration = parseWebCrawlConfiguration(row.configuration);
+
+      if (configuration && isWithinSourceScope(hostname, configuration.hostname)) {
+        matches.push({ sourceId: row.id, name: row.name });
+      }
+    }
+
+    return matches;
+  } catch (error) {
+    console.error("[admin-discovery] web-crawl source list threw:", error);
+
+    return [];
   }
 }
 

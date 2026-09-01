@@ -125,6 +125,106 @@ export async function upsertDiscoveredPages(
 }
 
 // -----------------------------------------------------------------------------
+// Manual registration ("Add Watch URL")
+// -----------------------------------------------------------------------------
+
+export interface UpsertManualWatchUrlResult {
+  id: string;
+  /** True when no row existed for (data_source_id, normalized_url) before this call. */
+  created: boolean;
+  /** True when a row already existed with a page_type OTHER than 'sale' (e.g. an older watcher run had classified it 'other') and this call promoted it back. */
+  promoted: boolean;
+}
+
+export type UpsertManualWatchUrlOutcome = { status: "ok"; result: UpsertManualWatchUrlResult } | { status: "error" };
+
+interface ExistingPageTypeRow {
+  id: string;
+  page_type: PageType;
+}
+
+/**
+ * The one write behind "Add Watch URL" (src/watcher/register-watch-url.ts).
+ * Called only AFTER the caller has already verified the URL is watchable via
+ * the real safeFetchText -> extractDealPageProductSignals ->
+ * assessDealWatchTarget pipeline — this function itself does no verification,
+ * it only persists the already-verified result.
+ *
+ * Reuses the exact same `(data_source_id, normalized_url)` unique key as
+ * upsertDiscoveredPages, so a URL already known to discovery (regardless of
+ * its current page_type, including 'other') is promoted in place rather than
+ * duplicated. `watch_fingerprint`/`watch_last_changed_at` are explicitly
+ * reset to null so the next scheduler check establishes a clean baseline,
+ * never diffing against stale state from a prior classification.
+ */
+export async function upsertManualWatchUrl(input: {
+  dataSourceId: string;
+  rawUrl: string;
+  normalizedUrl: string;
+}): Promise<UpsertManualWatchUrlOutcome> {
+  const { data: existing, error: existingError } = await supabaseAdmin
+    .from("discovered_pages")
+    .select("id, page_type")
+    .eq("data_source_id", input.dataSourceId)
+    .eq("normalized_url", input.normalizedUrl)
+    .maybeSingle();
+
+  if (existingError) {
+    console.error("[discovery] manual watch-url existence check failed:", existingError.message);
+
+    return { status: "error" };
+  }
+
+  const existingRow = existing as ExistingPageTypeRow | null;
+  // Captured now, before the upsert below — never read from `existingRow`
+  // again afterward, since it is the SAME row this call is about to mutate.
+  const wasCreated = existingRow === null;
+  const wasPromoted = existingRow !== null && existingRow.page_type !== "sale";
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await supabaseAdmin
+    .from("discovered_pages")
+    .upsert(
+      [
+        {
+          data_source_id: input.dataSourceId,
+          url: input.rawUrl,
+          normalized_url: input.normalizedUrl,
+          page_type: "sale",
+          page_type_confidence: 1,
+          page_type_reason: "Manually registered and verified by an admin (Add Watch URL).",
+          discovery_status: "discovered",
+          discovery_method: "manual",
+          discovered_from: null,
+          robots_allowed: null,
+          watch_fingerprint: null,
+          watch_last_changed_at: null,
+          last_discovered_at: nowIso,
+          updated_at: nowIso,
+        },
+      ],
+      { onConflict: "data_source_id,normalized_url" }
+    )
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    console.error("[discovery] manual watch-url upsert failed:", error?.message ?? "no row returned");
+
+    return { status: "error" };
+  }
+
+  return {
+    status: "ok",
+    result: {
+      id: (data as { id: string }).id,
+      created: wasCreated,
+      promoted: wasPromoted,
+    },
+  };
+}
+
+// -----------------------------------------------------------------------------
 // Read
 // -----------------------------------------------------------------------------
 

@@ -11,8 +11,8 @@ export type PageType = (typeof PAGE_TYPES)[number];
 export const DISCOVERY_STATUSES = ["discovered", "blocked", "error"] as const;
 export type DiscoveryStatus = (typeof DISCOVERY_STATUSES)[number];
 
-/** Matches `discovered_pages_discovery_method_check`. */
-export const DISCOVERY_METHODS = ["root", "sitemap", "link"] as const;
+/** Matches `discovered_pages_discovery_method_check`. `manual` is never produced by the discovery crawl itself — only by src/watcher/register-watch-url.ts's "Add Watch URL" admin action. */
+export const DISCOVERY_METHODS = ["root", "sitemap", "link", "manual"] as const;
 export type DiscoveryMethod = (typeof DISCOVERY_METHODS)[number];
 
 /** Pure URL-evidence classification result — see classify.ts. Never a claim about the page's actual content, since Phase 2 never fetches/parses a candidate page beyond the small set used for HTML link discovery itself. */

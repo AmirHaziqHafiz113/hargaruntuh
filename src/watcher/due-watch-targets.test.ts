@@ -156,3 +156,20 @@ describe("loadDueWatchTargets — skips non-matching rows (task item 12)", () =>
     expect(fromSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("loadDueWatchTargets — a page registered via Add Watch URL is picked up automatically (task item 8)", () => {
+  it("returns a row with discovery_method='manual' as a due target, with no scheduler changes required — eligibility never depends on discovery_method", async () => {
+    const manuallyRegisteredRow = { ...SALE_ROW, discovery_method: "manual" };
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "discovered_pages") return mockDiscoveredPagesQuery([manuallyRegisteredRow]);
+      if (table === "marketplaces") return mockMarketplacesQuery([{ id: "marketplace-1", slug: "senheng", name: "Senheng" }]);
+      throw new Error(`unexpected table ${table}`);
+    });
+
+    const result = await loadDueWatchTargets(new Date("2026-01-01T00:00:00Z"), 3);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].target).toEqual({ discoveredPageId: "page-1", url: SALE_ROW.url, normalizedUrl: SALE_ROW.normalized_url });
+  });
+});

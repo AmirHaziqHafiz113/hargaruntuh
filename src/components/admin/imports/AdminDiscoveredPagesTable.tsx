@@ -15,6 +15,7 @@ const DISCOVERY_METHOD_LABEL: Record<DiscoveryMethod, string> = {
   root: "Root",
   sitemap: "Sitemap",
   link: "Link",
+  manual: "Manual (Add Watch URL)",
 };
 
 const DISCOVERY_STATUS_LABEL: Record<DiscoveryStatus, string> = {

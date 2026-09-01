@@ -20,6 +20,8 @@ interface FakeRow {
   next_check_at: string | null;
   created_at: string;
   updated_at: string;
+  watch_fingerprint?: string | null;
+  watch_last_changed_at?: string | null;
 }
 
 const { fromSpy, store } = vi.hoisted(() => ({
@@ -29,7 +31,7 @@ const { fromSpy, store } = vi.hoisted(() => ({
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
-import { getDiscoveredPages, markDiscoveryChecked, upsertDiscoveredPages } from "./repository";
+import { getDiscoveredPages, markDiscoveryChecked, upsertDiscoveredPages, upsertManualWatchUrl } from "./repository";
 
 type Filter = (row: FakeRow) => boolean;
 
@@ -41,10 +43,16 @@ function createQueryBuilder() {
   let range: [number, number] | null = null;
   let upsertRows: Array<Record<string, unknown>> | null = null;
   let updatePayload: Record<string, unknown> | null = null;
+  let selectAfterUpsert = false;
 
   const builder = {
     select(_fields: string, options?: { count?: string; head?: boolean }) {
-      countOptions = options ?? null;
+      if (upsertRows) {
+        selectAfterUpsert = true;
+      } else {
+        countOptions = options ?? null;
+      }
+
       return builder;
     },
     eq(column: string, value: unknown) {
@@ -95,10 +103,24 @@ function createQueryBuilder() {
         }
       }
     },
+    maybeSingle() {
+      const result = execute() as { data?: unknown; error: unknown };
+      const rows = Array.isArray(result.data) ? result.data : [];
+
+      return Promise.resolve({ data: rows[0] ?? null, error: result.error ?? null });
+    },
+    single() {
+      const result = execute() as { data?: unknown; error: unknown };
+      const rows = Array.isArray(result.data) ? result.data : [];
+
+      return Promise.resolve({ data: rows[0] ?? null, error: result.error ?? null });
+    },
   };
 
   function execute(): unknown {
     if (upsertRows) {
+      const affected: FakeRow[] = [];
+
       for (const row of upsertRows) {
         const existing = store.rows.find(
           (r) => r.data_source_id === row.data_source_id && r.normalized_url === row.normalized_url
@@ -106,21 +128,24 @@ function createQueryBuilder() {
 
         if (existing) {
           Object.assign(existing, row);
+          affected.push(existing);
         } else {
           const nowIso = new Date().toISOString();
-
-          store.rows.push({
+          const inserted = {
             id: `page-${store.nextId++}`,
             first_discovered_at: nowIso,
             created_at: nowIso,
             last_checked_at: null,
             next_check_at: null,
             ...row,
-          } as FakeRow);
+          } as FakeRow;
+
+          store.rows.push(inserted);
+          affected.push(inserted);
         }
       }
 
-      return { error: null };
+      return selectAfterUpsert ? { data: affected, error: null } : { error: null };
     }
 
     if (updatePayload) {
@@ -306,6 +331,107 @@ describe("getDiscoveredPages", () => {
 
     expect(result.status === "ok" && result.pages).toHaveLength(1);
     expect(result.status === "ok" && result.pages[0].url).toBe("https://www.example.com/a");
+  });
+});
+
+describe("upsertManualWatchUrl — Add Watch URL registration/promotion (task items 3/4)", () => {
+  it("creates a new page_type='sale' row, discovery_method='manual', for a URL not seen before", async () => {
+    const outcome = await upsertManualWatchUrl({
+      dataSourceId: "source-1",
+      rawUrl: "https://www.example.com/hot-deals/",
+      normalizedUrl: "https://www.example.com/hot-deals/",
+    });
+
+    expect(outcome.status).toBe("ok");
+    if (outcome.status !== "ok") return;
+
+    expect(outcome.result.created).toBe(true);
+    expect(outcome.result.promoted).toBe(false);
+    expect(store.rows).toHaveLength(1);
+    expect(store.rows[0]).toMatchObject({
+      page_type: "sale",
+      discovery_status: "discovered",
+      discovery_method: "manual",
+      watch_fingerprint: null,
+      watch_last_changed_at: null,
+    });
+  });
+
+  it("promotes an existing page_type='other' row back to 'sale' instead of duplicating it", async () => {
+    await upsertDiscoveredPages("source-1", [
+      candidate({
+        normalizedUrl: "https://www.example.com/hot-deals/",
+        classification: { pageType: "other", confidence: 0.4, reason: "no clear signal" },
+      }),
+    ]);
+    expect(store.rows).toHaveLength(1);
+
+    const outcome = await upsertManualWatchUrl({
+      dataSourceId: "source-1",
+      rawUrl: "https://www.example.com/hot-deals/",
+      normalizedUrl: "https://www.example.com/hot-deals/",
+    });
+
+    expect(outcome.status).toBe("ok");
+    if (outcome.status !== "ok") return;
+
+    expect(outcome.result.created).toBe(false);
+    expect(outcome.result.promoted).toBe(true);
+    expect(store.rows).toHaveLength(1);
+    expect(store.rows[0].page_type).toBe("sale");
+  });
+
+  it("resets a stale watch_fingerprint/watch_last_changed_at from a prior registration to null", async () => {
+    await upsertManualWatchUrl({
+      dataSourceId: "source-1",
+      rawUrl: "https://www.example.com/hot-deals/",
+      normalizedUrl: "https://www.example.com/hot-deals/",
+    });
+    store.rows[0].watch_fingerprint = "stale-fingerprint";
+    store.rows[0].watch_last_changed_at = "2026-01-01T00:00:00.000Z";
+
+    const outcome = await upsertManualWatchUrl({
+      dataSourceId: "source-1",
+      rawUrl: "https://www.example.com/hot-deals/",
+      normalizedUrl: "https://www.example.com/hot-deals/",
+    });
+
+    expect(outcome.status).toBe("ok");
+    expect(store.rows).toHaveLength(1);
+    expect(store.rows[0].watch_fingerprint).toBeNull();
+    expect(store.rows[0].watch_last_changed_at).toBeNull();
+  });
+
+  it("is idempotent: registering the same URL twice never produces a duplicate row", async () => {
+    await upsertManualWatchUrl({
+      dataSourceId: "source-1",
+      rawUrl: "https://www.example.com/hot-deals/",
+      normalizedUrl: "https://www.example.com/hot-deals/",
+    });
+    const secondOutcome = await upsertManualWatchUrl({
+      dataSourceId: "source-1",
+      rawUrl: "https://www.example.com/hot-deals/",
+      normalizedUrl: "https://www.example.com/hot-deals/",
+    });
+
+    expect(secondOutcome.status).toBe("ok");
+    if (secondOutcome.status !== "ok") return;
+
+    expect(secondOutcome.result.created).toBe(false);
+    expect(secondOutcome.result.promoted).toBe(false);
+    expect(store.rows).toHaveLength(1);
+  });
+
+  it("never writes to products/merchants/listings/price_history", async () => {
+    await upsertManualWatchUrl({
+      dataSourceId: "source-1",
+      rawUrl: "https://www.example.com/hot-deals/",
+      normalizedUrl: "https://www.example.com/hot-deals/",
+    });
+
+    for (const call of fromSpy.mock.calls) {
+      expect(call[0]).toBe("discovered_pages");
+    }
   });
 });
 

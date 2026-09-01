@@ -10,6 +10,7 @@
  * a Server Action is its own entry point.
  */
 
+import { listWebCrawlSourcesForHostname } from "@/lib/admin/retailers/discovery-queries";
 import { requireAdmin } from "@/lib/auth/admin";
 import { inspectWatchPage } from "@/watcher/inspect-watch-page";
 
@@ -31,5 +32,19 @@ export async function inspectWatchPageAction(
 
   const result = await inspectWatchPage(rawUrl.trim());
 
-  return { status: "ok", result };
+  if (result.status !== "ok" || !result.qualification.watchable) {
+    return { status: "ok", result, watchTargetSources: [] };
+  }
+
+  let hostname: string | null = null;
+
+  try {
+    hostname = new URL(result.finalUrl).hostname;
+  } catch {
+    hostname = null;
+  }
+
+  const watchTargetSources = hostname ? await listWebCrawlSourcesForHostname(hostname) : [];
+
+  return { status: "ok", result, watchTargetSources };
 }

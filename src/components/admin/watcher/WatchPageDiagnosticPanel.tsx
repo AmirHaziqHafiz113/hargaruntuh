@@ -2,6 +2,9 @@
 
 import { useActionState } from "react";
 
+import { addWatchUrlFromDiagnosticAction } from "@/lib/admin/retailers/watch-url-actions";
+import { IDLE_ADD_WATCH_URL_STATE } from "@/lib/admin/retailers/watch-url-types";
+import type { WebCrawlSourceOption } from "@/lib/admin/retailers/discovery-queries";
 import { inspectWatchPageAction } from "@/lib/admin/watcher/diagnostic-actions";
 import { IDLE_WATCH_PAGE_DIAGNOSTIC_STATE } from "@/lib/admin/watcher/diagnostic-types";
 import type { WatchPageDiagnosticResult } from "@/watcher/inspect-watch-page";
@@ -56,8 +59,66 @@ export function WatchPageDiagnosticPanel() {
 
       {state.status === "error" ? <p className="text-sm text-danger-600">{state.message}</p> : null}
 
-      {state.status === "ok" ? <WatchPageDiagnosticReport result={state.result} /> : null}
+      {state.status === "ok" ? (
+        <>
+          <WatchPageDiagnosticReport result={state.result} />
+          {state.result.status === "ok" && state.result.qualification.watchable ? (
+            <AddToWatcherSection url={state.result.finalUrl} sources={state.watchTargetSources} />
+          ) : null}
+        </>
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * Shown only when the diagnostic's own result is Qualification = Watchable
+ * (task item 7). Delegates straight to registerWatchUrl via
+ * addWatchUrlFromDiagnosticAction — no separate verification logic here, the
+ * click below re-runs the SAME real pipeline this diagnostic just did.
+ */
+function AddToWatcherSection({ url, sources }: { url: string; sources: WebCrawlSourceOption[] }) {
+  const [state, formAction, isPending] = useActionState(addWatchUrlFromDiagnosticAction, IDLE_ADD_WATCH_URL_STATE);
+
+  if (sources.length === 0) {
+    return (
+      <p className="text-xs text-ink-400">
+        No active website source found for this domain — add it as a source first, then Add to Watcher.
+      </p>
+    );
+  }
+
+  return (
+    <form action={formAction} className="flex flex-wrap items-center gap-2 rounded-lg border border-line/60 p-3">
+      <input type="hidden" name="url" value={url} />
+      <label className="text-xs text-ink-500" htmlFor="watch-target-source">
+        Add to Watcher for
+      </label>
+      <select
+        id="watch-target-source"
+        name="sourceId"
+        defaultValue={sources[0]?.sourceId}
+        className="h-8 rounded-lg border border-line px-2 text-xs"
+      >
+        {sources.map((source) => (
+          <option key={source.sourceId} value={source.sourceId}>
+            {source.name}
+          </option>
+        ))}
+      </select>
+      <button
+        type="submit"
+        disabled={isPending}
+        className="inline-flex h-8 items-center justify-center rounded-lg bg-brand-500 px-3 text-xs font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
+      >
+        {isPending ? "Adding..." : "Add to Watcher"}
+      </button>
+
+      {state.status === "error" ? <p className="w-full text-xs text-danger-600">{state.message}</p> : null}
+      {state.status === "ok" ? (
+        <p className="w-full text-xs text-save-700">Watch page added. It will be checked automatically.</p>
+      ) : null}
+    </form>
   );
 }
 
