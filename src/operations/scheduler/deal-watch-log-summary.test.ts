@@ -31,7 +31,6 @@ function outcome(overrides: Partial<DealWatchTargetOutcome> = {}): DealWatchTarg
     aiVerifierRetryDeferred: 0,
     noIngestibleListing: 0,
     factualIngestionFailed: 0,
-    listingLookupFailed: 0,
     manualTakeover: 0,
     dealCandidatesCreated: 1,
     dealsExpired: 0,
@@ -79,7 +78,6 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
     expect(line).toContain("aiVerifierRetryDeferred=0");
     expect(line).toContain("noIngestibleListing=0");
     expect(line).toContain("factualIngestionFailed=0");
-    expect(line).toContain("listingLookupFailed=0");
     expect(line).toContain("manualTakeover=0");
     expect(line).toContain("dealCandidatesCreated=1");
     expect(line).toContain("dealsExpired=0");
@@ -137,11 +135,10 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
   });
 
   it("reports the post-filter visibility counters even when zero — no silent, uncounted early exit", () => {
-    const line = formatDealWatchTargetLogLine(outcome({ noIngestibleListing: 1, factualIngestionFailed: 1, listingLookupFailed: 1, manualTakeover: 1 }));
+    const line = formatDealWatchTargetLogLine(outcome({ noIngestibleListing: 1, factualIngestionFailed: 1, manualTakeover: 1 }));
 
     expect(line).toContain("noIngestibleListing=1");
     expect(line).toContain("factualIngestionFailed=1");
-    expect(line).toContain("listingLookupFailed=1");
     expect(line).toContain("manualTakeover=1");
   });
 });
@@ -179,7 +176,6 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
       aiVerifierRetryDeferred: 1,
       noIngestibleListing: 0,
       factualIngestionFailed: 0,
-      listingLookupFailed: 0,
       manualTakeover: 0,
       dealCandidatesCreated: 1,
       dealsExpired: 0,

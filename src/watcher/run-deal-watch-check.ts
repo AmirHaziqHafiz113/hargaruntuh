@@ -64,7 +64,6 @@ export interface DealWatchCheckSummary {
   /** Production-diagnosis follow-up (post-filter visibility gap) — see process-watch-target.ts's ProcessWatchTargetResult for exactly what each counts. */
   noIngestibleListing: number;
   factualIngestionFailed: number;
-  listingLookupFailed: number;
   manualTakeover: number;
   /** Website deal candidates created/refreshed across every watch page this source has. */
   dealCandidatesCreated: number;
@@ -96,7 +95,6 @@ function emptySummary(): DealWatchCheckSummary {
     aiVerifierRetryDeferred: 0,
     noIngestibleListing: 0,
     factualIngestionFailed: 0,
-    listingLookupFailed: 0,
     manualTakeover: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
@@ -143,7 +141,6 @@ export async function runDealWatchCheck(
     summary.aiVerifierRetryDeferred += result.aiVerifierRetryDeferred ?? 0;
     summary.noIngestibleListing += result.noIngestibleListing ?? 0;
     summary.factualIngestionFailed += result.factualIngestionFailed ?? 0;
-    summary.listingLookupFailed += result.listingLookupFailed ?? 0;
     summary.manualTakeover += result.manualTakeover ?? 0;
     summary.dealCandidatesCreated += result.dealCandidatesCreated;
     summary.dealsExpired += result.dealsExpired;

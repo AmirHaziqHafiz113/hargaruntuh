@@ -41,26 +41,22 @@ export async function findListingIdByProductUrl(productUrl: string): Promise<str
   }
 }
 
-export interface ListingForAiVerification {
-  id: string;
-  /** Already validated (see parseAiVerificationState's own migration-safety doc) — null covers "never verified", "column default '{}'", and "malformed/legacy state" identically. */
-  aiVerification: AiVerificationState | null;
-}
-
 /**
- * ONE read for both the listing id AND its prior AI-verification state
- * (Step 1 Verifier-hardening follow-up 2) — used by
- * createVerifiedWebsiteDealCandidate() in place of a bare id lookup, so the
- * dedupe decision is made from the SAME row read, never a second query that
- * could observe a different moment in time. Never throws; degrades to null
- * (treated as "listing not found yet") on any failure.
+ * Reads one listing's prior AI-verification state BY ID (production-
+ * diagnosis follow-up: "avoid persist -> fragile second URL lookup" —
+ * persistNormalizedListingObservation() already returns the listing id
+ * directly, so this reads by that id rather than re-deriving it from
+ * product_url). Never throws; degrades to null (treated as "no prior
+ * verification") on any failure — see parseAiVerificationState's own
+ * migration-safety doc for why '{}', a missing row, and a malformed value
+ * are all indistinguishable to the caller.
  */
-export async function findListingForAiVerification(productUrl: string): Promise<ListingForAiVerification | null> {
+export async function loadListingAiVerificationById(listingId: string): Promise<AiVerificationState | null> {
   try {
-    const { data, error } = await supabaseAdmin.from("listings").select("id, ai_verification").eq("product_url", productUrl).maybeSingle();
+    const { data, error } = await supabaseAdmin.from("listings").select("ai_verification").eq("id", listingId).maybeSingle();
 
     if (error) {
-      console.error("[deals] findListingForAiVerification failed:", error.message);
+      console.error("[deals] loadListingAiVerificationById failed:", error.message);
 
       return null;
     }
@@ -69,11 +65,9 @@ export async function findListingForAiVerification(productUrl: string): Promise<
       return null;
     }
 
-    const row = data as { id: string; ai_verification: unknown };
-
-    return { id: row.id, aiVerification: parseAiVerificationState(row.ai_verification) };
+    return parseAiVerificationState((data as { ai_verification: unknown }).ai_verification);
   } catch (error) {
-    console.error("[deals] findListingForAiVerification threw:", error);
+    console.error("[deals] loadListingAiVerificationById threw:", error);
 
     return null;
   }

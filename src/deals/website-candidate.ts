@@ -14,13 +14,24 @@
  * persisted `listings.ai_verification` state (Verifier-hardening follow-up
  * 2). Flow ("CODE HANDLES FACTS, AI HANDLES MEANING"):
  *
- *   handOffDealWatchCandidates() (EXISTING, reused verbatim — writes
- *     listings/price_history) FIRST, unconditionally, for every candidate
- *     that reaches here with a price-observable listing (Part 7: factual
- *     ingestion is never gated on AI, and keeps building price_history even
- *     when the verdict below ends up UNCERTAIN/INVALID/unavailable) ->
- *   findListingForAiVerification() — ONE read of the just-ingested listing's
- *     id AND its PRIOR ai_verification state (never re-derived from
+ *   persistNormalizedListingObservation() (src/ingestion/observe-listing.ts
+ *     — the SAME validate/resolve/persist primitives runIngestion() itself
+ *     uses, reused verbatim, but WITHOUT an `import_runs` row) FIRST,
+ *     unconditionally, for every candidate that reaches here with a
+ *     price-observable listing (Part 7: factual ingestion is never gated on
+ *     AI, and keeps building price_history even when the verdict below ends
+ *     up UNCERTAIN/INVALID/unavailable) — production-diagnosis follow-up
+ *     (ingestion-orchestration boundary): the watcher observes one product
+ *     per call, continuously, every minute; creating a whole source-level
+ *     `import_runs` row per product collided with
+ *     `import_runs_one_inflight_per_source` (0007_import_overlap_guard.sql)
+ *     the moment more than one call for the same retailer overlapped or a
+ *     prior run was ever left stuck — a batch/feed-import concern this
+ *     continuous per-product path never needed in the first place. On
+ *     success this returns the listing id DIRECTLY, so no separate
+ *     product-URL lookup is needed or possible to fail ->
+ *   loadListingAiVerificationById() — reads the SAME listing's PRIOR
+ *     ai_verification state BY THAT ID (never re-derived from
  *     current_price/original_price/stock_status — those are factual
  *     columns, a completely separate concern from what AI already decided;
  *     see ai-verification-state.ts's own doc) -> compute this observation's
@@ -61,6 +72,7 @@ import "server-only";
 import { getAiDealVerifierMinConfidence, getAiVerifierInvalidRetryHours, getAiVerifierUnavailableRetryMinutes, getAiVerifierUncertainRetryHours } from "@/ai/deal-verifier/config";
 import type { DealVerifier, DealVerifierInput } from "@/ai/deal-verifier/types";
 import type { CurrentPriceEvidence, ReferencePriceEvidence } from "@/ingestion/adapters/web-crawl/types";
+import { persistNormalizedListingObservation, type ListingObservationErrorCode } from "@/ingestion/observe-listing";
 import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerprint";
 import type { DebugSampleBudget } from "@/watcher/debug-sample-budget";
 import type { DealJudgeEventType } from "@/watcher/types";
@@ -68,9 +80,8 @@ import type { DealJudgeEventType } from "@/watcher/types";
 import { buildAiVerificationState, evaluateAiVerifierEligibility, type AiVerificationState, type AiVerifierPersistedVerdict } from "./ai-verification-state";
 import { DEAL_ALGORITHM_VERSION } from "./config";
 import { expireDeal, findExistingDeal, upsertQualifyingDeal } from "./repository";
-import { findListingForAiVerification, findListingIdByProductUrl, patchDealReason, refreshDealFacts, saveListingAiVerification } from "./website-repository";
+import { findListingIdByProductUrl, loadListingAiVerificationById, patchDealReason, refreshDealFacts, saveListingAiVerification } from "./website-repository";
 import type { DealEvidenceType } from "@/watcher/deal-filter";
-import { handOffDealWatchCandidates } from "@/watcher/handoff";
 import type { DealWatchRetailerContext, WatchProductCandidate } from "@/watcher/types";
 
 export interface CreateVerifiedWebsiteDealCandidateInput {
@@ -106,13 +117,16 @@ export type CreateVerifiedWebsiteDealCandidateResult =
   | { status: "manual_takeover" }
   /**
    * Production-diagnosis follow-up (ingestion visibility gap) — `code` is
-   * the same IngestionErrorCode the ingestion engine itself already records
-   * in `import_errors.error_code` (src/ingestion/types.ts); `reason` is its
-   * short, safe-to-log message (e.g. the exact validation issues). Never a
-   * raw Supabase error object, never the full listing payload.
+   * persistNormalizedListingObservation()'s own ListingObservationErrorCode
+   * (src/ingestion/observe-listing.ts); `reason` is its short, safe-to-log
+   * message (e.g. the exact validation issues). Never a raw Supabase error
+   * object, never the full listing payload. There is no separate
+   * "listing_lookup_failed" status anymore: a successful observation
+   * returns its listing id directly, so no second URL-based lookup step
+   * exists to fail (production-diagnosis follow-up, ingestion-orchestration
+   * boundary, Part 9).
    */
-  | { status: "ingestion_failed"; code: string; reason: string }
-  | { status: "listing_lookup_failed" };
+  | { status: "ingestion_failed"; code: ListingObservationErrorCode; reason: string };
 
 /**
  * Bounded, SAFE sample of one real DealVerifier decision (verifier-
@@ -139,42 +153,37 @@ function logVerifierDecisionSample(
 }
 
 /**
- * Maps the ingestion engine's own IngestionErrorCode (src/ingestion/
- * types.ts, already recorded verbatim in `import_errors.error_code`) to a
- * short human-readable pipeline stage — never a new error taxonomy, just a
- * coarser grouping of the SAME codes for a quick "where did this fail"
- * read at a glance.
+ * Maps persistNormalizedListingObservation()'s own ListingObservationErrorCode
+ * (src/ingestion/observe-listing.ts) to a short human-readable pipeline
+ * stage — never a new error taxonomy, just a coarser label for a quick
+ * "where did this fail" read at a glance. Narrower than the old
+ * IngestionErrorCode mapping (production-diagnosis follow-up, ingestion-
+ * orchestration boundary, Part 19): once factual observation no longer
+ * runs through runIngestion() at all, "run"/"normalize"/adapter-load-level
+ * failures are no longer possible states here — there is no adapter, no
+ * `import_runs` row, and no per-item normalize step (the watcher's listing
+ * is already normalized before this is ever called).
  */
-function stageForIngestionErrorCode(code: string): string {
+function stageForListingObservationErrorCode(code: ListingObservationErrorCode): string {
   switch (code) {
-    case "normalize_failed":
-      return "normalize";
     case "validation_failed":
       return "validation";
     case "unknown_marketplace":
       return "marketplace";
     case "persist_failed":
       return "persist";
-    case "source_not_found":
-    case "source_inactive":
-    case "load_failed":
-    case "run_failed":
-      return "run";
-    default:
-      return "unknown";
   }
 }
 
 /**
- * Bounded, SAFE sample of one real ingestion failure (production-diagnosis
- * follow-up, Part 2) — the narrow reason handOffDealWatchCandidates()/
- * runIngestion() already computed (src/ingestion/ingest.ts's own
- * IngestionIssue), never a raw Supabase error object, never the full
- * listing payload, never raw HTML.
+ * Bounded, SAFE sample of one real factual-observation failure (production-
+ * diagnosis follow-up, Part 2/19) — the narrow reason
+ * persistNormalizedListingObservation() already computed, never a raw
+ * Supabase error object, never the full listing payload, never raw HTML.
  */
 function logWebsiteIngestionFailureSample(
   candidate: WatchProductCandidate,
-  detail: { stage: string; code: string; reason: string }
+  detail: { stage: string; code: ListingObservationErrorCode; reason: string }
 ): void {
   console.log("[website-ingestion] failed", {
     title: candidate.title,
@@ -242,54 +251,43 @@ export async function createVerifiedWebsiteDealCandidate(
     return { status: "no_listing" };
   }
 
-  // Verifier-hardening follow-up Part 7/8: CODE handles facts, AI handles
-  // meaning. A real, price-observable detail-page observation is persisted
-  // through the EXISTING ingestion engine unconditionally, before AI ever
+  // Verifier-hardening follow-up Part 7/8 + ingestion-orchestration boundary
+  // follow-up: CODE handles facts, AI handles meaning. A real, price-
+  // observable detail-page observation is persisted through the shared
+  // normalized-listing persistence boundary UNCONDITIONALLY, before AI ever
   // runs — this does not create a candidate/active deal by itself (that
   // still requires a VERIFIED verdict below), it only records the factual
-  // product/listing/price_history observation exactly as any other source
-  // already does. Failure here still ends the whole call (no verifier call
-  // wasted on a listing that never actually got recorded).
-  const ingestionResult = await handOffDealWatchCandidates({ sourceSlug: input.context.sourceSlug }, [candidate.listing]);
+  // product/listing/price_history observation. Deliberately NOT
+  // runIngestion(): that engine's `import_runs` row + one-inflight-per-
+  // source lock (0007_import_overlap_guard.sql) exist for a batch/feed
+  // import, not a continuous per-product observation — see this module's
+  // own top-of-file doc. Failure here still ends the whole call (no
+  // verifier call wasted on a listing that never actually got recorded),
+  // and — unlike the old handoff — a success here returns the listing id
+  // DIRECTLY, so no separate URL-based lookup step exists to fail.
+  const observation = await persistNormalizedListingObservation(candidate.listing);
 
-  if (!ingestionResult || ingestionResult.processed === 0) {
-    // Production-diagnosis follow-up (Part 2): handOffDealWatchCandidates()
-    // -> runIngestion() already computes a narrow, typed reason for every
-    // rejected item (or a run-level failure) — surface THAT verbatim rather
-    // than the previous bare "ingestion_failed" with no further detail.
-    // `errors[0]` is the right (and only) one to read here: this call site
-    // always hands runIngestion exactly one item, so at most one item-level
-    // issue can exist, and a run-level failure (e.g. source_not_found)
-    // populates the same array the identical way.
-    const firstError = ingestionResult?.errors[0] ?? null;
-    const code = firstError?.code ?? "run_failed";
-    const reason = firstError?.message ?? (ingestionResult ? `ingestion run ended with status "${ingestionResult.status}"` : "handOffDealWatchCandidates returned no result");
-
+  if (!observation.ok) {
     if (input.preCallExitBudget?.canSample()) {
-      logWebsiteIngestionFailureSample(candidate, { stage: stageForIngestionErrorCode(code), code, reason });
+      logWebsiteIngestionFailureSample(candidate, {
+        stage: stageForListingObservationErrorCode(observation.code),
+        code: observation.code,
+        reason: observation.reason,
+      });
       input.preCallExitBudget.recordSample();
     }
 
-    return { status: "ingestion_failed", code, reason };
+    return { status: "ingestion_failed", code: observation.code, reason: observation.reason };
   }
 
-  // Verifier-hardening follow-up 2 — ONE read for both the listing id and
-  // its PRIOR ai_verification state, never a bare id lookup: factual price
-  // persistence (above) and AI-decision persistence are separate concerns,
-  // and this is the read that keeps them separate (see this module's own
-  // doc, "VERY IMPORTANT ORDERING" in the task this shipped under).
-  const listing = await findListingForAiVerification(candidate.productUrl);
+  const listingId = observation.listingId;
 
-  if (!listing) {
-    if (input.preCallExitBudget?.canSample()) {
-      logPreCallExitSample(candidate, "listing_lookup_failed", false, null, null, null);
-      input.preCallExitBudget.recordSample();
-    }
-
-    return { status: "listing_lookup_failed" };
-  }
-
-  const { id: listingId, aiVerification: priorState } = listing;
+  // Verifier-hardening follow-up 2 — reads the SAME listing's PRIOR
+  // ai_verification state BY ID (never re-derived from current_price/
+  // original_price/stock_status — those are factual columns, a completely
+  // separate concern from what AI already decided; see ai-verification-
+  // state.ts's own doc).
+  const priorState = await loadListingAiVerificationById(listingId);
 
   // Part 6 evidence-type override: Path A ("OBSERVED_DROP") means the
   // "reference" the filter actually qualified against was Cheapskit's OWN

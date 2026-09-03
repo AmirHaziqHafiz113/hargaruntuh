@@ -5,9 +5,9 @@ const { fromSpy } = vi.hoisted(() => ({ fromSpy: vi.fn() }));
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
 import {
-  findListingForAiVerification,
   findListingIdByProductUrl,
   loadDueWebsiteDealCandidates,
+  loadListingAiVerificationById,
   patchDealReason,
   refreshDealFacts,
   rejectDealAsNotWorthPublishing,
@@ -51,33 +51,33 @@ const VALID_STATE: AiVerificationState = {
   model: "deepseek-v4-flash",
 };
 
-describe("findListingForAiVerification", () => {
-  it("returns the id and a parsed prior AI verification state", async () => {
+describe("loadListingAiVerificationById", () => {
+  it("returns the parsed prior AI verification state", async () => {
     fromSpy.mockReturnValue({
-      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: "listing-1", ai_verification: VALID_STATE }, error: null }) }) }),
+      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { ai_verification: VALID_STATE }, error: null }) }) }),
     });
 
-    await expect(findListingForAiVerification("https://x.com/p/1")).resolves.toEqual({ id: "listing-1", aiVerification: VALID_STATE });
+    await expect(loadListingAiVerificationById("listing-1")).resolves.toEqual(VALID_STATE);
   });
 
   it("treats the column default '{}' as no prior AI verification, never a crash", async () => {
     fromSpy.mockReturnValue({
-      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: "listing-1", ai_verification: {} }, error: null }) }) }),
+      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { ai_verification: {} }, error: null }) }) }),
     });
 
-    await expect(findListingForAiVerification("https://x.com/p/1")).resolves.toEqual({ id: "listing-1", aiVerification: null });
+    await expect(loadListingAiVerificationById("listing-1")).resolves.toBeNull();
   });
 
-  it("returns null when the listing does not exist yet", async () => {
+  it("returns null when the listing does not exist", async () => {
     fromSpy.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }) }) });
 
-    await expect(findListingForAiVerification("https://x.com/p/missing")).resolves.toBeNull();
+    await expect(loadListingAiVerificationById("listing-missing")).resolves.toBeNull();
   });
 
   it("degrades to null on a query error, never throws", async () => {
     fromSpy.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) });
 
-    await expect(findListingForAiVerification("https://x.com/p/1")).resolves.toBeNull();
+    await expect(loadListingAiVerificationById("listing-1")).resolves.toBeNull();
   });
 });
 

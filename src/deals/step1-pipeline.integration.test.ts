@@ -207,22 +207,23 @@ const fakes = vi.hoisted(() => {
   }
 
   /**
-   * Mirrors website-repository.ts's real findListingForAiVerification — ONE
-   * read for id + prior ai_verification. The fake never writes anything
-   * except a well-formed state via saveListingAiVerification below (or
-   * `null`, the "never verified" starting value mirroring the real
-   * column's '{}' default), so no defensive re-parsing is needed here —
-   * that defensive behavior itself is covered by ai-verification-
-   * state.test.ts's own dedicated unit tests.
+   * Mirrors website-repository.ts's real loadListingAiVerificationById — ONE
+   * read of the prior ai_verification state by listing id, the id
+   * persistNormalizedListingObservation() itself already returned. The fake
+   * never writes anything except a well-formed state via
+   * saveListingAiVerification below (or `null`, the "never verified"
+   * starting value mirroring the real column's '{}' default), so no
+   * defensive re-parsing is needed here — that defensive behavior itself is
+   * covered by ai-verification-state.test.ts's own dedicated unit tests.
    */
-  function findListingForAiVerification(productUrl: string) {
-    const listing = store.listings.find((l) => l.productUrl === productUrl);
+  function loadListingAiVerificationById(listingId: string) {
+    const listing = store.listings.find((l) => l.id === listingId);
 
     if (!listing) {
       return Promise.resolve(null);
     }
 
-    return Promise.resolve({ id: listing.id, aiVerification: listing.aiVerification });
+    return Promise.resolve(listing.aiVerification);
   }
 
   function saveListingAiVerification(listingId: string, state: unknown) {
@@ -277,45 +278,33 @@ const fakes = vi.hoisted(() => {
     return Promise.resolve();
   }
 
-  /** Mirrors createVerifiedWebsiteDealCandidate()'s own ingestion handoff — creates/updates a listing from a NormalizedListing, never touches `deals`. */
-  function handOffDealWatchCandidates(_target: { sourceSlug: string }, normalizedListings: Array<{ productUrl: string; externalProductId: string; title: string; currentPrice: number; currency: string }>) {
-    if (normalizedListings.length === 0) {
-      return Promise.resolve(null);
+  /** Mirrors createVerifiedWebsiteDealCandidate()'s own persistence boundary (src/ingestion/observe-listing.ts) — creates/updates ONE listing from a NormalizedListing, never touches `deals`, never an import_runs row. */
+  function persistNormalizedListingObservation(nl: { productUrl: string; externalProductId: string; title: string; currentPrice: number; currency: string }) {
+    let listing = store.listings.find((l) => l.productUrl === nl.productUrl);
+    let created = false;
+    let priceChanged = false;
+
+    if (!listing) {
+      listing = {
+        id: nextId("listing"),
+        productUrl: nl.productUrl,
+        externalProductId: nl.externalProductId,
+        title: nl.title,
+        currentPrice: nl.currentPrice,
+        currency: nl.currency,
+        isActive: true,
+        aiVerification: null,
+      };
+      store.listings.push(listing);
+      created = true;
+      priceChanged = true;
+    } else {
+      priceChanged = listing.currentPrice !== nl.currentPrice;
+      listing.currentPrice = nl.currentPrice;
+      listing.isActive = true;
     }
 
-    for (const nl of normalizedListings) {
-      let listing = store.listings.find((l) => l.productUrl === nl.productUrl);
-
-      if (!listing) {
-        listing = {
-          id: nextId("listing"),
-          productUrl: nl.productUrl,
-          externalProductId: nl.externalProductId,
-          title: nl.title,
-          currentPrice: nl.currentPrice,
-          currency: nl.currency,
-          isActive: true,
-          aiVerification: null,
-        };
-        store.listings.push(listing);
-      } else {
-        listing.currentPrice = nl.currentPrice;
-        listing.isActive = true;
-      }
-    }
-
-    return Promise.resolve({
-      runId: "run-1",
-      sourceSlug: "senheng-my",
-      status: "succeeded",
-      received: normalizedListings.length,
-      processed: normalizedListings.length,
-      created: 0,
-      updated: 0,
-      rejected: 0,
-      errorCount: 0,
-      errors: [],
-    });
+    return Promise.resolve({ ok: true as const, listingId: listing.id, created, priceChanged });
   }
 
   return {
@@ -327,12 +316,12 @@ const fakes = vi.hoisted(() => {
     promoteVerifiedCandidateToActive,
     loadWebsiteCandidateForVerification,
     findListingIdByProductUrl,
-    findListingForAiVerification,
+    loadListingAiVerificationById,
     saveListingAiVerification,
     patchDealReason,
     rejectDealAsNotWorthPublishing,
     refreshDealFacts,
-    handOffDealWatchCandidates,
+    persistNormalizedListingObservation,
     socialQueueMock: vi.fn().mockResolvedValue(undefined),
     safeFetchTextMock: vi.fn(),
     extractProductFromHtmlMock: vi.fn(),
@@ -355,13 +344,13 @@ vi.mock("./repository", () => ({
 }));
 vi.mock("./website-repository", () => ({
   findListingIdByProductUrl: fakes.findListingIdByProductUrl,
-  findListingForAiVerification: fakes.findListingForAiVerification,
+  loadListingAiVerificationById: fakes.loadListingAiVerificationById,
   saveListingAiVerification: fakes.saveListingAiVerification,
   patchDealReason: fakes.patchDealReason,
   rejectDealAsNotWorthPublishing: fakes.rejectDealAsNotWorthPublishing,
   refreshDealFacts: fakes.refreshDealFacts,
 }));
-vi.mock("@/watcher/handoff", () => ({ handOffDealWatchCandidates: fakes.handOffDealWatchCandidates }));
+vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation: fakes.persistNormalizedListingObservation }));
 vi.mock("@/social/automation/queue-service", () => ({ autoQueueSocialCandidatesForActivatedDeals: fakes.socialQueueMock }));
 vi.mock("@/ingestion/adapters/web-crawl/configuration", () => ({ checkWebCrawlSourceReadiness: () => fakes.readiness }));
 vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({ safeFetchText: fakes.safeFetchTextMock }));
@@ -1000,5 +989,75 @@ describe("Scenario 8 — Reactivation: RM4999 -> RM2999 after an earlier expiry 
 
     // Historical evidence from the FIRST deal is preserved, never deleted.
     expect(fakes.store.deals.find((d) => d.id === firstCreate.dealId)?.status).toBe("expired");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 9 — multiple qualifying products, SAME source, SAME tick
+// (production-diagnosis follow-up: ingestion-orchestration boundary)
+// ---------------------------------------------------------------------------
+describe("Scenario 9 — multiple qualifying products for the SAME source in one tick never collide", () => {
+  it('Product A/B/C (16" Stand Fan, 17kg Front Load Washer, Hisense Washer & Dryer — the exact real production examples) all persist and reach DealVerifier successfully, zero import_runs_one_inflight_per_source errors', async () => {
+    const verifier = fakeVerifier(verifiedOutcome(95));
+    const products = [
+      { url: "https://www.senheng.com.my/product/stand-fan-16in/", externalProductId: "fan-16", title: '16" Stand Fan', currentPrice: 89, referencePrice: 149 },
+      { url: "https://www.senheng.com.my/product/front-load-washer-17kg/", externalProductId: "washer-17kg", title: "17kg Front Load Washer", currentPrice: 3199, referencePrice: 4999 },
+      { url: "https://www.senheng.com.my/product/hisense-washer-dryer/", externalProductId: "hisense-wd", title: "Hisense Washer & Dryer", currentPrice: 2599, referencePrice: 3999 },
+    ];
+
+    // Sequential, exactly like the real scheduler's per-target for...await
+    // loop (never Promise.all) — this is the SAME sequencing that used to
+    // race the SAME source's `import_runs` row three times per tick.
+    const results = [];
+
+    for (const product of products) {
+      const candidate = makeCandidate({
+        externalProductId: product.externalProductId,
+        title: product.title,
+        productUrl: product.url,
+        currentPrice: product.currentPrice,
+        referencePrice: product.referencePrice,
+        listing: {
+          marketplaceSlug: "senheng",
+          externalProductId: product.externalProductId,
+          externalMerchantId: "senheng",
+          title: product.title,
+          merchantName: "Senheng",
+          currentPrice: product.currentPrice,
+          currency: "MYR",
+          productUrl: product.url,
+        },
+      });
+
+      results.push(
+        await createVerifiedWebsiteDealCandidate({
+          candidate,
+          context: CONTEXT,
+          provenanceWatchUrl: HUB_URL,
+          discountPercent: 30,
+          savingsAmount: 100,
+          evidenceType: "RETAILER_REFERENCE",
+          previousObservedPrice: null,
+          retailerDisplayedDiscountPercent: null,
+          verifier,
+        })
+      );
+    }
+
+    // Zero ingestion_failed among all three — the exact production symptom
+    // this fix eliminates ('duplicate key value violates unique constraint
+    // "import_runs_one_inflight_per_source"'). Structurally guaranteed here:
+    // persistNormalizedListingObservation() (mocked above) never creates an
+    // import_runs row at all, so there is nothing left to collide on.
+    for (const result of results) {
+      expect(result.status).not.toBe("ingestion_failed");
+      expect(result.status).toBe("candidate_upserted");
+    }
+
+    // Each product kept its OWN distinct, deterministic listing identity —
+    // never collapsed into a shared/batched row.
+    expect(fakes.store.listings).toHaveLength(3);
+    expect(new Set(fakes.store.listings.map((l) => l.id)).size).toBe(3);
+    expect(fakes.store.deals).toHaveLength(3);
   });
 });

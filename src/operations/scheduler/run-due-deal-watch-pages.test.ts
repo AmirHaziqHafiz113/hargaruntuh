@@ -243,7 +243,6 @@ describe("runDueDealWatchPages — aggregates AI-verifier/candidate counters per
       aiVerifierRetryDeferred: 3,
       noIngestibleListing: 0,
       factualIngestionFailed: 0,
-      listingLookupFailed: 0,
       manualTakeover: 0,
       dealCandidatesCreated: 0,
     });
@@ -377,7 +376,6 @@ describe("runDueDealWatchPages — never throws", () => {
         aiVerifierRetryDeferred: 0,
         noIngestibleListing: 0,
         factualIngestionFailed: 0,
-        listingLookupFailed: 0,
         manualTakeover: 0,
         dealCandidatesCreated: 0,
         dealsExpired: 0,

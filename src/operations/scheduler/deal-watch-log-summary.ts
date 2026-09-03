@@ -37,7 +37,7 @@ export function formatDealWatchTargetLogLine(outcome: DealWatchTargetOutcome): s
     `aiVerifierInvalid=${outcome.aiVerifierInvalid} aiVerifierUnavailable=${outcome.aiVerifierUnavailable} ` +
     `aiVerifierSkippedUnchanged=${outcome.aiVerifierSkippedUnchanged} aiVerifierRetryDeferred=${outcome.aiVerifierRetryDeferred} ` +
     `noIngestibleListing=${outcome.noIngestibleListing} factualIngestionFailed=${outcome.factualIngestionFailed} ` +
-    `listingLookupFailed=${outcome.listingLookupFailed} manualTakeover=${outcome.manualTakeover} ` +
+    `manualTakeover=${outcome.manualTakeover} ` +
     `dealCandidatesCreated=${outcome.dealCandidatesCreated} dealsExpired=${outcome.dealsExpired} durationMs=${outcome.durationMs}`;
 
   return outcome.reason ? `${base} reason=${outcome.reason}` : base;
@@ -63,7 +63,7 @@ export function formatDealWatchTickSummaryLine(summary: DealWatchTickSummary): s
     `aiVerifierInvalid=${summary.aiVerifierInvalid} aiVerifierUnavailable=${summary.aiVerifierUnavailable} ` +
     `aiVerifierSkippedUnchanged=${summary.aiVerifierSkippedUnchanged} aiVerifierRetryDeferred=${summary.aiVerifierRetryDeferred} ` +
     `noIngestibleListing=${summary.noIngestibleListing} factualIngestionFailed=${summary.factualIngestionFailed} ` +
-    `listingLookupFailed=${summary.listingLookupFailed} manualTakeover=${summary.manualTakeover} ` +
+    `manualTakeover=${summary.manualTakeover} ` +
     `dealCandidatesCreated=${summary.dealCandidatesCreated} dealsExpired=${summary.dealsExpired}`
   );
 }

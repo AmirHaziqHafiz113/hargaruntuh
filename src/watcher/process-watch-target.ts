@@ -5,8 +5,10 @@
  *   changed/discount-changed product link -> (when "changed" or
  *   "unchanged") optionally recheck a small rotating subset of this hub's
  *   own already-known products -> passesCheapDealFilter() ->
- *   createVerifiedWebsiteDealCandidate() (DealVerifier -> existing
- *   ingestion handoff -> existing deal repository, Step 1 Part 6/7/8)
+ *   createVerifiedWebsiteDealCandidate() (factual persistence via
+ *   src/ingestion/observe-listing.ts -> DealVerifier -> existing deal
+ *   repository, Step 1 Part 6/7/8; ingestion-orchestration boundary
+ *   follow-up)
  *
  * Extracted out of run-deal-watch-check.ts (the per-SOURCE orchestrator,
  * which loops this over every watch page for one retailer) so the
@@ -106,14 +108,12 @@ export interface ProcessWatchTargetResult {
    * for a filter-PASSING candidate, so a silent gap here is never invisible
    * again the way it was before this counter existed. See src/deals/
    * website-candidate.ts's CreateVerifiedWebsiteDealCandidateResult for the
-   * exact taxonomy these four mirror.
+   * exact taxonomy these mirror.
    */
   /** A filter-passing candidate whose extraction/normalization/validation never produced an ingestible NormalizedListing at all (`status: "no_listing"`). */
   noIngestibleListing: number;
-  /** handOffDealWatchCandidates() reported zero items processed (`status: "ingestion_failed"`). */
+  /** persistNormalizedListingObservation() rejected the observation — validation/marketplace-resolution/persist failure (`status: "ingestion_failed"`; see src/ingestion/observe-listing.ts's own error taxonomy). */
   factualIngestionFailed: number;
-  /** The just-ingested listing could not be found by its own product URL (`status: "listing_lookup_failed"`). */
-  listingLookupFailed: number;
   /** VERIFIED, but the existing deal for this listing is manually managed — a real AI call happened (counted in aiVerifierCalls/aiVerifierVerified too) but the verdict was discarded, never overwriting manual ownership (`status: "manual_takeover"`). */
   manualTakeover: number;
   /** Website deal candidates created/refreshed this pass (Part 32: dealCandidatesCreated). */
@@ -143,7 +143,6 @@ function emptyResult(checkResult: WatchPageCheckResult): ProcessWatchTargetResul
     aiVerifierRetryDeferred: 0,
     noIngestibleListing: 0,
     factualIngestionFailed: 0,
-    listingLookupFailed: 0,
     manualTakeover: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
@@ -391,9 +390,6 @@ async function inspectFilterVerifyAndCreate(
       break;
     case "ingestion_failed":
       result.factualIngestionFailed += 1;
-      break;
-    case "listing_lookup_failed":
-      result.listingLookupFailed += 1;
       break;
   }
 }

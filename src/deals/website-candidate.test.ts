@@ -1,28 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
-  handOffDealWatchCandidatesMock,
+  persistNormalizedListingObservationMock,
   findExistingDealMock,
   upsertQualifyingDealMock,
   expireDealMock,
   findListingIdByProductUrlMock,
-  findListingForAiVerificationMock,
+  loadListingAiVerificationByIdMock,
   saveListingAiVerificationMock,
   patchDealReasonMock,
   refreshDealFactsMock,
 } = vi.hoisted(() => ({
-  handOffDealWatchCandidatesMock: vi.fn(),
+  persistNormalizedListingObservationMock: vi.fn(),
   findExistingDealMock: vi.fn(),
   upsertQualifyingDealMock: vi.fn(),
   expireDealMock: vi.fn(),
   findListingIdByProductUrlMock: vi.fn(),
-  findListingForAiVerificationMock: vi.fn(),
+  loadListingAiVerificationByIdMock: vi.fn(),
   saveListingAiVerificationMock: vi.fn(),
   patchDealReasonMock: vi.fn(),
   refreshDealFactsMock: vi.fn(),
 }));
 
-vi.mock("@/watcher/handoff", () => ({ handOffDealWatchCandidates: handOffDealWatchCandidatesMock }));
+vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation: persistNormalizedListingObservationMock }));
 vi.mock("./repository", () => ({
   findExistingDeal: findExistingDealMock,
   upsertQualifyingDeal: upsertQualifyingDealMock,
@@ -30,7 +30,7 @@ vi.mock("./repository", () => ({
 }));
 vi.mock("./website-repository", () => ({
   findListingIdByProductUrl: findListingIdByProductUrlMock,
-  findListingForAiVerification: findListingForAiVerificationMock,
+  loadListingAiVerificationById: loadListingAiVerificationByIdMock,
   saveListingAiVerification: saveListingAiVerificationMock,
   patchDealReason: patchDealReasonMock,
   refreshDealFacts: refreshDealFactsMock,
@@ -100,12 +100,12 @@ const BASE_INPUT = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  handOffDealWatchCandidatesMock.mockResolvedValue({ runId: "run-1", sourceSlug: "senheng-my", status: "succeeded", received: 1, processed: 1, created: 1, updated: 0, rejected: 0, errorCount: 0, errors: [] });
+  persistNormalizedListingObservationMock.mockResolvedValue({ ok: true, listingId: "listing-1", created: true, priceChanged: true });
   findExistingDealMock.mockResolvedValue(null);
   upsertQualifyingDealMock.mockResolvedValue("deal-1");
   findListingIdByProductUrlMock.mockResolvedValue("listing-1");
   // Cold start by default (no prior AI verification) — always eligible.
-  findListingForAiVerificationMock.mockResolvedValue({ id: "listing-1", aiVerification: null });
+  loadListingAiVerificationByIdMock.mockResolvedValue(null);
   saveListingAiVerificationMock.mockResolvedValue(undefined);
   patchDealReasonMock.mockResolvedValue(undefined);
   refreshDealFactsMock.mockResolvedValue(undefined);
@@ -120,7 +120,7 @@ describe("createVerifiedWebsiteDealCandidate — no listing, no AI call at all",
 
     expect(result).toEqual({ status: "no_listing" });
     expect(verifier.verify).not.toHaveBeenCalled();
-    expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
+    expect(persistNormalizedListingObservationMock).not.toHaveBeenCalled();
   });
 });
 
@@ -134,8 +134,8 @@ describe("createVerifiedWebsiteDealCandidate — VERIFIED + confident -> full pi
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
-    expect(findListingForAiVerificationMock).toHaveBeenCalledWith(LISTING.productUrl);
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledWith(LISTING);
+    expect(loadListingAiVerificationByIdMock).toHaveBeenCalledWith("listing-1");
     expect(saveListingAiVerificationMock).toHaveBeenCalledWith("listing-1", expect.objectContaining({ verdict: "VERIFIED", nextEligibleAt: null }));
     expect(upsertQualifyingDealMock).toHaveBeenCalledWith(
       expect.objectContaining({ listingId: "listing-1", status: "candidate", currentPrice: 3199, discountPercent: 36, savingsAmount: 1800 }),
@@ -292,7 +292,7 @@ describe("createVerifiedWebsiteDealCandidate — not verified: facts still persi
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result).toEqual({ status: "not_verified", verdict: "UNCERTAIN", confidence: 40, reason: "insufficient evidence" });
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledWith(LISTING);
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 
@@ -302,7 +302,7 @@ describe("createVerifiedWebsiteDealCandidate — not verified: facts still persi
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result.status).toBe("not_verified");
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledWith(LISTING);
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 
@@ -312,7 +312,7 @@ describe("createVerifiedWebsiteDealCandidate — not verified: facts still persi
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result.status).toBe("not_verified");
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledWith(LISTING);
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 });
@@ -324,7 +324,7 @@ describe("createVerifiedWebsiteDealCandidate — AI unavailable degrades gracefu
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result).toEqual({ status: "ai_unavailable", reason: "not_configured" });
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledWith(LISTING);
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 
@@ -334,7 +334,7 @@ describe("createVerifiedWebsiteDealCandidate — AI unavailable degrades gracefu
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result).toEqual({ status: "ai_unavailable", reason: "timeout" });
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledWith(LISTING);
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 });
@@ -418,7 +418,7 @@ describe("Verifier-hardening follow-up 2 — Test 1: UNCERTAIN cooldown", () => 
     expect(new Date(persisted.nextEligibleAt!).getTime() - T0.getTime()).toBe(12 * 60 * 60 * 1000);
 
     // Next minute: exact same evidence -> deferred, ZERO AI calls.
-    findListingForAiVerificationMock.mockResolvedValue({ id: "listing-1", aiVerification: persisted });
+    loadListingAiVerificationByIdMock.mockResolvedValue(persisted);
     const neverCalled: DealVerifier = { verify: vi.fn() };
     const oneMinuteLater = new Date(T0.getTime() + 60_000);
 
@@ -446,19 +446,16 @@ describe("Verifier-hardening follow-up 2 — Test 2: changed facts bypass cooldo
   it("calls the verifier immediately once the price changes, even mid-cooldown", async () => {
     const priorFingerprint = fingerprintFor(makeCandidate({ currentPrice: 3199, referencePrice: 4999 }), "RETAILER_REFERENCE");
 
-    findListingForAiVerificationMock.mockResolvedValue({
-      id: "listing-1",
-      aiVerification: {
-        version: 1,
-        fingerprint: priorFingerprint,
-        verdict: "UNCERTAIN",
-        confidence: 60,
-        reason: "x",
-        verifiedAt: T0.toISOString(),
-        nextEligibleAt: new Date(T0.getTime() + 12 * 60 * 60 * 1000).toISOString(),
-        provider: "deepseek",
-        model: "deepseek-v4-flash",
-      },
+    loadListingAiVerificationByIdMock.mockResolvedValue({
+      version: 1,
+      fingerprint: priorFingerprint,
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: T0.toISOString(),
+      nextEligibleAt: new Date(T0.getTime() + 12 * 60 * 60 * 1000).toISOString(),
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
     });
 
     const changedCandidate = makeCandidate({ currentPrice: 2999, referencePrice: 4999 });
@@ -490,7 +487,7 @@ describe("Verifier-hardening follow-up 2 — Test 3: AI transport failure", () =
 
     expect(new Date(persisted.nextEligibleAt!).getTime() - T0.getTime()).toBe(15 * 60 * 1000);
 
-    findListingForAiVerificationMock.mockResolvedValue({ id: "listing-1", aiVerification: persisted });
+    loadListingAiVerificationByIdMock.mockResolvedValue(persisted);
     const neverCalled: DealVerifier = { verify: vi.fn() };
     const oneMinuteLater = new Date(T0.getTime() + 60_000);
 
@@ -526,7 +523,7 @@ describe("Verifier-hardening follow-up 2 — Test 4: INVALID", () => {
     expect(new Date(persisted.nextEligibleAt!).getTime() - T0.getTime()).toBe(24 * 60 * 60 * 1000);
 
     // Same evidence, before cooldown -> zero AI.
-    findListingForAiVerificationMock.mockResolvedValue({ id: "listing-1", aiVerification: persisted });
+    loadListingAiVerificationByIdMock.mockResolvedValue(persisted);
     const neverCalled: DealVerifier = { verify: vi.fn() };
 
     await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier: neverCalled, now: new Date(T0.getTime() + 60_000) });
@@ -552,19 +549,16 @@ describe("Verifier-hardening follow-up 2 — Test 5: VERIFIED same-evidence is n
     const candidate = makeCandidate();
     const fp = fingerprintFor(candidate, "RETAILER_REFERENCE");
 
-    findListingForAiVerificationMock.mockResolvedValue({
-      id: "listing-1",
-      aiVerification: {
-        version: 1,
-        fingerprint: fp,
-        verdict: "VERIFIED",
-        confidence: 95,
-        reason: "ok",
-        verifiedAt: T0.toISOString(),
-        nextEligibleAt: null,
-        provider: "deepseek",
-        model: "deepseek-v4-flash",
-      },
+    loadListingAiVerificationByIdMock.mockResolvedValue({
+      version: 1,
+      fingerprint: fp,
+      verdict: "VERIFIED",
+      confidence: 95,
+      reason: "ok",
+      verifiedAt: T0.toISOString(),
+      nextEligibleAt: null,
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
     });
 
     const neverCalled: DealVerifier = { verify: vi.fn() };
@@ -585,19 +579,16 @@ describe("Verifier-hardening follow-up 2 — Test 6: evidence-type change makes 
 
     expect(fingerprintFor(htmlEvidenceCandidate, "RETAILER_REFERENCE")).not.toBe(fingerprintFor(schemaEvidenceCandidate, "RETAILER_REFERENCE"));
 
-    findListingForAiVerificationMock.mockResolvedValue({
-      id: "listing-1",
-      aiVerification: {
-        version: 1,
-        fingerprint: fingerprintFor(htmlEvidenceCandidate, "RETAILER_REFERENCE"),
-        verdict: "VERIFIED",
-        confidence: 95,
-        reason: "ok",
-        verifiedAt: T0.toISOString(),
-        nextEligibleAt: null,
-        provider: "deepseek",
-        model: "deepseek-v4-flash",
-      },
+    loadListingAiVerificationByIdMock.mockResolvedValue({
+      version: 1,
+      fingerprint: fingerprintFor(htmlEvidenceCandidate, "RETAILER_REFERENCE"),
+      verdict: "VERIFIED",
+      confidence: 95,
+      reason: "ok",
+      verifiedAt: T0.toISOString(),
+      nextEligibleAt: null,
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
     });
 
     const verifier = fakeVerifier({
@@ -655,30 +646,19 @@ describe("expireNonQualifyingWebsiteDeal — deterministic, no AI (Step 1 Part 2
 });
 
 describe("createVerifiedWebsiteDealCandidate — ingestion/lookup failure handling (Part 7: ingestion now happens BEFORE the AI call)", () => {
-  it("ingestion_failed when handOffDealWatchCandidates reports zero processed — the verifier is never even called", async () => {
-    handOffDealWatchCandidatesMock.mockResolvedValue({ runId: "run-1", sourceSlug: "senheng-my", status: "failed", received: 1, processed: 0, created: 0, updated: 0, rejected: 1, errorCount: 1, errors: [] });
+  it("ingestion_failed when persistNormalizedListingObservation rejects the observation — the verifier is never even called", async () => {
+    persistNormalizedListingObservationMock.mockResolvedValue({ ok: false, code: "persist_failed", reason: "db unavailable" });
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
-    expect(result).toEqual({ status: "ingestion_failed", code: "run_failed", reason: 'ingestion run ended with status "failed"' });
+    expect(result).toEqual({ status: "ingestion_failed", code: "persist_failed", reason: "db unavailable" });
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
     expect(verifier.verify).not.toHaveBeenCalled();
   });
 
-  it("ingestion_failed surfaces the ingestion engine's OWN narrow error (production-diagnosis follow-up, Part 2) when an item-level issue exists", async () => {
-    handOffDealWatchCandidatesMock.mockResolvedValue({
-      runId: "run-1",
-      sourceSlug: "senheng-my",
-      status: "succeeded",
-      received: 1,
-      processed: 0,
-      created: 0,
-      updated: 0,
-      rejected: 1,
-      errorCount: 1,
-      errors: [{ index: 0, externalReference: "senheng:p-1:default", code: "validation_failed", message: "imageUrl:invalid_url" }],
-    });
+  it("ingestion_failed surfaces persistNormalizedListingObservation's OWN narrow error (production-diagnosis follow-up, Part 2) when an item-level issue exists", async () => {
+    persistNormalizedListingObservationMock.mockResolvedValue({ ok: false, code: "validation_failed", reason: "imageUrl:invalid_url" });
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
@@ -686,15 +666,14 @@ describe("createVerifiedWebsiteDealCandidate — ingestion/lookup failure handli
     expect(result).toEqual({ status: "ingestion_failed", code: "validation_failed", reason: "imageUrl:invalid_url" });
   });
 
-  it("listing_lookup_failed when the just-ingested listing cannot be found — the verifier is never even called", async () => {
-    findListingForAiVerificationMock.mockResolvedValue(null);
+  it("ingestion_failed surfaces unknown_marketplace without ever calling the verifier", async () => {
+    persistNormalizedListingObservationMock.mockResolvedValue({ ok: false, code: "unknown_marketplace", reason: 'Unknown marketplace slug "senheng"' });
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
-    expect(verifier.verify).not.toHaveBeenCalled();
 
-    expect(result).toEqual({ status: "listing_lookup_failed" });
-    expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ status: "ingestion_failed", code: "unknown_marketplace", reason: 'Unknown marketplace slug "senheng"' });
+    expect(verifier.verify).not.toHaveBeenCalled();
   });
 });
 
@@ -709,16 +688,16 @@ describe("createVerifiedWebsiteDealCandidate — ingestion/lookup failure handli
 // target.ts had its OWN `if (!candidate.listing) return;` pre-check (now
 // removed — this function's identical internal guard is the single source
 // of truth) and the switch statement's `default: break` silently swallowed
-// no_listing/manual_takeover/ingestion_failed/listing_lookup_failed. Both
-// are fixed; these tests prove createVerifiedWebsiteDealCandidate's own
-// return status is now the complete, observable taxonomy.
+// no_listing/manual_takeover/ingestion_failed. Both are fixed; these tests
+// prove createVerifiedWebsiteDealCandidate's own return status is now the
+// complete, observable taxonomy.
 
 describe("Test 10 (production regression) — existing listing with ai_verification={} is immediately eligible", () => {
   it("current=3199/original=4999/ai_verification={} (parsed as null) + same observed facts -> DealVerifier IS called, never treated as already-verified merely because price columns match", async () => {
-    // findListingForAiVerificationMock already defaults (beforeEach) to
-    // { id: "listing-1", aiVerification: null } — exactly what
-    // parseAiVerificationState({}) resolves to for a pre-migration listing
-    // whose column just received its '{}'::jsonb default.
+    // loadListingAiVerificationByIdMock already defaults (beforeEach) to
+    // null — exactly what parseAiVerificationState({}) resolves to for a
+    // pre-migration listing whose column just received its '{}'::jsonb
+    // default.
     const candidate = makeCandidate({
       currentPrice: 3199,
       referencePrice: 4999,
@@ -733,8 +712,8 @@ describe("Test 10 (production regression) — existing listing with ai_verificat
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier });
 
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledTimes(1);
-    expect(findListingForAiVerificationMock).toHaveBeenCalledWith(LISTING.productUrl);
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledTimes(1);
+    expect(loadListingAiVerificationByIdMock).toHaveBeenCalledWith("listing-1");
     expect(verifier.verify).toHaveBeenCalledTimes(1);
     expect(result.status).toBe("candidate_upserted");
   });
@@ -760,18 +739,7 @@ describe("Production-diagnosis follow-up — bounded [deal-verifier] pre-call-ex
   });
 
   it("logs [website-ingestion] failed with the narrow stage/code/reason for ingestion_failed", async () => {
-    handOffDealWatchCandidatesMock.mockResolvedValue({
-      runId: "run-1",
-      sourceSlug: "senheng-my",
-      status: "succeeded",
-      received: 1,
-      processed: 0,
-      created: 0,
-      updated: 0,
-      rejected: 1,
-      errorCount: 1,
-      errors: [{ index: 0, externalReference: "senheng:p-1:default", code: "validation_failed", message: "imageUrl:invalid_url" }],
-    });
+    persistNormalizedListingObservationMock.mockResolvedValue({ ok: false, code: "validation_failed", reason: "imageUrl:invalid_url" });
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const preCallExitBudget = { canSample: () => true, recordSample: vi.fn() };
 
@@ -786,26 +754,11 @@ describe("Production-diagnosis follow-up — bounded [deal-verifier] pre-call-ex
     logSpy.mockRestore();
   });
 
-  it("logs pre-call-exit for listing_lookup_failed", async () => {
-    findListingForAiVerificationMock.mockResolvedValue(null);
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const preCallExitBudget = { canSample: () => true, recordSample: vi.fn() };
-
-    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier: fakeVerifier({ status: "not_configured" }), preCallExitBudget });
-
-    expect(logSpy).toHaveBeenCalledWith("[deal-verifier] pre-call-exit", expect.objectContaining({ status: "listing_lookup_failed", listingIdPresent: false }));
-
-    logSpy.mockRestore();
-  });
-
   it("logs pre-call-exit for skipped_unchanged with listingIdPresent=true and aiVerificationStatePresent=true", async () => {
     const candidate = makeCandidate();
     const fp = fingerprintFor(candidate, "RETAILER_REFERENCE");
 
-    findListingForAiVerificationMock.mockResolvedValue({
-      id: "listing-1",
-      aiVerification: { version: 1, fingerprint: fp, verdict: "VERIFIED", confidence: 95, reason: "ok", verifiedAt: T0.toISOString(), nextEligibleAt: null, provider: "deepseek", model: "x" },
-    });
+    loadListingAiVerificationByIdMock.mockResolvedValue({ version: 1, fingerprint: fp, verdict: "VERIFIED", confidence: 95, reason: "ok", verifiedAt: T0.toISOString(), nextEligibleAt: null, provider: "deepseek", model: "x" });
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const preCallExitBudget = { canSample: () => true, recordSample: vi.fn() };
     const neverCalled: DealVerifier = { verify: vi.fn() };
@@ -863,7 +816,7 @@ describe("Production-diagnosis follow-up — manual_takeover still counts as a r
 // validation) must successfully persist its factual product/listing/price
 // observation and reach DealVerifier. Real extractProductFromHtml,
 // normalizeRetailerCatalogItem, and validateListing all run UNMOCKED here —
-// only the DB boundary (handOffDealWatchCandidates/repository/
+// only the DB boundary (persistNormalizedListingObservation/repository/
 // website-repository, already mocked above) is faked.
 describe("Part 13 — end-to-end acceptance test: real extraction -> real normalize -> real validate -> DealVerifier", () => {
   it("a production-shaped Senheng page (root-relative og:image, schema.org priceSpecification) reaches DealVerifier and creates a candidate", async () => {
@@ -944,10 +897,115 @@ describe("Part 13 — end-to-end acceptance test: real extraction -> real normal
     });
 
     // The acceptance criterion: factual ingestion succeeded (never
-    // ingestion_failed/listing_lookup_failed), DealVerifier was actually
-    // called, and — VERIFIED at 95 — a candidate was created.
-    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledTimes(1);
+    // ingestion_failed), DealVerifier was actually called, and — VERIFIED
+    // at 95 — a candidate was created.
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledTimes(1);
     expect(verifier.verify).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("candidate_upserted");
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Part 18 acceptance test — the exact real production example
+// -----------------------------------------------------------------------------
+// The task's own literal end-to-end fixture: "17kg Front Load Washer with
+// Ecobubble", RM3199/RM4999, in stock, a VALID ABSOLUTE image URL (as
+// opposed to Part 13's root-relative one — both must work). Proves the
+// full chain survives with zero import_runs involvement: cheap-filter-
+// passing facts persist through persistNormalizedListingObservation() (its
+// listingId returned directly, no second lookup), ai_verification starts
+// at null (the '{}' column default), DealVerifier is called exactly once,
+// and a VERIFIED 95 verdict creates exactly one candidate.
+describe("Part 18 — end-to-end acceptance test: 17kg Front Load Washer with Ecobubble", () => {
+  it("current=3199/reference=4999/in_stock/absolute image URL -> factual persistence succeeds, ai_verification={} initially, DealVerifier called exactly once, VERIFIED 95 creates exactly one candidate", async () => {
+    const productUrl = "https://www.senheng.com.my/product/17kg-front-load-washer-ecobubble/";
+    const html = `
+      <html><head>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "Product",
+          "name": "17kg Front Load Washer with Ecobubble",
+          "image": "https://www.senheng.com.my/wp-content/uploads/2024/washer-ecobubble.jpg",
+          "offers": {
+            "@type": "Offer",
+            "availability": "https://schema.org/InStock",
+            "priceSpecification": [
+              { "@type": "UnitPriceSpecification", "price": "3199.00", "priceCurrency": "MYR" },
+              { "@type": "UnitPriceSpecification", "price": "4999.00", "priceCurrency": "MYR", "priceType": "https://schema.org/ListPrice" }
+            ]
+          }
+        }
+        </script>
+      </head><body></body></html>
+    `;
+
+    const extraction = extractProductFromHtml(html, productUrl, { hostname: "www.senheng.com.my", externalMerchantId: "senheng" });
+
+    expect(extraction.item.imageUrl).toBe("https://www.senheng.com.my/wp-content/uploads/2024/washer-ecobubble.jpg");
+    expect(extraction.item.availability).toBe("in_stock");
+    expect(extraction.price.currentPrice).toBe(3199);
+    expect(extraction.price.referencePrice).toBe(4999);
+
+    const normalized = normalizeRetailerCatalogItem(extraction.item, extraction.price, {
+      marketplaceSlug: "senheng",
+      merchantName: "Senheng",
+    });
+
+    expect(normalized).not.toBeNull();
+
+    const validated = validateListing(normalized!);
+
+    expect(validated.ok).toBe(true);
+
+    const candidate: WatchProductCandidate = {
+      externalProductId: extraction.item.externalProductId,
+      title: extraction.item.title,
+      productUrl: extraction.item.productUrl,
+      currentPrice: extraction.price.currentPrice,
+      referencePrice: extraction.price.referencePrice,
+      currency: extraction.price.currency,
+      availability: extraction.item.availability,
+      imageUrl: extraction.item.imageUrl,
+      brand: extraction.item.brand,
+      provenanceWatchUrl: "https://www.senheng.com.my/hot-deals/",
+      listing: validated.ok ? validated.value : null,
+      currentPriceEvidence: extraction.price.currentPriceEvidence,
+      referencePriceEvidence: extraction.price.referencePriceEvidence,
+    };
+
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "Genuine, well-supported price drop" },
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiOperation: "deal_verifier", promptTokens: 10, completionTokens: 5, totalTokens: 15, latencyMs: 100 },
+    });
+
+    const result = await createVerifiedWebsiteDealCandidate({
+      candidate,
+      context: CONTEXT,
+      provenanceWatchUrl: "https://www.senheng.com.my/hot-deals/",
+      discountPercent: 36.01,
+      savingsAmount: 1800,
+      evidenceType: "RETAILER_REFERENCE",
+      previousObservedPrice: null,
+      retailerDisplayedDiscountPercent: null,
+      verifier,
+    });
+
+    // factualIngestionFailed=0 equivalent: never "ingestion_failed".
+    expect(result.status).not.toBe("ingestion_failed");
+    // Factual persistence attempted exactly once, listingId obtained
+    // directly (no separate URL-based lookup — loadListingAiVerificationByIdMock
+    // below is called with the id persistNormalizedListingObservation
+    // itself returned).
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledTimes(1);
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledWith(validated.ok ? validated.value : null);
+    // ai_verification={} initially -> loadListingAiVerificationByIdMock's
+    // beforeEach default (null) was consulted, never short-circuited.
+    expect(loadListingAiVerificationByIdMock).toHaveBeenCalledWith("listing-1");
+    // aiVerifierCalls=1 equivalent.
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
+    // dealCandidatesCreated=1 equivalent.
     expect(result.status).toBe("candidate_upserted");
   });
 });

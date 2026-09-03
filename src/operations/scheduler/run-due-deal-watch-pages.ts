@@ -23,13 +23,16 @@
  * bounded, delta-only ones processOneWatchTarget() itself performs via
  * inspectCandidateProductPage.
  *
- * Step 1: handoff-to-ingestion and website `deals` candidate creation now
- * both happen INSIDE processOneWatchTarget() (via
+ * Step 1: factual-observation persistence and website `deals` candidate
+ * creation now both happen INSIDE processOneWatchTarget() (via
  * src/deals/website-candidate.ts, per-candidate, gated on a real DeepSeek
- * DealVerifier call) — this pass no longer collects `handedOffListings`
- * and calls handOffDealWatchCandidates() itself; it only aggregates the
- * typed per-target AI-verifier counters processOneWatchTarget() already
- * reports.
+ * DealVerifier call) — this pass never touches the database itself, it
+ * only aggregates the typed per-target AI-verifier/persistence counters
+ * processOneWatchTarget() already reports. Persistence goes through
+ * src/ingestion/observe-listing.ts's persistNormalizedListingObservation(),
+ * never runIngestion()/`import_runs` — a continuous per-product watcher
+ * observation is not a batch import (ingestion-orchestration boundary
+ * follow-up).
  *
  * V2 note (WATCHER V2 — qualified deal hubs + product-card change
  * detection): once a page is disqualified (`not_watchable`), due-watch-targets.ts's
@@ -95,7 +98,6 @@ export interface DealWatchTargetOutcome {
   /** Production-diagnosis follow-up (post-filter visibility gap) — see process-watch-target.ts's ProcessWatchTargetResult for exactly what each counts. */
   noIngestibleListing: number;
   factualIngestionFailed: number;
-  listingLookupFailed: number;
   manualTakeover: number;
   dealCandidatesCreated: number;
   /** Part 21/23/32: existing candidate/active deals expired this check because a fresh detail-page observation no longer supported them. */
@@ -141,7 +143,6 @@ export interface DealWatchTickSummary {
   /** Production-diagnosis follow-up (post-filter visibility gap) — see process-watch-target.ts's ProcessWatchTargetResult for exactly what each counts. */
   noIngestibleListing: number;
   factualIngestionFailed: number;
-  listingLookupFailed: number;
   manualTakeover: number;
   dealCandidatesCreated: number;
   dealsExpired: number;
@@ -178,7 +179,6 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
     aiVerifierRetryDeferred: 0,
     noIngestibleListing: 0,
     factualIngestionFailed: 0,
-    listingLookupFailed: 0,
     manualTakeover: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
@@ -243,7 +243,6 @@ async function processDueTarget(
       outcome.aiVerifierRetryDeferred = result.aiVerifierRetryDeferred;
       outcome.noIngestibleListing = result.noIngestibleListing;
       outcome.factualIngestionFailed = result.factualIngestionFailed;
-      outcome.listingLookupFailed = result.listingLookupFailed;
       outcome.manualTakeover = result.manualTakeover;
       outcome.dealCandidatesCreated = result.dealCandidatesCreated;
       outcome.dealsExpired = result.dealsExpired;
@@ -286,7 +285,6 @@ async function processDueTarget(
         aiVerifierRetryDeferred: result.aiVerifierRetryDeferred,
         noIngestibleListing: result.noIngestibleListing,
         factualIngestionFailed: result.factualIngestionFailed,
-        listingLookupFailed: result.listingLookupFailed,
         manualTakeover: result.manualTakeover,
         dealCandidatesCreated: result.dealCandidatesCreated,
         dealsExpired: result.dealsExpired,
@@ -332,7 +330,6 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     aiVerifierRetryDeferred: 0,
     noIngestibleListing: 0,
     factualIngestionFailed: 0,
-    listingLookupFailed: 0,
     manualTakeover: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
@@ -381,7 +378,6 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.aiVerifierRetryDeferred += result.aiVerifierRetryDeferred;
     summary.noIngestibleListing += result.noIngestibleListing;
     summary.factualIngestionFailed += result.factualIngestionFailed;
-    summary.listingLookupFailed += result.listingLookupFailed;
     summary.manualTakeover += result.manualTakeover;
     summary.dealCandidatesCreated += result.dealCandidatesCreated;
     summary.dealsExpired += result.dealsExpired;

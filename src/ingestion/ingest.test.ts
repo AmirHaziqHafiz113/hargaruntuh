@@ -55,9 +55,7 @@ const fakes = vi.hoisted(() => {
     return slug === DATA_SOURCE.slug ? { id: DATA_SOURCE.id, slug: DATA_SOURCE.slug, isActive: DATA_SOURCE.isActive } : null;
   }
 
-  async function createImportRun(): Promise<string> {
-    return nextId("run");
-  }
+  const createImportRun = vi.fn(async (): Promise<string> => nextId("run"));
 
   async function finishImportRun(): Promise<boolean> {
     return true;
@@ -164,6 +162,7 @@ import type { NormalizedListing } from "./types";
 
 beforeEach(() => {
   fakes.reset();
+  vi.clearAllMocks();
 });
 
 /** The exact production-shaped fixture this task's own report uses. */
@@ -220,5 +219,51 @@ describe("Part 11/13 — same-listing identity across repeated observations (sta
     expect(fakes.store.priceHistory).toHaveLength(2);
     expect(fakes.store.priceHistory.map((row) => row.price)).toEqual([2599, 2299]);
     expect(fakes.store.listings[0].currentPrice).toBe(2299);
+  });
+});
+
+describe("Part 16 (ingestion-orchestration boundary follow-up) — import_runs_one_inflight_per_source is still fully enforced for real batch/feed imports", () => {
+  it("a real batch/feed adapter still opens an import_runs row via createImportRun() for every run", async () => {
+    await handOffDealWatchCandidates({ sourceSlug: "senheng-my" }, [websiteListing()]);
+
+    expect(fakes.createImportRun).toHaveBeenCalledTimes(1);
+    expect(fakes.createImportRun).toHaveBeenCalledWith("source-1");
+  });
+
+  it("propagates the EXACT production unique-violation message as a clean 'failed' result, never processing any item — the watcher fix left this lock completely untouched", async () => {
+    fakes.createImportRun.mockRejectedValueOnce(
+      new Error('import run creation failed: duplicate key value violates unique constraint "import_runs_one_inflight_per_source"')
+    );
+
+    const result = await handOffDealWatchCandidates({ sourceSlug: "senheng-my" }, [websiteListing()]);
+
+    expect(result).toMatchObject({
+      runId: null,
+      status: "failed",
+      received: 0,
+      processed: 0,
+      created: 0,
+      updated: 0,
+    });
+    expect(result?.errors).toEqual([
+      {
+        index: null,
+        externalReference: "senheng-my",
+        code: "run_failed",
+        message: 'import run creation failed: duplicate key value violates unique constraint "import_runs_one_inflight_per_source"',
+      },
+    ]);
+    // Never even reached adapter.load()/persistListing() — a genuinely
+    // concurrent second run for the SAME source must not write anything.
+    expect(fakes.store.products).toHaveLength(0);
+    expect(fakes.store.listings).toHaveLength(0);
+
+    // The lock is per-attempt, not permanently poisoned: the very next call
+    // (the constraint having since cleared, e.g. the earlier run finished)
+    // succeeds normally again.
+    const retried = await handOffDealWatchCandidates({ sourceSlug: "senheng-my" }, [websiteListing()]);
+
+    expect(retried?.status).toBe("succeeded");
+    expect(retried?.created).toBe(1);
   });
 });
