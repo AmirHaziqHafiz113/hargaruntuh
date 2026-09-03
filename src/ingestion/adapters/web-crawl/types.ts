@@ -77,6 +77,56 @@ export interface ProductConfirmation {
 export const PRICE_STATUSES = ["observable", "unavailable", "ambiguous"] as const;
 export type PriceStatus = (typeof PRICE_STATUSES)[number];
 
+/**
+ * Provider-neutral provenance for WHICH mechanism supplied the current
+ * selling price (AI DealVerifier hardening, Step 1 Part 3/4) — never a
+ * retailer-specific value, always a general extraction-architecture
+ * concept. Mirrors the strategy chain extract.ts already has
+ * (json-ld/microdata/meta/embedded-json/heuristic), plus the generic
+ * platform-markup fallback and Cheapskit's own price-history fallback:
+ *
+ *   SCHEMA_ORG_PRICE               — a JSON-LD/microdata Offer's own top-level `price` field.
+ *   SCHEMA_ORG_PRICE_SPECIFICATION — a JSON-LD Offer's `priceSpecification` entry with no list-type `priceType` (the confirmed real-world "no top-level Offer.price at all" shape).
+ *   EMBEDDED_PRODUCT_JSON          — a generic `<script type="application/json">` product blob (extract.ts's embedded-json strategy).
+ *   PLATFORM_FINAL_PRICE           — the generic `data-price-type="finalPrice"` markup fallback.
+ *   META_PRICE                     — OpenGraph/product meta tags (`og:price:amount`/`product:price:amount`).
+ *   HTML_PRODUCT_PRICE             — the last-resort semantic-HTML heuristic strategy.
+ *   OBSERVED_HISTORY               — Cheapskit's own previously observed price, never a live extraction — reserved for a caller that fills currentPrice from history rather than a fresh fetch; extract.ts itself never produces this.
+ */
+export const CURRENT_PRICE_EVIDENCE = [
+  "SCHEMA_ORG_PRICE",
+  "SCHEMA_ORG_PRICE_SPECIFICATION",
+  "EMBEDDED_PRODUCT_JSON",
+  "PLATFORM_FINAL_PRICE",
+  "META_PRICE",
+  "HTML_PRODUCT_PRICE",
+  "OBSERVED_HISTORY",
+] as const;
+export type CurrentPriceEvidence = (typeof CURRENT_PRICE_EVIDENCE)[number];
+
+/**
+ * Provider-neutral provenance for WHICH mechanism supplied the reference/
+ * former/list price (AI DealVerifier hardening, Step 1 Part 3/4):
+ *
+ *   SCHEMA_ORG_LIST_PRICE        — a `priceSpecification` entry explicitly typed `.../ListPrice` (or an untyped/StrikethroughPrice specification — see extract.ts's own classification doc for why these share this bucket).
+ *   SCHEMA_ORG_REGULAR_PRICE     — a `priceSpecification` entry typed `.../RegularPrice`.
+ *   SCHEMA_ORG_MSRP              — a `priceSpecification` entry typed `.../MSRP` or `.../MinimumAdvertisedPrice`.
+ *   EMBEDDED_OLD_PRICE           — a generic named field (compareAtPrice/listPrice/regularPrice/originalPrice/wasPrice/oldPrice/strikePrice/msrp/rrp) found on a JSON-LD offer/node or an embedded-JSON product blob — structured data, but NOT a typed schema.org priceSpecification.
+ *   PLATFORM_OLD_PRICE           — the generic `data-price-type="oldPrice"` markup fallback.
+ *   HTML_STRIKETHROUGH_PRICE     — the conservative `<del>`/`<s>`/explicit was-price-class HTML fallback.
+ *   PREVIOUS_OBSERVED_PRICE      — Cheapskit's own previously observed price for this exact listing (Path A), used AS the comparison/reference price — never something extract.ts itself produces; set by the watcher/deal layer when Path A wins.
+ */
+export const REFERENCE_PRICE_EVIDENCE = [
+  "SCHEMA_ORG_LIST_PRICE",
+  "SCHEMA_ORG_REGULAR_PRICE",
+  "SCHEMA_ORG_MSRP",
+  "EMBEDDED_OLD_PRICE",
+  "PLATFORM_OLD_PRICE",
+  "HTML_STRIKETHROUGH_PRICE",
+  "PREVIOUS_OBSERVED_PRICE",
+] as const;
+export type ReferencePriceEvidence = (typeof REFERENCE_PRICE_EVIDENCE)[number];
+
 export interface PriceObservation {
   status: PriceStatus;
   /** Convenience flag: `status === "observable"`. */
@@ -86,6 +136,10 @@ export interface PriceObservation {
   referencePrice: number | null;
   currency: string;
   priceReason: string;
+  /** Null when currentPrice is null (nothing to attribute) — see CurrentPriceEvidence's own doc. */
+  currentPriceEvidence: CurrentPriceEvidence | null;
+  /** Null when referencePrice is null. See ReferencePriceEvidence's own doc — never PREVIOUS_OBSERVED_PRICE here, that value is only ever set by the watcher/deal layer (Path A), never by extraction itself. */
+  referencePriceEvidence: ReferencePriceEvidence | null;
 }
 
 /**

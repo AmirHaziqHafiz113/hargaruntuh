@@ -285,6 +285,11 @@ describe("extractProductFromHtml — generic current-price extraction (productio
     expect(result.priceSignals.jsonLdProductFound).toBe(true);
     expect(result.priceSignals.jsonLdOfferFound).toBe(true);
     expect(result.priceSignals.offerPriceFound).toBe(true);
+    // Step 1 Part 4: this is the exact confirmed Senheng production shape —
+    // no top-level Offer.price, current+reference both from
+    // priceSpecification, distinguished by priceType.
+    expect(result.price.currentPriceEvidence).toBe("SCHEMA_ORG_PRICE_SPECIFICATION");
+    expect(result.price.referencePriceEvidence).toBe("SCHEMA_ORG_LIST_PRICE");
   });
 
   it("(fixture B) extracts current+reference price from generic embedded-JSON finalPrice/oldPrice on the SAME object", () => {
@@ -292,6 +297,8 @@ describe("extractProductFromHtml — generic current-price extraction (productio
 
     expect(result.price.currentPrice).toBe(3199);
     expect(result.price.referencePrice).toBe(4999);
+    expect(result.price.currentPriceEvidence).toBe("EMBEDDED_PRODUCT_JSON");
+    expect(result.price.referencePriceEvidence).toBe("EMBEDDED_OLD_PRICE");
   });
 
   it("(fixture C) extracts current+reference price from generic Magento/platform-style data-price-type/data-price-amount markup, as a last-resort fallback", () => {
@@ -300,6 +307,8 @@ describe("extractProductFromHtml — generic current-price extraction (productio
     expect(result.price.currentPrice).toBe(3199);
     expect(result.price.referencePrice).toBe(4999);
     expect(result.priceSignals.platformPriceFound).toBe(true);
+    expect(result.price.currentPriceEvidence).toBe("PLATFORM_FINAL_PRICE");
+    expect(result.price.referencePriceEvidence).toBe("PLATFORM_OLD_PRICE");
   });
 
   it("(fixture D) a related-product's price appearing BEFORE the primary product in document order is never picked up as the current price", () => {

@@ -158,6 +158,7 @@ export function createDeepSeekDealJudge(): DealJudge {
         maxOutputTokens: DEEPSEEK_JUDGE_MAX_OUTPUT_TOKENS,
         timeoutMs: DEEPSEEK_JUDGE_TIMEOUT_MS,
         thinking: { type: "disabled" },
+        operation: "deal_judge",
       });
 
       if (result.status !== "ok" || !result.content) {

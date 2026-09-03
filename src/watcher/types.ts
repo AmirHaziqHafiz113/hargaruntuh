@@ -4,7 +4,7 @@
  * network.
  */
 
-import type { AvailabilityStatus, PriceExtractionSignals } from "@/ingestion/adapters/web-crawl/types";
+import type { AvailabilityStatus, CurrentPriceEvidence, PriceExtractionSignals, ReferencePriceEvidence } from "@/ingestion/adapters/web-crawl/types";
 import type { NormalizedListing } from "@/ingestion/types";
 
 /**
@@ -137,6 +137,10 @@ export interface WatchProductCandidate {
   listing: NormalizedListing | null;
   /** Which price-extraction signals were present on this page — for the bounded "[price-extraction] no-current-price" debug sample (production-diagnosis follow-up Part 16), only meaningful when currentPrice is null. Optional so any test/caller constructing a WatchProductCandidate by hand without it keeps working (the diagnostic simply logs "not found" for every signal). */
   priceSignals?: PriceExtractionSignals;
+  /** Which mechanism supplied currentPrice (Step 1 Part 3/4) — threaded verbatim from extraction into the AI DealVerifier's input. Optional/nullable so a hand-built candidate (tests) never needs it; null means "unknown provenance", never a claim about how the price was found. */
+  currentPriceEvidence?: CurrentPriceEvidence | null;
+  /** Which mechanism supplied referencePrice. Never PREVIOUS_OBSERVED_PRICE here — that value is only ever attached later, by the caller, when Path A (Cheapskit's own previously observed price) is the evidence actually used. */
+  referencePriceEvidence?: ReferencePriceEvidence | null;
 }
 
 export const DEAL_JUDGE_VERDICTS = ["IGNORE", "WATCH", "STRONG_DEAL"] as const;

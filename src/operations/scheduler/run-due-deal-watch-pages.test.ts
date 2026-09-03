@@ -84,6 +84,7 @@ describe("runDueDealWatchPages — a fresh DeepSeek DealVerifier is used per tar
       fakeVerifier,
       expect.anything(),
       expect.anything(),
+      expect.anything(),
       expect.anything()
     );
   });
@@ -328,6 +329,7 @@ describe("runDueDealWatchPages — never throws", () => {
         aiVerifierUncertain: 0,
         aiVerifierInvalid: 0,
         aiVerifierUnavailable: 0,
+        aiVerifierSkippedUnchanged: 0,
         dealCandidatesCreated: 0,
         dealsExpired: 0,
         results: [],

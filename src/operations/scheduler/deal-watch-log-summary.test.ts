@@ -27,6 +27,7 @@ function outcome(overrides: Partial<DealWatchTargetOutcome> = {}): DealWatchTarg
     aiVerifierUncertain: 1,
     aiVerifierInvalid: 0,
     aiVerifierUnavailable: 0,
+    aiVerifierSkippedUnchanged: 0,
     dealCandidatesCreated: 1,
     dealsExpired: 0,
     durationMs: 734,
@@ -69,6 +70,7 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
     expect(line).toContain("aiVerifierUncertain=1");
     expect(line).toContain("aiVerifierInvalid=0");
     expect(line).toContain("aiVerifierUnavailable=0");
+    expect(line).toContain("aiVerifierSkippedUnchanged=0");
     expect(line).toContain("dealCandidatesCreated=1");
     expect(line).toContain("dealsExpired=0");
     expect(line).toContain("durationMs=734");
@@ -148,6 +150,7 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
       aiVerifierUncertain: 1,
       aiVerifierInvalid: 0,
       aiVerifierUnavailable: 0,
+      aiVerifierSkippedUnchanged: 0,
       dealCandidatesCreated: 1,
       dealsExpired: 0,
       results: [],

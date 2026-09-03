@@ -24,7 +24,7 @@
  * handed; it never itself scans text for numbers.
  */
 
-import type { AvailabilityStatus, PriceObservation, PriceStatus } from "./types";
+import type { AvailabilityStatus, CurrentPriceEvidence, PriceObservation, PriceStatus, ReferencePriceEvidence } from "./types";
 
 export interface PriceFacts {
   /** A successfully parsed current price, or null if none was found/parseable. */
@@ -34,6 +34,10 @@ export interface PriceFacts {
   referencePrice: number | null;
   currency: string;
   availability: AvailabilityStatus;
+  /** Which mechanism supplied `currentPrice` — see types.ts's own doc. Null when currentPrice is null. Passed through verbatim, never derived here (price.ts only classifies observability, extract.ts owns provenance). */
+  currentPriceEvidence: CurrentPriceEvidence | null;
+  /** Which mechanism supplied `referencePrice`. Null when referencePrice is null. */
+  referencePriceEvidence: ReferencePriceEvidence | null;
 }
 
 export function assessPriceObservability(facts: PriceFacts): PriceObservation {
@@ -45,6 +49,8 @@ export function assessPriceObservability(facts: PriceFacts): PriceObservation {
       referencePrice: facts.referencePrice,
       currency: facts.currency,
       priceReason: "A valid current price was found from structured evidence",
+      currentPriceEvidence: facts.currentPriceEvidence,
+      referencePriceEvidence: facts.referencePrice !== null ? facts.referencePriceEvidence : null,
     };
   }
 
@@ -55,6 +61,8 @@ export function assessPriceObservability(facts: PriceFacts): PriceObservation {
     referencePrice: facts.referencePrice,
     currency: facts.currency,
     priceReason,
+    currentPriceEvidence: null,
+    referencePriceEvidence: facts.referencePrice !== null ? facts.referencePriceEvidence : null,
   });
 
   if (facts.availability === "out_of_stock") {

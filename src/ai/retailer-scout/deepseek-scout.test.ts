@@ -49,6 +49,19 @@ describe("createDeepSeekRetailerScout — request shape (thinking disabled, json
       expect.objectContaining({ thinking: { type: "disabled" }, maxOutputTokens: 2500 })
     );
   });
+
+  it("identifies itself as aiOperation=retailer_scout to the shared DeepSeek client", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: JSON.stringify({ results: [] }),
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    await createDeepSeekRetailerScout().scout(makeInput(["https://www.example.com/hot-deals/"]));
+
+    expect(callDeepSeekChatJSONMock).toHaveBeenCalledWith(expect.objectContaining({ operation: "retailer_scout" }));
+  });
 });
 
 describe("createDeepSeekRetailerScout — one batched call, never one per URL (Part I)", () => {

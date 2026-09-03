@@ -167,6 +167,7 @@ export function createDeepSeekRetailerScout(): RetailerScout {
         maxOutputTokens: DEEPSEEK_SCOUT_MAX_OUTPUT_TOKENS,
         timeoutMs: DEEPSEEK_SCOUT_TIMEOUT_MS,
         thinking: { type: "disabled" },
+        operation: "retailer_scout",
       });
 
       if (result.status === "not_configured") {

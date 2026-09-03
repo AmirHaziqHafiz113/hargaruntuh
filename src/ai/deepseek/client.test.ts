@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 const ENV = { DEEPSEEK_API_KEY: "test-key", DEEPSEEK_MODEL: "deepseek-v4-flash", DEEPSEEK_BASE_URL: "https://api.deepseek.com" };
-const BASE_INPUT = { systemPrompt: "sys", userPrompt: "user", maxOutputTokens: 100, timeoutMs: 1000 };
+const BASE_INPUT = { systemPrompt: "sys", userPrompt: "user", maxOutputTokens: 100, timeoutMs: 1000, operation: "test_operation" };
 
 function envelope(overrides: Record<string, unknown>) {
   return new Response(JSON.stringify(overrides), { status: 200 });
@@ -91,6 +91,18 @@ describe("callDeepSeekChatJSON — success, parses OpenAI-compatible envelope (c
     );
 
     fetchSpy.mockRestore();
+  });
+
+  it("identifies the caller's operation in the log call as aiOperation", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(okResponse('{"results":[]}'));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await callDeepSeekChatJSON({ ...BASE_INPUT, operation: "deal_verifier", env: ENV });
+
+    expect(logSpy).toHaveBeenCalledWith("[deepseek] call", expect.objectContaining({ aiOperation: "deal_verifier" }));
+
+    fetchSpy.mockRestore();
+    logSpy.mockRestore();
   });
 
   it("never leaks the API key into a log call", async () => {

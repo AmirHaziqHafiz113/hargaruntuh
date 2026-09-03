@@ -11,6 +11,8 @@
  * later stage — see src/watcher/types.ts's DealJudge).
  */
 
+import type { CurrentPriceEvidence, ReferencePriceEvidence } from "@/ingestion/adapters/web-crawl/types";
+
 export const DEAL_VERIFIER_VERDICTS = ["VERIFIED", "UNCERTAIN", "INVALID"] as const;
 export type DealVerifierVerdictLabel = (typeof DEAL_VERIFIER_VERDICTS)[number];
 
@@ -45,6 +47,12 @@ export interface DealVerifierInput {
   referencePrice: number | null;
   /** Cheapskit's own previously observed price for this exact listing — null when never observed before (cold start). */
   previousObservedPrice: number | null;
+  /** ISO 4217 currency code the two prices above are denominated in, when known — null when extraction never found one (Step 1 Part 4). */
+  currency: string | null;
+  /** Which mechanism supplied currentPrice — see src/ingestion/adapters/web-crawl/types.ts's CurrentPriceEvidence doc. Null when unknown. */
+  currentPriceEvidence: CurrentPriceEvidence | null;
+  /** Which mechanism supplied referencePrice — see ReferencePriceEvidence's own doc. PREVIOUS_OBSERVED_PRICE here means Path A: this "referencePrice" IS previousObservedPrice, not a retailer-stated figure. Null when referencePrice is null. */
+  referencePriceEvidence: ReferencePriceEvidence | null;
 
   calculatedSavings: number;
   calculatedDiscountPercent: number;

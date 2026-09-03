@@ -55,8 +55,10 @@ import { isWithinSourceScope, normalizeCandidateUrl } from "./discovery/url";
 import { assessPriceObservability } from "./price";
 import type {
   AvailabilityStatus,
+  CurrentPriceEvidence,
   ExtractionMethod,
   PriceExtractionSignals,
+  ReferencePriceEvidence,
   RetailerCatalogItem,
   RetailerProductExtractionResult,
 } from "./types";
@@ -312,6 +314,8 @@ function isListPriceSpecificationType(priceType: unknown): boolean {
 interface SpecificationPrice {
   price: number;
   currency: string | null;
+  /** Raw, un-normalized `priceType` string (e.g. `"https://schema.org/ListPrice"`) — kept for evidence classification (classifyReferenceSpecificationType), never re-derived from the matched price alone. */
+  priceType: string | null;
 }
 
 /**
@@ -339,11 +343,44 @@ function findSpecificationPrice(specRaw: unknown, wantListPrice: boolean): Speci
     const parsed = parseMoneyAmount(spec.price);
 
     if (parsed !== null) {
-      return { price: parsed, currency: typeof spec.priceCurrency === "string" ? spec.priceCurrency.trim().toUpperCase() : null };
+      return {
+        price: parsed,
+        currency: typeof spec.priceCurrency === "string" ? spec.priceCurrency.trim().toUpperCase() : null,
+        priceType: typeof spec.priceType === "string" ? spec.priceType : null,
+      };
     }
   }
 
   return null;
+}
+
+/**
+ * Classifies a `priceSpecification` entry's raw `priceType` string into the
+ * provider-neutral ReferencePriceEvidence vocabulary (types.ts) — ListPrice
+ * checked first since it's the confirmed real-world production shape
+ * (Senheng), then RegularPrice, then MSRP/MinimumAdvertisedPrice.
+ * StrikethroughPrice and an untyped-but-matched specification (both only
+ * reachable via LIST_PRICE_TYPE_PATTERN already having matched at the call
+ * site) fall back to SCHEMA_ORG_LIST_PRICE as the generic structured-
+ * reference bucket — still a genuine schema.org priceType flag, never raw
+ * HTML markup.
+ */
+function classifyReferenceSpecificationType(priceType: string | null): ReferencePriceEvidence {
+  if (typeof priceType === "string") {
+    if (/ListPrice/i.test(priceType)) {
+      return "SCHEMA_ORG_LIST_PRICE";
+    }
+
+    if (/RegularPrice/i.test(priceType)) {
+      return "SCHEMA_ORG_REGULAR_PRICE";
+    }
+
+    if (/MSRP|MinimumAdvertisedPrice/i.test(priceType)) {
+      return "SCHEMA_ORG_MSRP";
+    }
+  }
+
+  return "SCHEMA_ORG_LIST_PRICE";
 }
 
 // -----------------------------------------------------------------------------
@@ -513,6 +550,10 @@ interface StrategyFacts {
    * `<del>`/`<s>`/whitelisted-class fallback (extractReferencePrice) below.
    */
   referencePrice: number | null;
+  /** Provenance for `currentPrice` — see types.ts's CurrentPriceEvidence doc. Null exactly when currentPrice is null. */
+  currentPriceEvidence: CurrentPriceEvidence | null;
+  /** Provenance for `referencePrice` — see types.ts's ReferencePriceEvidence doc. Null exactly when referencePrice is null. */
+  referencePriceEvidence: ReferencePriceEvidence | null;
 }
 
 // -----------------------------------------------------------------------------
@@ -630,6 +671,10 @@ export interface OfferFacts {
    * existed.
    */
   referencePrice: number | null;
+  /** "field" when `price` came from the offer's own top-level `price`; "specification" when it fell back to a non-list-typed `priceSpecification` entry; null when no current price was found on this offer at all. */
+  priceSource: "field" | "specification" | null;
+  /** Raw `priceType` string of the `priceSpecification` entry that supplied `referencePrice` — null when referencePrice is null or came from something other than a typed specification. Classify with classifyReferenceSpecificationType. */
+  referencePriceType: string | null;
 }
 
 /**
@@ -664,6 +709,8 @@ export function extractOfferFacts(offersRaw: unknown): OfferFacts {
   let availability: string | null = null;
   let priceFieldPresent = false;
   let referencePrice: number | null = null;
+  let priceSource: "field" | "specification" | null = null;
+  let referencePriceType: string | null = null;
 
   for (const candidate of candidates) {
     if (candidate === null || typeof candidate !== "object") {
@@ -684,12 +731,14 @@ export function extractOfferFacts(offersRaw: unknown): OfferFacts {
       if (parsed !== null) {
         price = parsed;
         priceCurrency = typeof offer.priceCurrency === "string" ? offer.priceCurrency.trim().toUpperCase() : null;
+        priceSource = "field";
       } else if (hasSpecificationField) {
         const spec = findSpecificationPrice(offer.priceSpecification, false);
 
         if (spec !== null) {
           price = spec.price;
           priceCurrency = spec.currency ?? priceCurrency;
+          priceSource = "specification";
         }
       }
     }
@@ -699,6 +748,7 @@ export function extractOfferFacts(offersRaw: unknown): OfferFacts {
 
       if (spec !== null) {
         referencePrice = spec.price;
+        referencePriceType = spec.priceType;
       }
     }
 
@@ -707,7 +757,7 @@ export function extractOfferFacts(offersRaw: unknown): OfferFacts {
     }
   }
 
-  return { price, priceCurrency, availability, priceFieldPresent, referencePrice };
+  return { price, priceCurrency, availability, priceFieldPresent, referencePrice, priceSource, referencePriceType };
 }
 
 function extractBrandName(raw: unknown): string | null {
@@ -781,6 +831,18 @@ function gatherJsonLdFacts(nodes: Array<Record<string, unknown>>, offer: OfferFa
   // — all three read the SAME node this strategy already trusts for
   // title/price, never a page-wide scan.
   const referencePrice = offer.referencePrice ?? extractOfferReferencePrice(node.offers) ?? extractGenericReferencePriceFromObject(node);
+  // The specification-typed value (offer.referencePrice) is the only one
+  // that carries real schema.org priceType semantics — the other two
+  // fallbacks read a generic, conventionally-named field instead (still
+  // structured JSON-LD data, but not a typed schema.org specification).
+  const referencePriceEvidence: ReferencePriceEvidence | null =
+    referencePrice === null
+      ? null
+      : offer.referencePrice === referencePrice
+        ? classifyReferenceSpecificationType(offer.referencePriceType)
+        : "EMBEDDED_OLD_PRICE";
+  const currentPriceEvidence: CurrentPriceEvidence | null =
+    offer.price === null ? null : offer.priceSource === "specification" ? "SCHEMA_ORG_PRICE_SPECIFICATION" : "SCHEMA_ORG_PRICE";
 
   return {
     title: typeof node.name === "string" && node.name.trim().length > 0 ? node.name.trim() : null,
@@ -794,6 +856,8 @@ function gatherJsonLdFacts(nodes: Array<Record<string, unknown>>, offer: OfferFa
     priceFieldPresentButUnparseable: offer.priceFieldPresent && offer.price === null,
     currency: offer.priceCurrency,
     referencePrice,
+    currentPriceEvidence,
+    referencePriceEvidence,
   };
 }
 
@@ -853,6 +917,8 @@ function gatherMicrodataFacts(html: string): StrategyFacts | null {
     priceFieldPresentButUnparseable: priceRaw !== null && currentPrice === null,
     currency: extractMicrodataContent(html, "priceCurrency"),
     referencePrice: null,
+    currentPriceEvidence: currentPrice !== null ? "SCHEMA_ORG_PRICE" : null,
+    referencePriceEvidence: null,
   };
 }
 
@@ -894,6 +960,8 @@ function gatherMetaFacts(html: string): StrategyFacts | null {
     priceFieldPresentButUnparseable: priceRaw !== null && currentPrice === null,
     currency: currencyRaw,
     referencePrice: null,
+    currentPriceEvidence: currentPrice !== null ? "META_PRICE" : null,
+    referencePriceEvidence: null,
   };
 }
 
@@ -973,6 +1041,8 @@ function gatherEmbeddedJsonFacts(html: string): StrategyFacts | null {
     const priceRaw = priceKey ? obj[priceKey] : undefined;
     const currentPrice = parseMoneyAmount(priceRaw);
     const availableRaw = obj.available;
+    // SAME object that supplied currentPrice above — never a second, less-scoped source.
+    const referencePrice = extractGenericReferencePriceFromObject(obj);
 
     return {
       title,
@@ -987,9 +1057,9 @@ function gatherEmbeddedJsonFacts(html: string): StrategyFacts | null {
       currentPrice,
       priceFieldPresentButUnparseable: priceRaw !== undefined && currentPrice === null,
       currency: firstString(obj, ["currency", "price_currency", "priceCurrency"]),
-      // SAME object that supplied currentPrice above — never a second,
-      // less-scoped source.
-      referencePrice: extractGenericReferencePriceFromObject(obj),
+      referencePrice,
+      currentPriceEvidence: currentPrice !== null ? "EMBEDDED_PRODUCT_JSON" : null,
+      referencePriceEvidence: referencePrice !== null ? "EMBEDDED_OLD_PRICE" : null,
     };
   }
 
@@ -1034,6 +1104,8 @@ function gatherHeuristicFacts(html: string): StrategyFacts | null {
     priceFieldPresentButUnparseable: priceRaw !== null && currentPrice === null,
     currency: extractMicrodataContent(html, "priceCurrency"),
     referencePrice: null,
+    currentPriceEvidence: currentPrice !== null ? "HTML_PRODUCT_PRICE" : null,
+    referencePriceEvidence: null,
   };
 }
 
@@ -1162,6 +1234,20 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
   const currentPrice = structuredCurrentPrice ?? platformPrices.currentPrice;
   const referencePrice = structuredReferencePrice ?? platformPrices.referencePrice ?? htmlReference.price;
 
+  // Provenance mirrors the SAME precedence chain above exactly — never
+  // re-derived independently (Step 1 Part 3/4: preserve which mechanism
+  // actually supplied the winning value, all the way to the AI verifier).
+  const currentPriceEvidence: CurrentPriceEvidence | null =
+    structuredCurrentPrice !== null ? (winning?.currentPriceEvidence ?? null) : platformPrices.currentPrice !== null ? "PLATFORM_FINAL_PRICE" : null;
+  const referencePriceEvidence: ReferencePriceEvidence | null =
+    structuredReferencePrice !== null
+      ? (winning?.referencePriceEvidence ?? null)
+      : platformPrices.referencePrice !== null
+        ? "PLATFORM_OLD_PRICE"
+        : htmlReference.price !== null
+          ? "HTML_STRIKETHROUGH_PRICE"
+          : null;
+
   if (structuredCurrentPrice === null && platformPrices.currentPrice !== null) {
     reasons.push("Current price found via generic platform price markup (data-price-type=finalPrice)");
   }
@@ -1182,6 +1268,8 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
     referencePrice,
     currency,
     availability,
+    currentPriceEvidence,
+    referencePriceEvidence,
   });
 
   reasons.push(price.priceReason);

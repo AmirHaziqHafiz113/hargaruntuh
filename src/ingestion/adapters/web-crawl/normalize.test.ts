@@ -31,6 +31,8 @@ function price(overrides: Partial<PriceObservation> = {}): PriceObservation {
     referencePrice: null,
     currency: "MYR",
     priceReason: "A valid current price was found from structured evidence",
+    currentPriceEvidence: null,
+    referencePriceEvidence: null,
     ...overrides,
   };
 }

@@ -13,6 +13,7 @@ import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
+import { parseAiVerificationState, type AiVerificationState } from "./ai-verification-state";
 import { loadWebCrawlMarketplaceIds, type ExistingDealRow } from "./repository";
 import type { ManagementSource } from "./types";
 
@@ -37,6 +38,66 @@ export async function findListingIdByProductUrl(productUrl: string): Promise<str
     console.error("[deals] findListingIdByProductUrl threw:", error);
 
     return null;
+  }
+}
+
+export interface ListingForAiVerification {
+  id: string;
+  /** Already validated (see parseAiVerificationState's own migration-safety doc) — null covers "never verified", "column default '{}'", and "malformed/legacy state" identically. */
+  aiVerification: AiVerificationState | null;
+}
+
+/**
+ * ONE read for both the listing id AND its prior AI-verification state
+ * (Step 1 Verifier-hardening follow-up 2) — used by
+ * createVerifiedWebsiteDealCandidate() in place of a bare id lookup, so the
+ * dedupe decision is made from the SAME row read, never a second query that
+ * could observe a different moment in time. Never throws; degrades to null
+ * (treated as "listing not found yet") on any failure.
+ */
+export async function findListingForAiVerification(productUrl: string): Promise<ListingForAiVerification | null> {
+  try {
+    const { data, error } = await supabaseAdmin.from("listings").select("id, ai_verification").eq("product_url", productUrl).maybeSingle();
+
+    if (error) {
+      console.error("[deals] findListingForAiVerification failed:", error.message);
+
+      return null;
+    }
+
+    if (!data) {
+      return null;
+    }
+
+    const row = data as { id: string; ai_verification: unknown };
+
+    return { id: row.id, aiVerification: parseAiVerificationState(row.ai_verification) };
+  } catch (error) {
+    console.error("[deals] findListingForAiVerification threw:", error);
+
+    return null;
+  }
+}
+
+/**
+ * Persists the latest AI DealVerifier decision for one listing (Step 1
+ * Verifier-hardening follow-up 2) — a REPLACE, never a merge: unlike
+ * patchDealReason's `deals.reason` (which layers evidence from multiple
+ * pipeline stages), this column has exactly one writer and one concern, so
+ * the previous decision is simply superseded. Best-effort: logs and returns
+ * on failure, never throws — a lost dedupe write costs one extra AI call
+ * later, never data loss of anything factual (products/listings/
+ * price_history are written by a completely separate path).
+ */
+export async function saveListingAiVerification(listingId: string, state: AiVerificationState): Promise<void> {
+  try {
+    const { error } = await supabaseAdmin.from("listings").update({ ai_verification: state }).eq("id", listingId);
+
+    if (error) {
+      console.error("[deals] saveListingAiVerification failed:", error.message);
+    }
+  } catch (error) {
+    console.error("[deals] saveListingAiVerification threw:", error);
   }
 }
 

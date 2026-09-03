@@ -4,7 +4,16 @@ const { fromSpy } = vi.hoisted(() => ({ fromSpy: vi.fn() }));
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
-import { findListingIdByProductUrl, loadDueWebsiteDealCandidates, patchDealReason, refreshDealFacts, rejectDealAsNotWorthPublishing } from "./website-repository";
+import {
+  findListingForAiVerification,
+  findListingIdByProductUrl,
+  loadDueWebsiteDealCandidates,
+  patchDealReason,
+  refreshDealFacts,
+  rejectDealAsNotWorthPublishing,
+  saveListingAiVerification,
+} from "./website-repository";
+import type { AiVerificationState } from "./ai-verification-state";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -27,6 +36,66 @@ describe("findListingIdByProductUrl", () => {
     fromSpy.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) });
 
     await expect(findListingIdByProductUrl("https://x.com/p/1")).resolves.toBeNull();
+  });
+});
+
+const VALID_STATE: AiVerificationState = {
+  version: 1,
+  fingerprint: "v1:abc",
+  verdict: "UNCERTAIN",
+  confidence: 40,
+  reason: "insufficient evidence",
+  verifiedAt: "2026-09-03T00:00:00.000Z",
+  nextEligibleAt: "2026-09-03T12:00:00.000Z",
+  provider: "deepseek",
+  model: "deepseek-v4-flash",
+};
+
+describe("findListingForAiVerification", () => {
+  it("returns the id and a parsed prior AI verification state", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: "listing-1", ai_verification: VALID_STATE }, error: null }) }) }),
+    });
+
+    await expect(findListingForAiVerification("https://x.com/p/1")).resolves.toEqual({ id: "listing-1", aiVerification: VALID_STATE });
+  });
+
+  it("treats the column default '{}' as no prior AI verification, never a crash", async () => {
+    fromSpy.mockReturnValue({
+      select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: "listing-1", ai_verification: {} }, error: null }) }) }),
+    });
+
+    await expect(findListingForAiVerification("https://x.com/p/1")).resolves.toEqual({ id: "listing-1", aiVerification: null });
+  });
+
+  it("returns null when the listing does not exist yet", async () => {
+    fromSpy.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }) }) });
+
+    await expect(findListingForAiVerification("https://x.com/p/missing")).resolves.toBeNull();
+  });
+
+  it("degrades to null on a query error, never throws", async () => {
+    fromSpy.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) });
+
+    await expect(findListingForAiVerification("https://x.com/p/1")).resolves.toBeNull();
+  });
+});
+
+describe("saveListingAiVerification", () => {
+  it("writes the state verbatim to the listing's ai_verification column", async () => {
+    const updateSpy = vi.fn().mockReturnValue({ eq: () => Promise.resolve({ error: null }) });
+
+    fromSpy.mockReturnValue({ update: updateSpy });
+
+    await saveListingAiVerification("listing-1", VALID_STATE);
+
+    expect(updateSpy).toHaveBeenCalledWith({ ai_verification: VALID_STATE });
+  });
+
+  it("never throws on a query error", async () => {
+    fromSpy.mockReturnValue({ update: () => ({ eq: () => Promise.resolve({ error: { message: "boom" } }) }) });
+
+    await expect(saveListingAiVerification("listing-1", VALID_STATE)).resolves.toBeUndefined();
   });
 });
 

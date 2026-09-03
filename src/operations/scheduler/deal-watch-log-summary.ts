@@ -35,6 +35,7 @@ export function formatDealWatchTargetLogLine(outcome: DealWatchTargetOutcome): s
     `filterBelowThreshold=${outcome.filterBelowThreshold} aiVerifierCalls=${outcome.aiVerifierCalls} ` +
     `aiVerifierVerified=${outcome.aiVerifierVerified} aiVerifierUncertain=${outcome.aiVerifierUncertain} ` +
     `aiVerifierInvalid=${outcome.aiVerifierInvalid} aiVerifierUnavailable=${outcome.aiVerifierUnavailable} ` +
+    `aiVerifierSkippedUnchanged=${outcome.aiVerifierSkippedUnchanged} ` +
     `dealCandidatesCreated=${outcome.dealCandidatesCreated} dealsExpired=${outcome.dealsExpired} durationMs=${outcome.durationMs}`;
 
   return outcome.reason ? `${base} reason=${outcome.reason}` : base;
@@ -58,6 +59,7 @@ export function formatDealWatchTickSummaryLine(summary: DealWatchTickSummary): s
     `filterBelowThreshold=${summary.filterBelowThreshold} aiVerifierCalls=${summary.aiVerifierCalls} ` +
     `aiVerifierVerified=${summary.aiVerifierVerified} aiVerifierUncertain=${summary.aiVerifierUncertain} ` +
     `aiVerifierInvalid=${summary.aiVerifierInvalid} aiVerifierUnavailable=${summary.aiVerifierUnavailable} ` +
+    `aiVerifierSkippedUnchanged=${summary.aiVerifierSkippedUnchanged} ` +
     `dealCandidatesCreated=${summary.dealCandidatesCreated} dealsExpired=${summary.dealsExpired}`
   );
 }

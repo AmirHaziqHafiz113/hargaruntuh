@@ -96,6 +96,10 @@ export interface ProcessWatchTargetResult {
   aiVerifierUncertain: number;
   aiVerifierInvalid: number;
   aiVerifierUnavailable: number;
+  /** Verifier-hardening follow-up 2 — same fingerprint as the persisted `listings.ai_verification` state, already VERIFIED: zero AI calls, zero deal-row writes. See src/deals/ai-verification-state.ts's own eligibility doc. */
+  aiVerifierSkippedUnchanged: number;
+  /** Verifier-hardening follow-up 2 — same fingerprint, a non-VERIFIED verdict's retry cooldown has not yet elapsed. Distinct from aiVerifierSkippedUnchanged: this one WILL eventually re-reach AI (once nextEligibleAt passes, or the fingerprint changes), that one never will until the facts themselves change. */
+  aiVerifierRetryDeferred: number;
   /** Website deal candidates created/refreshed this pass (Part 32: dealCandidatesCreated). */
   dealCandidatesCreated: number;
   /** Part 21/23/32: existing candidate/active deals expired this pass because a fresh detail-page observation no longer supports them (e.g. price recovered) — purely deterministic, never from a fetch failure. */
@@ -119,6 +123,8 @@ function emptyResult(checkResult: WatchPageCheckResult): ProcessWatchTargetResul
     aiVerifierUncertain: 0,
     aiVerifierInvalid: 0,
     aiVerifierUnavailable: 0,
+    aiVerifierSkippedUnchanged: 0,
+    aiVerifierRetryDeferred: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
   };
@@ -219,7 +225,8 @@ async function inspectFilterVerifyAndCreate(
   result: ProcessWatchTargetResult,
   sampleBudget: DebugSampleBudget,
   noPriceSampleBudget: DebugSampleBudget,
-  detailInspectionBudget: DetailInspectionBudget
+  detailInspectionBudget: DetailInspectionBudget,
+  verifierDecisionBudget: DebugSampleBudget
 ): Promise<void> {
   if (!detailInspectionBudget.canInspect()) {
     result.detailInspectionsDeferred += 1;
@@ -285,8 +292,14 @@ async function inspectFilterVerifyAndCreate(
     return;
   }
 
-  result.aiVerifierCalls += 1;
-
+  // Verifier-hardening follow-up 2: this module no longer decides AI
+  // eligibility itself — createVerifiedWebsiteDealCandidate() does, against
+  // the persisted listings.ai_verification state (the source of truth for
+  // "has this exact evidence already been verified", never the scalar
+  // current_price/original_price/stock_status columns — see
+  // src/deals/ai-verification-state.ts's own doc). Every filter-passing
+  // candidate with a listing reaches it; the returned status says whether a
+  // real AI call happened, was skipped, or was deferred.
   const outcome = await createVerifiedWebsiteDealCandidate({
     candidate,
     context,
@@ -297,10 +310,12 @@ async function inspectFilterVerifyAndCreate(
     previousObservedPrice,
     retailerDisplayedDiscountPercent: null,
     verifier,
+    verifierDecisionBudget,
   });
 
   switch (outcome.status) {
     case "candidate_upserted":
+      result.aiVerifierCalls += 1;
       result.dealCandidatesCreated += 1;
       result.aiVerifierVerified += 1;
       break;
@@ -309,9 +324,12 @@ async function inspectFilterVerifyAndCreate(
       // deal — genuinely VERIFIED, just never counted as a newly CREATED
       // candidate (nothing new was created; the existing active deal's
       // facts were refreshed in place).
+      result.aiVerifierCalls += 1;
       result.aiVerifierVerified += 1;
       break;
     case "not_verified":
+      result.aiVerifierCalls += 1;
+
       if (outcome.verdict === "INVALID") {
         result.aiVerifierInvalid += 1;
       } else {
@@ -321,7 +339,19 @@ async function inspectFilterVerifyAndCreate(
       }
       break;
     case "ai_unavailable":
+      result.aiVerifierCalls += 1;
       result.aiVerifierUnavailable += 1;
+      break;
+    case "skipped_unchanged":
+      // Same fingerprint, already VERIFIED — zero AI calls, not counted in
+      // aiVerifierCalls at all (no call was attempted).
+      result.aiVerifierSkippedUnchanged += 1;
+      break;
+    case "retry_deferred":
+      // Same fingerprint, a non-VERIFIED verdict's cooldown has not yet
+      // elapsed — zero AI calls this tick, but (unlike skipped_unchanged)
+      // this listing WILL become eligible again once nextEligibleAt passes.
+      result.aiVerifierRetryDeferred += 1;
       break;
     default:
       // no_listing / manual_takeover / ingestion_failed / listing_lookup_failed —
@@ -343,7 +373,9 @@ export async function processOneWatchTarget(
    */
   sampleBudget: DebugSampleBudget = createDebugSampleBudget(),
   noPriceSampleBudget: DebugSampleBudget = createDebugSampleBudget(),
-  detailInspectionBudget: DetailInspectionBudget = createDetailInspectionBudget()
+  detailInspectionBudget: DetailInspectionBudget = createDetailInspectionBudget(),
+  /** Bounded "[deal-verifier] decision" sample budget (observability follow-up Part 2) — same "shared across a tick, defaults to a fresh per-call instance" posture as the other budgets above. */
+  verifierDecisionBudget: DebugSampleBudget = createDebugSampleBudget()
 ): Promise<ProcessWatchTargetResult> {
   const checkResult = await checkDealWatchPage(context, target);
   const result = emptyResult(checkResult);
@@ -381,7 +413,9 @@ export async function processOneWatchTarget(
   // ONE batched read for Cheapskit's own previously observed price (Part 6
   // Path A) across every URL this tick will inspect — never per-URL, and
   // read BEFORE any handoff/ingestion this tick could perform, so it never
-  // reflects a write this SAME tick just made.
+  // reflects a write this SAME tick just made. AI-verifier eligibility is a
+  // SEPARATE concern now (Verifier-hardening follow-up 2) — see
+  // createVerifiedWebsiteDealCandidate()'s own doc.
   const allUrls = [...boundedDeltaUrls, ...periodicUrls.map((candidate) => candidate.url)];
   const previousPrices = await loadKnownListingPrices(allUrls);
 
@@ -408,7 +442,8 @@ export async function processOneWatchTarget(
       result,
       sampleBudget,
       noPriceSampleBudget,
-      detailInspectionBudget
+      detailInspectionBudget,
+      verifierDecisionBudget
     );
   }
 
@@ -423,7 +458,8 @@ export async function processOneWatchTarget(
       result,
       sampleBudget,
       noPriceSampleBudget,
-      detailInspectionBudget
+      detailInspectionBudget,
+      verifierDecisionBudget
     );
   }
 

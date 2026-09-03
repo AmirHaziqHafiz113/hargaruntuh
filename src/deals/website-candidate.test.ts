@@ -6,6 +6,8 @@ const {
   upsertQualifyingDealMock,
   expireDealMock,
   findListingIdByProductUrlMock,
+  findListingForAiVerificationMock,
+  saveListingAiVerificationMock,
   patchDealReasonMock,
   refreshDealFactsMock,
 } = vi.hoisted(() => ({
@@ -14,6 +16,8 @@ const {
   upsertQualifyingDealMock: vi.fn(),
   expireDealMock: vi.fn(),
   findListingIdByProductUrlMock: vi.fn(),
+  findListingForAiVerificationMock: vi.fn(),
+  saveListingAiVerificationMock: vi.fn(),
   patchDealReasonMock: vi.fn(),
   refreshDealFactsMock: vi.fn(),
 }));
@@ -26,12 +30,16 @@ vi.mock("./repository", () => ({
 }));
 vi.mock("./website-repository", () => ({
   findListingIdByProductUrl: findListingIdByProductUrlMock,
+  findListingForAiVerification: findListingForAiVerificationMock,
+  saveListingAiVerification: saveListingAiVerificationMock,
   patchDealReason: patchDealReasonMock,
   refreshDealFacts: refreshDealFactsMock,
 }));
 
 import { createVerifiedWebsiteDealCandidate, expireNonQualifyingWebsiteDeal } from "./website-candidate";
+import type { AiVerificationState } from "./ai-verification-state";
 import type { DealVerifier } from "@/ai/deal-verifier/types";
+import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerprint";
 import type { DealWatchRetailerContext, WatchProductCandidate } from "@/watcher/types";
 
 const CONTEXT: DealWatchRetailerContext = {
@@ -93,6 +101,9 @@ beforeEach(() => {
   findExistingDealMock.mockResolvedValue(null);
   upsertQualifyingDealMock.mockResolvedValue("deal-1");
   findListingIdByProductUrlMock.mockResolvedValue("listing-1");
+  // Cold start by default (no prior AI verification) — always eligible.
+  findListingForAiVerificationMock.mockResolvedValue({ id: "listing-1", aiVerification: null });
+  saveListingAiVerificationMock.mockResolvedValue(undefined);
   patchDealReasonMock.mockResolvedValue(undefined);
   refreshDealFactsMock.mockResolvedValue(undefined);
   expireDealMock.mockResolvedValue(undefined);
@@ -121,7 +132,8 @@ describe("createVerifiedWebsiteDealCandidate — VERIFIED + confident -> full pi
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
-    expect(findListingIdByProductUrlMock).toHaveBeenCalledWith(LISTING.productUrl);
+    expect(findListingForAiVerificationMock).toHaveBeenCalledWith(LISTING.productUrl);
+    expect(saveListingAiVerificationMock).toHaveBeenCalledWith("listing-1", expect.objectContaining({ verdict: "VERIFIED", nextEligibleAt: null }));
     expect(upsertQualifyingDealMock).toHaveBeenCalledWith(
       expect.objectContaining({ listingId: "listing-1", status: "candidate", currentPrice: 3199, discountPercent: 36, savingsAmount: 1800 }),
       null
@@ -145,6 +157,101 @@ describe("createVerifiedWebsiteDealCandidate — VERIFIED + confident -> full pi
     const payload = upsertQualifyingDealMock.mock.calls[0][0];
 
     expect(payload.status).toBe("candidate");
+  });
+});
+
+describe("createVerifiedWebsiteDealCandidate — verifier input carries real evidence provenance (Part 4/15)", () => {
+  it("passes the exact Senheng-shaped structured evidence through to the verifier untouched", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+    const candidate = makeCandidate({
+      currentPrice: 3199,
+      referencePrice: 4999,
+      currency: "MYR",
+      currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+      referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
+    });
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier });
+
+    expect(verifier.verify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        currentPrice: 3199,
+        currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+        referencePrice: 4999,
+        referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
+        currency: "MYR",
+        availability: "in_stock",
+        evidence: expect.objectContaining({ appearedOnValidatedDealHub: true }),
+      })
+    );
+  });
+
+  it("overrides referencePriceEvidence to PREVIOUS_OBSERVED_PRICE for Path A (OBSERVED_DROP) candidates", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+    const candidate = makeCandidate({ referencePrice: null, referencePriceEvidence: null });
+
+    await createVerifiedWebsiteDealCandidate({
+      ...BASE_INPUT,
+      evidenceType: "OBSERVED_DROP",
+      previousObservedPrice: 4999,
+      candidate,
+      verifier,
+    });
+
+    expect(verifier.verify).toHaveBeenCalledWith(expect.objectContaining({ referencePriceEvidence: "PREVIOUS_OBSERVED_PRICE" }));
+  });
+});
+
+describe("createVerifiedWebsiteDealCandidate — bounded [deal-verifier] decision sample (observability follow-up Part 2)", () => {
+  it("logs a decision sample when the budget allows it", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "UNCERTAIN", confidence: 40, reason: "insufficient evidence" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const verifierDecisionBudget = { canSample: () => true, recordSample: vi.fn() };
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier, verifierDecisionBudget });
+
+    expect(logSpy).toHaveBeenCalledWith(
+      "[deal-verifier] decision",
+      expect.objectContaining({ title: "Samsung 65\" TV", verdict: "UNCERTAIN", confidence: 40, reason: "insufficient evidence" })
+    );
+    expect(verifierDecisionBudget.recordSample).toHaveBeenCalledTimes(1);
+
+    logSpy.mockRestore();
+  });
+
+  it("never logs when the budget is exhausted", async () => {
+    const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "UNCERTAIN", confidence: 40, reason: "x" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const verifierDecisionBudget = { canSample: () => false, recordSample: vi.fn() };
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier, verifierDecisionBudget });
+
+    expect(logSpy).not.toHaveBeenCalledWith("[deal-verifier] decision", expect.anything());
+    expect(verifierDecisionBudget.recordSample).not.toHaveBeenCalled();
+
+    logSpy.mockRestore();
+  });
+
+  it("omitting the budget never logs and never throws", async () => {
+    const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await expect(createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier })).resolves.toBeDefined();
+    expect(logSpy).not.toHaveBeenCalledWith("[deal-verifier] decision", expect.anything());
+
+    logSpy.mockRestore();
   });
 });
 
@@ -175,53 +282,57 @@ describe("createVerifiedWebsiteDealCandidate — eventType derivation", () => {
   });
 });
 
-describe("createVerifiedWebsiteDealCandidate — not verified, zero writes (Part 6/14)", () => {
-  it("UNCERTAIN never hands off to ingestion", async () => {
+describe("createVerifiedWebsiteDealCandidate — not verified: facts still persisted, but zero deal-row writes (Part 6/7/8/14/17)", () => {
+  it("UNCERTAIN still hands off to ingestion (facts persisted) but never creates a deal", async () => {
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "UNCERTAIN", confidence: 40, reason: "insufficient evidence" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result).toEqual({ status: "not_verified", verdict: "UNCERTAIN", confidence: 40, reason: "insufficient evidence" });
-    expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
+    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 
-  it("INVALID never hands off to ingestion", async () => {
+  it("INVALID still hands off to ingestion but never creates a deal", async () => {
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "INVALID", confidence: 90, reason: "misleading" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result.status).toBe("not_verified");
-    expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
+    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 
-  it("VERIFIED but below the confidence threshold never hands off", async () => {
+  it("VERIFIED but below the confidence threshold still hands off but never creates a deal", async () => {
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 50, reason: "weak evidence" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result.status).toBe("not_verified");
-    expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
+    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 });
 
 describe("createVerifiedWebsiteDealCandidate — AI unavailable degrades gracefully (Part 14)", () => {
-  it("not_configured -> ai_unavailable, zero writes", async () => {
+  it("not_configured -> ai_unavailable, but facts were already persisted before the AI call", async () => {
     const verifier = fakeVerifier({ status: "not_configured" });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result).toEqual({ status: "ai_unavailable", reason: "not_configured" });
-    expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
+    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 
-  it("unavailable (timeout/429/etc) -> ai_unavailable, zero writes", async () => {
+  it("unavailable (timeout/429/etc) -> ai_unavailable, but facts were already persisted before the AI call", async () => {
     const verifier = fakeVerifier({ status: "unavailable", reason: "timeout" });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
     expect(result).toEqual({ status: "ai_unavailable", reason: "timeout" });
-    expect(handOffDealWatchCandidatesMock).not.toHaveBeenCalled();
+    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledWith({ sourceSlug: "senheng-my" }, [LISTING]);
+    expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 });
 
@@ -256,6 +367,246 @@ describe("createVerifiedWebsiteDealCandidate — active deal revalidation (Step 
       "deal-active-1",
       expect.objectContaining({ eventType: "PRICE_DROP", aiVerifier: expect.objectContaining({ verdict: "VERIFIED" }) })
     );
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Verifier-hardening follow-up 2 — listings.ai_verification persistence/dedupe
+// -----------------------------------------------------------------------------
+
+function fingerprintFor(
+  candidate: WatchProductCandidate,
+  evidenceType: "OBSERVED_DROP" | "RETAILER_REFERENCE",
+  previousObservedPrice: number | null = null
+): string {
+  const referencePriceEvidence = evidenceType === "OBSERVED_DROP" ? "PREVIOUS_OBSERVED_PRICE" : (candidate.referencePriceEvidence ?? null);
+
+  return computeDealEvidenceFingerprint({
+    identity: candidate.productUrl,
+    currentPrice: candidate.currentPrice,
+    referencePrice: candidate.referencePrice,
+    previousObservedPrice,
+    availability: candidate.availability,
+    currentPriceEvidence: candidate.currentPriceEvidence ?? null,
+    referencePriceEvidence,
+  });
+}
+
+const T0 = new Date("2026-09-03T00:00:00.000Z");
+
+describe("Verifier-hardening follow-up 2 — Test 1: UNCERTAIN cooldown", () => {
+  it("persists nextEligibleAt ~12h out, defers the SAME evidence before it, and calls again once it elapses", async () => {
+    const candidate = makeCandidate({ currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION", referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE" });
+    const fp = fingerprintFor(candidate, "RETAILER_REFERENCE");
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "UNCERTAIN", confidence: 70, reason: "ambiguous" },
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier, now: T0 });
+
+    expect(result.status).toBe("not_verified");
+    expect(saveListingAiVerificationMock).toHaveBeenCalledWith("listing-1", expect.objectContaining({ fingerprint: fp, verdict: "UNCERTAIN", confidence: 70 }));
+
+    const persisted = saveListingAiVerificationMock.mock.calls[0][1] as AiVerificationState;
+
+    expect(persisted.nextEligibleAt).not.toBeNull();
+    expect(new Date(persisted.nextEligibleAt!).getTime() - T0.getTime()).toBe(12 * 60 * 60 * 1000);
+
+    // Next minute: exact same evidence -> deferred, ZERO AI calls.
+    findListingForAiVerificationMock.mockResolvedValue({ id: "listing-1", aiVerification: persisted });
+    const neverCalled: DealVerifier = { verify: vi.fn() };
+    const oneMinuteLater = new Date(T0.getTime() + 60_000);
+
+    const deferred = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier: neverCalled, now: oneMinuteLater });
+
+    expect(deferred).toEqual({ status: "retry_deferred", nextEligibleAt: persisted.nextEligibleAt });
+    expect(neverCalled.verify).not.toHaveBeenCalled();
+
+    // After the cooldown elapses: same evidence, called again exactly once.
+    const afterCooldown = new Date(new Date(persisted.nextEligibleAt!).getTime() + 1000);
+    const verifierAgain = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    const retried = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier: verifierAgain, now: afterCooldown });
+
+    expect(verifierAgain.verify).toHaveBeenCalledTimes(1);
+    expect(retried.status).toBe("candidate_upserted");
+  });
+});
+
+describe("Verifier-hardening follow-up 2 — Test 2: changed facts bypass cooldown", () => {
+  it("calls the verifier immediately once the price changes, even mid-cooldown", async () => {
+    const priorFingerprint = fingerprintFor(makeCandidate({ currentPrice: 3199, referencePrice: 4999 }), "RETAILER_REFERENCE");
+
+    findListingForAiVerificationMock.mockResolvedValue({
+      id: "listing-1",
+      aiVerification: {
+        version: 1,
+        fingerprint: priorFingerprint,
+        verdict: "UNCERTAIN",
+        confidence: 60,
+        reason: "x",
+        verifiedAt: T0.toISOString(),
+        nextEligibleAt: new Date(T0.getTime() + 12 * 60 * 60 * 1000).toISOString(),
+        provider: "deepseek",
+        model: "deepseek-v4-flash",
+      },
+    });
+
+    const changedCandidate = makeCandidate({ currentPrice: 2999, referencePrice: 4999 });
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+    const fiveMinutesLater = new Date(T0.getTime() + 5 * 60_000);
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: changedCandidate, verifier, now: fiveMinutesLater });
+
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("candidate_upserted");
+  });
+});
+
+describe("Verifier-hardening follow-up 2 — Test 3: AI transport failure", () => {
+  it("persists AI_UNAVAILABLE with a ~15m cooldown, defers same evidence, then retries after it elapses", async () => {
+    const candidate = makeCandidate();
+    const verifier = fakeVerifier({ status: "unavailable", reason: "timeout" });
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier, now: T0 });
+
+    expect(result).toEqual({ status: "ai_unavailable", reason: "timeout" });
+    expect(saveListingAiVerificationMock).toHaveBeenCalledWith("listing-1", expect.objectContaining({ verdict: "AI_UNAVAILABLE" }));
+
+    const persisted = saveListingAiVerificationMock.mock.calls[0][1] as AiVerificationState;
+
+    expect(new Date(persisted.nextEligibleAt!).getTime() - T0.getTime()).toBe(15 * 60 * 1000);
+
+    findListingForAiVerificationMock.mockResolvedValue({ id: "listing-1", aiVerification: persisted });
+    const neverCalled: DealVerifier = { verify: vi.fn() };
+    const oneMinuteLater = new Date(T0.getTime() + 60_000);
+
+    const deferred = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier: neverCalled, now: oneMinuteLater });
+
+    expect(deferred.status).toBe("retry_deferred");
+    expect(neverCalled.verify).not.toHaveBeenCalled();
+
+    const afterCooldown = new Date(new Date(persisted.nextEligibleAt!).getTime() + 1000);
+    const verifierAgain = fakeVerifier({ status: "ok", verdict: { verdict: "UNCERTAIN", confidence: 40, reason: "x" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
+
+    const retried = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier: verifierAgain, now: afterCooldown });
+
+    expect(verifierAgain.verify).toHaveBeenCalledTimes(1);
+    expect(retried.status).toBe("not_verified");
+  });
+});
+
+describe("Verifier-hardening follow-up 2 — Test 4: INVALID", () => {
+  it("persists a ~24h cooldown for INVALID, defers same evidence, retries immediately on changed evidence", async () => {
+    const candidate = makeCandidate();
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "INVALID", confidence: 90, reason: "misleading" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier, now: T0 });
+
+    const persisted = saveListingAiVerificationMock.mock.calls[0][1] as AiVerificationState;
+
+    expect(persisted.verdict).toBe("INVALID");
+    expect(new Date(persisted.nextEligibleAt!).getTime() - T0.getTime()).toBe(24 * 60 * 60 * 1000);
+
+    // Same evidence, before cooldown -> zero AI.
+    findListingForAiVerificationMock.mockResolvedValue({ id: "listing-1", aiVerification: persisted });
+    const neverCalled: DealVerifier = { verify: vi.fn() };
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier: neverCalled, now: new Date(T0.getTime() + 60_000) });
+    expect(neverCalled.verify).not.toHaveBeenCalled();
+
+    // Changed evidence -> immediate retry, never permanently blacklisted.
+    const changedCandidate = makeCandidate({ currentPrice: 2999 });
+    const verifierAgain = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    const retried = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: changedCandidate, verifier: verifierAgain, now: new Date(T0.getTime() + 60_000) });
+
+    expect(verifierAgain.verify).toHaveBeenCalledTimes(1);
+    expect(retried.status).toBe("candidate_upserted");
+  });
+});
+
+describe("Verifier-hardening follow-up 2 — Test 5: VERIFIED same-evidence is never re-verified", () => {
+  it("skips the verifier call once a fingerprint is already VERIFIED, without touching candidate/active lifecycle", async () => {
+    const candidate = makeCandidate();
+    const fp = fingerprintFor(candidate, "RETAILER_REFERENCE");
+
+    findListingForAiVerificationMock.mockResolvedValue({
+      id: "listing-1",
+      aiVerification: {
+        version: 1,
+        fingerprint: fp,
+        verdict: "VERIFIED",
+        confidence: 95,
+        reason: "ok",
+        verifiedAt: T0.toISOString(),
+        nextEligibleAt: null,
+        provider: "deepseek",
+        model: "deepseek-v4-flash",
+      },
+    });
+
+    const neverCalled: DealVerifier = { verify: vi.fn() };
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier: neverCalled, now: new Date(T0.getTime() + 60_000) });
+
+    expect(result).toEqual({ status: "skipped_unchanged" });
+    expect(neverCalled.verify).not.toHaveBeenCalled();
+    expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
+    expect(saveListingAiVerificationMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Verifier-hardening follow-up 2 — Test 6: evidence-type change makes an already-VERIFIED listing eligible again", () => {
+  it("changes the fingerprint (and re-triggers eligibility) when only the evidence TYPE changes, prices staying identical", async () => {
+    const htmlEvidenceCandidate = makeCandidate({ currentPriceEvidence: "HTML_PRODUCT_PRICE", referencePriceEvidence: "HTML_STRIKETHROUGH_PRICE" });
+    const schemaEvidenceCandidate = makeCandidate({ currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION", referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE" });
+
+    expect(fingerprintFor(htmlEvidenceCandidate, "RETAILER_REFERENCE")).not.toBe(fingerprintFor(schemaEvidenceCandidate, "RETAILER_REFERENCE"));
+
+    findListingForAiVerificationMock.mockResolvedValue({
+      id: "listing-1",
+      aiVerification: {
+        version: 1,
+        fingerprint: fingerprintFor(htmlEvidenceCandidate, "RETAILER_REFERENCE"),
+        verdict: "VERIFIED",
+        confidence: 95,
+        reason: "ok",
+        verifiedAt: T0.toISOString(),
+        nextEligibleAt: null,
+        provider: "deepseek",
+        model: "deepseek-v4-flash",
+      },
+    });
+
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: schemaEvidenceCandidate, verifier, now: new Date(T0.getTime() + 60_000) });
+
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("candidate_upserted");
   });
 });
 
@@ -300,8 +651,8 @@ describe("expireNonQualifyingWebsiteDeal — deterministic, no AI (Step 1 Part 2
   });
 });
 
-describe("createVerifiedWebsiteDealCandidate — ingestion/lookup failure handling", () => {
-  it("ingestion_failed when handOffDealWatchCandidates reports zero processed", async () => {
+describe("createVerifiedWebsiteDealCandidate — ingestion/lookup failure handling (Part 7: ingestion now happens BEFORE the AI call)", () => {
+  it("ingestion_failed when handOffDealWatchCandidates reports zero processed — the verifier is never even called", async () => {
     handOffDealWatchCandidatesMock.mockResolvedValue({ runId: "run-1", sourceSlug: "senheng-my", status: "failed", received: 1, processed: 0, created: 0, updated: 0, rejected: 1, errorCount: 1, errors: [] });
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
@@ -309,13 +660,15 @@ describe("createVerifiedWebsiteDealCandidate — ingestion/lookup failure handli
 
     expect(result).toEqual({ status: "ingestion_failed" });
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
+    expect(verifier.verify).not.toHaveBeenCalled();
   });
 
-  it("listing_lookup_failed when the just-ingested listing cannot be found", async () => {
-    findListingIdByProductUrlMock.mockResolvedValue(null);
+  it("listing_lookup_failed when the just-ingested listing cannot be found — the verifier is never even called", async () => {
+    findListingForAiVerificationMock.mockResolvedValue(null);
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
+    expect(verifier.verify).not.toHaveBeenCalled();
 
     expect(result).toEqual({ status: "listing_lookup_failed" });
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();

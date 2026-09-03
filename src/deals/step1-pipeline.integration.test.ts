@@ -41,6 +41,8 @@ const fakes = vi.hoisted(() => {
     currentPrice: number;
     currency: string;
     isActive: boolean;
+    /** Verifier-hardening follow-up 2 — mirrors listings.ai_verification (0024_listings_ai_verification.sql). Null = column default '{}', no prior AI decision. */
+    aiVerification: unknown;
   }
 
   interface FakeDeal {
@@ -204,6 +206,35 @@ const fakes = vi.hoisted(() => {
     return Promise.resolve(listing?.id ?? null);
   }
 
+  /**
+   * Mirrors website-repository.ts's real findListingForAiVerification — ONE
+   * read for id + prior ai_verification. The fake never writes anything
+   * except a well-formed state via saveListingAiVerification below (or
+   * `null`, the "never verified" starting value mirroring the real
+   * column's '{}' default), so no defensive re-parsing is needed here —
+   * that defensive behavior itself is covered by ai-verification-
+   * state.test.ts's own dedicated unit tests.
+   */
+  function findListingForAiVerification(productUrl: string) {
+    const listing = store.listings.find((l) => l.productUrl === productUrl);
+
+    if (!listing) {
+      return Promise.resolve(null);
+    }
+
+    return Promise.resolve({ id: listing.id, aiVerification: listing.aiVerification });
+  }
+
+  function saveListingAiVerification(listingId: string, state: unknown) {
+    const listing = store.listings.find((l) => l.id === listingId);
+
+    if (listing) {
+      listing.aiVerification = state;
+    }
+
+    return Promise.resolve();
+  }
+
   function patchDealReason(dealId: string, patch: Record<string, unknown>) {
     const deal = store.deals.find((d) => d.id === dealId);
 
@@ -256,7 +287,16 @@ const fakes = vi.hoisted(() => {
       let listing = store.listings.find((l) => l.productUrl === nl.productUrl);
 
       if (!listing) {
-        listing = { id: nextId("listing"), productUrl: nl.productUrl, externalProductId: nl.externalProductId, title: nl.title, currentPrice: nl.currentPrice, currency: nl.currency, isActive: true };
+        listing = {
+          id: nextId("listing"),
+          productUrl: nl.productUrl,
+          externalProductId: nl.externalProductId,
+          title: nl.title,
+          currentPrice: nl.currentPrice,
+          currency: nl.currency,
+          isActive: true,
+          aiVerification: null,
+        };
         store.listings.push(listing);
       } else {
         listing.currentPrice = nl.currentPrice;
@@ -287,6 +327,8 @@ const fakes = vi.hoisted(() => {
     promoteVerifiedCandidateToActive,
     loadWebsiteCandidateForVerification,
     findListingIdByProductUrl,
+    findListingForAiVerification,
+    saveListingAiVerification,
     patchDealReason,
     rejectDealAsNotWorthPublishing,
     refreshDealFacts,
@@ -313,6 +355,8 @@ vi.mock("./repository", () => ({
 }));
 vi.mock("./website-repository", () => ({
   findListingIdByProductUrl: fakes.findListingIdByProductUrl,
+  findListingForAiVerification: fakes.findListingForAiVerification,
+  saveListingAiVerification: fakes.saveListingAiVerification,
   patchDealReason: fakes.patchDealReason,
   rejectDealAsNotWorthPublishing: fakes.rejectDealAsNotWorthPublishing,
   refreshDealFacts: fakes.refreshDealFacts,
@@ -597,7 +641,7 @@ describe("Scenario 3 — WATCH verdict keeps the deal internal (never active, ne
 // Scenario 4 — Misleading Price
 // ---------------------------------------------------------------------------
 describe("Scenario 4 — Misleading Price: Verifier UNCERTAIN/INVALID -> no deal, no candidate, no public, no social queue", () => {
-  it("UNCERTAIN creates zero rows", async () => {
+  it("UNCERTAIN still persists the factual product/listing observation (Part 7/8/17), but creates zero deal rows", async () => {
     const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "UNCERTAIN", confidence: 45, reason: "Reference price plausibly an inflated MSRP" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
 
     const result = await createVerifiedWebsiteDealCandidate({
@@ -613,9 +657,33 @@ describe("Scenario 4 — Misleading Price: Verifier UNCERTAIN/INVALID -> no deal
     });
 
     expect(result.status).toBe("not_verified");
+    // CODE HANDLES FACTS, AI HANDLES MEANING (Part 7): the factual
+    // product/listing observation is recorded regardless of the verdict —
+    // it is simply never turned into a deal, never public, never social.
+    expect(fakes.store.listings).toHaveLength(1);
     expect(fakes.store.deals).toHaveLength(0);
-    expect(fakes.store.listings).toHaveLength(0);
     expect(fakes.socialQueueMock).not.toHaveBeenCalled();
+  });
+
+  it("a second identical UNCERTAIN observation updates the SAME listing row, never a duplicate", async () => {
+    const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "UNCERTAIN", confidence: 45, reason: "x" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
+    const input = {
+      candidate: makeCandidate(),
+      context: CONTEXT,
+      provenanceWatchUrl: HUB_URL,
+      discountPercent: 36,
+      savingsAmount: 1800,
+      evidenceType: "RETAILER_REFERENCE" as const,
+      previousObservedPrice: null,
+      retailerDisplayedDiscountPercent: 36,
+      verifier,
+    };
+
+    await createVerifiedWebsiteDealCandidate(input);
+    await createVerifiedWebsiteDealCandidate(input);
+
+    expect(fakes.store.listings).toHaveLength(1);
+    expect(fakes.store.deals).toHaveLength(0);
   });
 
   it("INVALID creates zero rows", async () => {
@@ -634,7 +702,52 @@ describe("Scenario 4 — Misleading Price: Verifier UNCERTAIN/INVALID -> no deal
     });
 
     expect(result.status).toBe("not_verified");
+    expect(fakes.store.listings).toHaveLength(1);
     expect(fakes.store.deals).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 4b — Real Senheng structured evidence (Part 15)
+// ---------------------------------------------------------------------------
+describe("Scenario 4b — real Senheng-shaped structured evidence reaches the verifier and, once VERIFIED, creates a candidate", () => {
+  it("RM3199 (SCHEMA_ORG_PRICE_SPECIFICATION) / RM4999 (SCHEMA_ORG_LIST_PRICE) / MYR / in_stock / validated deal hub -> verifier receives exact semantics -> VERIFIED 95 -> candidate created", async () => {
+    const verifier = fakeVerifier(verifiedOutcome(95));
+    const candidate = makeCandidate({
+      currentPrice: 3199,
+      referencePrice: 4999,
+      currency: "MYR",
+      availability: "in_stock",
+      currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+      referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
+    });
+
+    const result = await createVerifiedWebsiteDealCandidate({
+      candidate,
+      context: CONTEXT,
+      provenanceWatchUrl: HUB_URL,
+      discountPercent: 36.01,
+      savingsAmount: 1800,
+      evidenceType: "RETAILER_REFERENCE",
+      previousObservedPrice: null,
+      retailerDisplayedDiscountPercent: null,
+      verifier,
+    });
+
+    expect(verifier.verify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        currentPrice: 3199,
+        currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+        referencePrice: 4999,
+        referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
+        currency: "MYR",
+        availability: "in_stock",
+        evidence: expect.objectContaining({ appearedOnValidatedDealHub: true }),
+      })
+    );
+    expect(result.status).toBe("candidate_upserted");
+    expect(fakes.store.deals).toHaveLength(1);
+    expect(fakes.store.deals[0].status).toBe("candidate");
   });
 });
 
@@ -774,9 +887,11 @@ describe("Scenario 7 — Removed From Hub: detail page still shows a valid disco
     // BOUNDED, PRIORITIZED periodic detail-page recheck (Part 23) confirms
     // the product itself STILL shows a genuinely qualifying discount (the
     // hub's rotation is not proof the deal ended) -> the watcher re-runs
-    // createVerifiedWebsiteDealCandidate for this ALREADY-active deal ->
-    // Part 21's "still qualifies -> remain active" branch refreshes facts
-    // in place, never downgrades to candidate.
+    // createVerifiedWebsiteDealCandidate for this ALREADY-active deal.
+    // Verifier-hardening follow-up 2: the evidence is BYTE-IDENTICAL to what
+    // was already VERIFIED, so this is now "skipped_unchanged" rather than
+    // a redundant "active_refreshed" write — the deal correctly STAYS
+    // active either way, this only avoids the wasted re-verification.
     const stillQualifiedResult = await createVerifiedWebsiteDealCandidate({
       candidate: makeCandidate({ currentPrice: 3199, referencePrice: 4999 }),
       context: CONTEXT,
@@ -789,7 +904,7 @@ describe("Scenario 7 — Removed From Hub: detail page still shows a valid disco
       verifier,
     });
 
-    expect(stillQualifiedResult).toEqual({ status: "active_refreshed", dealId: createResult.dealId });
+    expect(stillQualifiedResult).toEqual({ status: "skipped_unchanged" });
     expect(deal.status).toBe("active");
     expect(isPubliclyVisible(createResult.dealId)).toBe(true);
 

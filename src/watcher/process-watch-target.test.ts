@@ -307,6 +307,46 @@ describe("processOneWatchTarget — AI verifier gate (Step 1 Part 6/8)", () => {
   });
 });
 
+describe("processOneWatchTarget — AI-verifier eligibility outcomes pass through to counters (Verifier-hardening follow-up 2)", () => {
+  it("tallies aiVerifierSkippedUnchanged (zero aiVerifierCalls) when createVerifiedWebsiteDealCandidate reports skipped_unchanged", async () => {
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/samsung-tv"],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "skipped_unchanged" });
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.aiVerifierCalls).toBe(0);
+    expect(result.aiVerifierSkippedUnchanged).toBe(1);
+    expect(result.dealCandidatesCreated).toBe(0);
+  });
+
+  it("tallies aiVerifierRetryDeferred (zero aiVerifierCalls) when createVerifiedWebsiteDealCandidate reports retry_deferred", async () => {
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/samsung-tv"],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "retry_deferred", nextEligibleAt: "2026-09-04T00:00:00.000Z" });
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.aiVerifierCalls).toBe(0);
+    expect(result.aiVerifierRetryDeferred).toBe(1);
+    expect(result.dealCandidatesCreated).toBe(0);
+  });
+});
+
 describe("processOneWatchTarget — bounded periodic recheck (task item 4)", () => {
   it("runs on an UNCHANGED check — the exact gap a price-hidden hub's unchanging discount/fingerprint would otherwise hide forever", async () => {
     checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 24 });

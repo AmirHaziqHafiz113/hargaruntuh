@@ -88,6 +88,8 @@ export interface DealWatchTargetOutcome {
   aiVerifierUncertain: number;
   aiVerifierInvalid: number;
   aiVerifierUnavailable: number;
+  /** Verifier-hardening follow-up Part 6/14 — see process-watch-target.ts's own doc. */
+  aiVerifierSkippedUnchanged: number;
   dealCandidatesCreated: number;
   /** Part 21/23/32: existing candidate/active deals expired this check because a fresh detail-page observation no longer supported them. */
   dealsExpired: number;
@@ -125,6 +127,8 @@ export interface DealWatchTickSummary {
   aiVerifierUncertain: number;
   aiVerifierInvalid: number;
   aiVerifierUnavailable: number;
+  /** Verifier-hardening follow-up Part 6/14 — see process-watch-target.ts's own doc. */
+  aiVerifierSkippedUnchanged: number;
   dealCandidatesCreated: number;
   dealsExpired: number;
   results: DealWatchTargetOutcome[];
@@ -156,6 +160,7 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
     aiVerifierUncertain: 0,
     aiVerifierInvalid: 0,
     aiVerifierUnavailable: 0,
+    aiVerifierSkippedUnchanged: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
     durationMs,
@@ -167,7 +172,8 @@ async function processDueTarget(
   due: DueWatchTarget,
   sampleBudget: DebugSampleBudget,
   noPriceSampleBudget: DebugSampleBudget,
-  detailInspectionBudget: DetailInspectionBudget
+  detailInspectionBudget: DetailInspectionBudget,
+  verifierDecisionBudget: DebugSampleBudget
 ): Promise<DealWatchTargetOutcome> {
   console.log(formatDealWatchStartLogLine(due.context.sourceSlug, due.target.normalizedUrl));
 
@@ -176,7 +182,15 @@ async function processDueTarget(
   // (never crashes the scheduler) when DEEPSEEK_API_KEY is absent or the
   // call fails, exactly like the AI Retailer Scout it mirrors (Part 14).
   const verifier = createDeepSeekDealVerifier();
-  const result = await processOneWatchTarget(due.context, due.target, verifier, sampleBudget, noPriceSampleBudget, detailInspectionBudget);
+  const result = await processOneWatchTarget(
+    due.context,
+    due.target,
+    verifier,
+    sampleBudget,
+    noPriceSampleBudget,
+    detailInspectionBudget,
+    verifierDecisionBudget
+  );
   const durationMs = Date.now() - startedAt;
 
   const { checkResult } = result;
@@ -204,6 +218,7 @@ async function processDueTarget(
       outcome.aiVerifierUncertain = result.aiVerifierUncertain;
       outcome.aiVerifierInvalid = result.aiVerifierInvalid;
       outcome.aiVerifierUnavailable = result.aiVerifierUnavailable;
+      outcome.aiVerifierSkippedUnchanged = result.aiVerifierSkippedUnchanged;
       outcome.dealCandidatesCreated = result.dealCandidatesCreated;
       outcome.dealsExpired = result.dealsExpired;
       break;
@@ -241,6 +256,7 @@ async function processDueTarget(
         aiVerifierUncertain: result.aiVerifierUncertain,
         aiVerifierInvalid: result.aiVerifierInvalid,
         aiVerifierUnavailable: result.aiVerifierUnavailable,
+        aiVerifierSkippedUnchanged: result.aiVerifierSkippedUnchanged,
         dealCandidatesCreated: result.dealCandidatesCreated,
         dealsExpired: result.dealsExpired,
         durationMs,
@@ -281,6 +297,7 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     aiVerifierUncertain: 0,
     aiVerifierInvalid: 0,
     aiVerifierUnavailable: 0,
+    aiVerifierSkippedUnchanged: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
     results,
@@ -324,6 +341,7 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.aiVerifierUncertain += result.aiVerifierUncertain;
     summary.aiVerifierInvalid += result.aiVerifierInvalid;
     summary.aiVerifierUnavailable += result.aiVerifierUnavailable;
+    summary.aiVerifierSkippedUnchanged += result.aiVerifierSkippedUnchanged;
     summary.dealCandidatesCreated += result.dealCandidatesCreated;
     summary.dealsExpired += result.dealsExpired;
   }
@@ -359,6 +377,11 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
   // (delta vs. periodic) it came from — see detail-inspection-budget.ts's
   // own doc for why this is the primary fix for "Exceeded CPU Limit".
   const detailInspectionBudget = createDetailInspectionBudget();
+  // Bounded "[deal-verifier] decision" sample budget (observability
+  // follow-up Part 2) — shared across every due target THIS TICK, same
+  // posture as sampleBudget/noPriceSampleBudget above: at most a few real
+  // verifier decisions logged per tick, never one per candidate.
+  const verifierDecisionBudget = createDebugSampleBudget();
 
   for (const due of dueTargets) {
     if (results.length >= MAX_WATCH_PAGES_PER_TICK || Date.now() - tickStartedAt >= WATCHER_WORK_BUDGET_MS) {
@@ -366,7 +389,7 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
     }
 
     try {
-      results.push(await processDueTarget(due, sampleBudget, noPriceSampleBudget, detailInspectionBudget));
+      results.push(await processDueTarget(due, sampleBudget, noPriceSampleBudget, detailInspectionBudget, verifierDecisionBudget));
     } catch (error) {
       // processOneWatchTarget/checkDealWatchPage are documented to never
       // throw — defensive backstop only, mirroring the same defensive

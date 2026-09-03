@@ -37,7 +37,7 @@ const FINGERPRINT_VERSION = "v3";
  * 8-hex-character string. Same input always produces the same output; no
  * clock, no randomness.
  */
-function hashString(value: string): string {
+export function hashString(value: string): string {
   let hash = 5381;
 
   for (let index = 0; index < value.length; index += 1) {

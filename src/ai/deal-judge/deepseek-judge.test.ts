@@ -46,6 +46,7 @@ describe("createDeepSeekDealJudge — request shape (thinking disabled, json_obj
 
     expect(call.thinking).toEqual({ type: "disabled" });
     expect(call.maxOutputTokens).toBe(500);
+    expect(call.operation).toBe("deal_judge");
     const sentInput = JSON.parse(call.userPrompt);
 
     expect(sentInput).toEqual({

@@ -98,6 +98,8 @@ export interface CallDeepSeekChatJSONInput {
   userPrompt: string;
   maxOutputTokens: number;
   timeoutMs: number;
+  /** Which feature is calling (e.g. "deal_verifier", "retailer_scout", "deal_judge") — logged verbatim as `aiOperation` (see logCall below) so production logs distinguish callers instead of every AI call appearing as one indistinguishable `[deepseek] call` line. */
+  operation: string;
   /**
    * Defaults to `{ type: "disabled" }` — see this module's own incident doc
    * above. A future caller that genuinely wants DeepSeek's reasoning mode
@@ -114,10 +116,11 @@ interface DeepSeekChatCompletionResponse {
 }
 
 /** One log line per call — never the API key, Authorization header, raw HTML, or full prompts. Every field here is a bounded count/enum/short string. */
-function logCall(model: string, result: DeepSeekChatResult): void {
+function logCall(model: string, operation: string, result: DeepSeekChatResult): void {
   console.log("[deepseek] call", {
     aiProvider: "deepseek",
     aiModel: model,
+    aiOperation: operation,
     status: result.status,
     responseReason: result.reason,
     httpStatus: result.httpStatus,
@@ -251,14 +254,14 @@ export async function callDeepSeekChatJSON(input: CallDeepSeekChatJSONInput): Pr
   const first = await performOnce(config.baseUrl, config.apiKey, config.model, input);
 
   if (!first.retryable) {
-    logCall(config.model, first.result);
+    logCall(config.model, input.operation, first.result);
 
     return first.result;
   }
 
   const second = await performOnce(config.baseUrl, config.apiKey, config.model, input);
 
-  logCall(config.model, second.result);
+  logCall(config.model, input.operation, second.result);
 
   return second.result;
 }

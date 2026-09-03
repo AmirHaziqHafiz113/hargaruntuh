@@ -7,16 +7,38 @@
  * ONLY path, never a second competing one.
  *
  * Called from the watcher (src/watcher/process-watch-target.ts) in place
- * of the old no-op DealJudge call, for every candidate that already
- * cleared the deterministic passesCheapDealFilter gate (Part 6). Flow:
+ * of the old no-op DealJudge call, for EVERY candidate that already cleared
+ * the deterministic passesCheapDealFilter gate (Part 6) — process-watch-
+ * target.ts no longer pre-filters which candidates reach this function at
+ * all; the AI-eligibility decision now lives entirely HERE, against the
+ * persisted `listings.ai_verification` state (Verifier-hardening follow-up
+ * 2). Flow ("CODE HANDLES FACTS, AI HANDLES MEANING"):
  *
- *   build compact DealVerifierInput -> DealVerifier.verify() ->
- *   not VERIFIED (or confidence below threshold) -> stop, ZERO writes,
- *     candidate stays exactly as it was (Part 6/14: "do not create/
- *     activate a deal from AI uncertainty") ->
- *   VERIFIED -> handOffDealWatchCandidates() (EXISTING, reused verbatim —
- *     writes listings/price_history, never a second write path) -> look up
- *     the just-ingested listing id -> findExistingDeal() -> one of:
+ *   handOffDealWatchCandidates() (EXISTING, reused verbatim — writes
+ *     listings/price_history) FIRST, unconditionally, for every candidate
+ *     that reaches here with a price-observable listing (Part 7: factual
+ *     ingestion is never gated on AI, and keeps building price_history even
+ *     when the verdict below ends up UNCERTAIN/INVALID/unavailable) ->
+ *   findListingForAiVerification() — ONE read of the just-ingested listing's
+ *     id AND its PRIOR ai_verification state (never re-derived from
+ *     current_price/original_price/stock_status — those are factual
+ *     columns, a completely separate concern from what AI already decided;
+ *     see ai-verification-state.ts's own doc) -> compute this observation's
+ *     computeDealEvidenceFingerprint() -> evaluateAiVerifierEligibility():
+ *       not eligible (same fingerprint, still VERIFIED)          -> "skipped_unchanged", zero further work
+ *       not eligible (same fingerprint, still inside a cooldown) -> "retry_deferred", zero further work
+ *       eligible (no prior state / fingerprint changed / cooldown elapsed) -> proceed to DealVerifier.verify() ->
+ *   ANY verdict (including a transport failure) -> saveListingAiVerification()
+ *     persists {fingerprint, verdict, confidence, reason, verifiedAt,
+ *     nextEligibleAt, provider, model} — VERIFIED gets nextEligibleAt=null
+ *     (skipped forever until the fingerprint itself changes); UNCERTAIN/
+ *     INVALID/AI_UNAVAILABLE each get their own cooldown (config.ts) ->
+ *   not VERIFIED (or confidence below threshold, persisted as UNCERTAIN for
+ *     retry purposes) -> stop, NO deal-row writes (Part 6/14: "do not
+ *     create/activate a deal from AI uncertainty") — the factual
+ *     product/listing/price_history observation from the ingestion step
+ *     above is KEPT, it is simply never turned into a candidate/active deal ->
+ *   VERIFIED -> findExistingDeal() -> one of:
  *       existing deal is ALREADY "active" (Part 21: continuous
  *         revalidation) -> refreshDealFacts() syncs price/discount/savings
  *         ONLY (never resets the Judge's own score, never downgrades status
@@ -30,18 +52,23 @@
  *
  * Never lets AI write anything itself (Part 2): every actual database
  * write here is an EXISTING, deterministic repository function; the AI
- * verdict only ever decides WHETHER those functions get called.
+ * verdict only ever decides WHETHER the deal-row functions (upsert/refresh)
+ * get called — factual ingestion no longer waits on it at all.
  */
 
 import "server-only";
 
-import { getAiDealVerifierMinConfidence } from "@/ai/deal-verifier/config";
+import { getAiDealVerifierMinConfidence, getAiVerifierInvalidRetryHours, getAiVerifierUnavailableRetryMinutes, getAiVerifierUncertainRetryHours } from "@/ai/deal-verifier/config";
 import type { DealVerifier, DealVerifierInput } from "@/ai/deal-verifier/types";
+import type { CurrentPriceEvidence, ReferencePriceEvidence } from "@/ingestion/adapters/web-crawl/types";
+import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerprint";
+import type { DebugSampleBudget } from "@/watcher/debug-sample-budget";
 import type { DealJudgeEventType } from "@/watcher/types";
 
+import { buildAiVerificationState, evaluateAiVerifierEligibility, type AiVerifierPersistedVerdict } from "./ai-verification-state";
 import { DEAL_ALGORITHM_VERSION } from "./config";
 import { expireDeal, findExistingDeal, upsertQualifyingDeal } from "./repository";
-import { findListingIdByProductUrl, patchDealReason, refreshDealFacts } from "./website-repository";
+import { findListingForAiVerification, findListingIdByProductUrl, patchDealReason, refreshDealFacts, saveListingAiVerification } from "./website-repository";
 import type { DealEvidenceType } from "@/watcher/deal-filter";
 import { handOffDealWatchCandidates } from "@/watcher/handoff";
 import type { DealWatchRetailerContext, WatchProductCandidate } from "@/watcher/types";
@@ -58,6 +85,10 @@ export interface CreateVerifiedWebsiteDealCandidateInput {
   /** The card-local "-NN%" badge shown on the deal hub itself, when available — a retailer CLAIM, optional context only. */
   retailerDisplayedDiscountPercent: number | null;
   verifier: DealVerifier;
+  /** Bounded "[deal-verifier] decision"/"[deal-verifier] deferred" sample budget, shared across a whole tick (verifier-observability follow-up, Part 2) — at most a few real log lines per tick, never one per candidate. Optional: omitted means nothing is ever logged (existing tests/callers that never pass one keep identical behavior). */
+  verifierDecisionBudget?: DebugSampleBudget;
+  /** Injectable for deterministic cooldown tests; defaults to the real wall clock. */
+  now?: Date;
 }
 
 export type CreateVerifiedWebsiteDealCandidateResult =
@@ -65,10 +96,43 @@ export type CreateVerifiedWebsiteDealCandidateResult =
   | { status: "active_refreshed"; dealId: string }
   | { status: "not_verified"; verdict: string; confidence: number; reason: string }
   | { status: "ai_unavailable"; reason: string }
+  /** Verifier-hardening follow-up 2, Case 3 — same fingerprint, already VERIFIED. Zero AI calls, zero deal-row writes (the candidate/active lifecycle already exists, or never qualified). */
+  | { status: "skipped_unchanged" }
+  /** Case 4/5/6 — same fingerprint, a non-VERIFIED verdict's cooldown has not yet elapsed. */
+  | { status: "retry_deferred"; nextEligibleAt: string }
   | { status: "no_listing" }
   | { status: "manual_takeover" }
   | { status: "ingestion_failed" }
   | { status: "listing_lookup_failed" };
+
+/**
+ * Bounded, SAFE sample of one real DealVerifier decision (verifier-
+ * observability follow-up, Part 2) — bounded structured facts and the raw
+ * verdict/confidence/reason only, never raw HTML, never the prompt/full
+ * DealVerifierInput dump, never secrets.
+ */
+function logVerifierDecisionSample(
+  candidate: WatchProductCandidate,
+  input: DealVerifierInput,
+  verdict: { verdict: string; confidence: number; reason: string }
+): void {
+  console.log("[deal-verifier] decision", {
+    title: candidate.title,
+    currentPrice: input.currentPrice,
+    referencePrice: input.referencePrice,
+    previousObservedPrice: input.previousObservedPrice,
+    currentPriceEvidence: input.currentPriceEvidence,
+    referencePriceEvidence: input.referencePriceEvidence,
+    verdict: verdict.verdict,
+    confidence: verdict.confidence,
+    reason: verdict.reason,
+  });
+}
+
+/** Bounded, SAFE sample of one deferred (cooldown-blocked) decision — no raw state blob, just enough to see WHY nothing happened this tick. */
+function logVerifierDeferredSample(candidate: WatchProductCandidate, verdict: AiVerifierPersistedVerdict, nextEligibleAt: string): void {
+  console.log("[deal-verifier] deferred", { title: candidate.title, verdict, nextEligibleAt });
+}
 
 function deriveEventType(existingDealFound: boolean, previousObservedPrice: number | null): DealJudgeEventType {
   if (existingDealFound) {
@@ -82,9 +146,73 @@ export async function createVerifiedWebsiteDealCandidate(
   input: CreateVerifiedWebsiteDealCandidateInput
 ): Promise<CreateVerifiedWebsiteDealCandidateResult> {
   const { candidate } = input;
+  const now = input.now ?? new Date();
 
   if (!candidate.listing || candidate.currentPrice === null) {
     return { status: "no_listing" };
+  }
+
+  // Verifier-hardening follow-up Part 7/8: CODE handles facts, AI handles
+  // meaning. A real, price-observable detail-page observation is persisted
+  // through the EXISTING ingestion engine unconditionally, before AI ever
+  // runs — this does not create a candidate/active deal by itself (that
+  // still requires a VERIFIED verdict below), it only records the factual
+  // product/listing/price_history observation exactly as any other source
+  // already does. Failure here still ends the whole call (no verifier call
+  // wasted on a listing that never actually got recorded).
+  const ingestionResult = await handOffDealWatchCandidates({ sourceSlug: input.context.sourceSlug }, [candidate.listing]);
+
+  if (!ingestionResult || ingestionResult.processed === 0) {
+    return { status: "ingestion_failed" };
+  }
+
+  // Verifier-hardening follow-up 2 — ONE read for both the listing id and
+  // its PRIOR ai_verification state, never a bare id lookup: factual price
+  // persistence (above) and AI-decision persistence are separate concerns,
+  // and this is the read that keeps them separate (see this module's own
+  // doc, "VERY IMPORTANT ORDERING" in the task this shipped under).
+  const listing = await findListingForAiVerification(candidate.productUrl);
+
+  if (!listing) {
+    return { status: "listing_lookup_failed" };
+  }
+
+  const { id: listingId, aiVerification: priorState } = listing;
+
+  // Part 6 evidence-type override: Path A ("OBSERVED_DROP") means the
+  // "reference" the filter actually qualified against was Cheapskit's OWN
+  // previousObservedPrice, never candidate.referencePrice — the verifier
+  // must be told that explicitly (PREVIOUS_OBSERVED_PRICE), never left to
+  // infer it, and never shown the raw extraction-derived
+  // referencePriceEvidence in that case (it would describe a DIFFERENT,
+  // possibly entirely absent, number).
+  const referencePriceEvidence: ReferencePriceEvidence | null =
+    input.evidenceType === "OBSERVED_DROP" ? "PREVIOUS_OBSERVED_PRICE" : (candidate.referencePriceEvidence ?? null);
+  const currentPriceEvidence: CurrentPriceEvidence | null = candidate.currentPriceEvidence ?? null;
+
+  const fingerprint = computeDealEvidenceFingerprint({
+    identity: candidate.productUrl,
+    currentPrice: candidate.currentPrice,
+    referencePrice: candidate.referencePrice,
+    previousObservedPrice: input.previousObservedPrice,
+    availability: candidate.availability,
+    currentPriceEvidence,
+    referencePriceEvidence,
+  });
+
+  const eligibility = evaluateAiVerifierEligibility(now, fingerprint, priorState);
+
+  if (!eligibility.eligible) {
+    if (eligibility.reason === "skip_verified") {
+      return { status: "skipped_unchanged" };
+    }
+
+    if (input.verifierDecisionBudget?.canSample() && priorState) {
+      logVerifierDeferredSample(candidate, priorState.verdict, eligibility.nextEligibleAt ?? "");
+      input.verifierDecisionBudget.recordSample();
+    }
+
+    return { status: "retry_deferred", nextEligibleAt: eligibility.nextEligibleAt ?? now.toISOString() };
   }
 
   const verifierInput: DealVerifierInput = {
@@ -95,6 +223,9 @@ export async function createVerifiedWebsiteDealCandidate(
     currentPrice: candidate.currentPrice,
     referencePrice: candidate.referencePrice,
     previousObservedPrice: input.previousObservedPrice,
+    currency: candidate.currency,
+    currentPriceEvidence,
+    referencePriceEvidence,
     calculatedSavings: input.savingsAmount,
     calculatedDiscountPercent: input.discountPercent,
     retailerDisplayedDiscountPercent: input.retailerDisplayedDiscountPercent,
@@ -114,35 +245,74 @@ export async function createVerifiedWebsiteDealCandidate(
 
   const outcome = await input.verifier.verify(verifierInput);
 
-  if (outcome.status === "not_configured") {
-    return { status: "ai_unavailable", reason: "not_configured" };
+  if (outcome.status === "not_configured" || outcome.status === "unavailable") {
+    const reason = outcome.status === "not_configured" ? "not_configured" : outcome.reason;
+
+    await saveListingAiVerification(
+      listingId,
+      buildAiVerificationState({
+        fingerprint,
+        verdict: "AI_UNAVAILABLE",
+        confidence: null,
+        reason,
+        verifiedAt: now,
+        nextEligibleAt: new Date(now.getTime() + getAiVerifierUnavailableRetryMinutes() * 60_000),
+        provider: null,
+        model: null,
+      })
+    );
+
+    return { status: "ai_unavailable", reason };
   }
 
-  if (outcome.status === "unavailable") {
-    return { status: "ai_unavailable", reason: outcome.reason };
+  if (input.verifierDecisionBudget?.canSample()) {
+    logVerifierDecisionSample(candidate, verifierInput, outcome.verdict);
+    input.verifierDecisionBudget.recordSample();
   }
 
   const minConfidence = getAiDealVerifierMinConfidence();
+  const isOperationallyVerified = outcome.verdict.verdict === "VERIFIED" && outcome.verdict.confidence >= minConfidence;
 
-  if (outcome.verdict.verdict !== "VERIFIED" || outcome.verdict.confidence < minConfidence) {
+  // "VERIFIED but below the configured minimum confidence" is persisted as
+  // UNCERTAIN for retry purposes (task's own explicit instruction) — the
+  // raw model verdict/confidence is kept in the reason text so Admin/
+  // debugging can still see DeepSeek actually said VERIFIED at a low
+  // confidence, rather than silently relabeling it.
+  const persistedVerdict: AiVerifierPersistedVerdict =
+    outcome.verdict.verdict === "INVALID" ? "INVALID" : isOperationallyVerified ? "VERIFIED" : "UNCERTAIN";
+  const persistedReason =
+    outcome.verdict.verdict === "VERIFIED" && !isOperationallyVerified
+      ? `VERIFIED at confidence ${outcome.verdict.confidence} (below threshold ${minConfidence}): ${outcome.verdict.reason}`
+      : outcome.verdict.reason;
+  const nextEligibleAt =
+    persistedVerdict === "VERIFIED"
+      ? null
+      : new Date(
+          now.getTime() +
+            (persistedVerdict === "INVALID" ? getAiVerifierInvalidRetryHours() * 3_600_000 : getAiVerifierUncertainRetryHours() * 3_600_000)
+        );
+
+  await saveListingAiVerification(
+    listingId,
+    buildAiVerificationState({
+      fingerprint,
+      verdict: persistedVerdict,
+      confidence: outcome.verdict.confidence,
+      reason: persistedReason,
+      verifiedAt: now,
+      nextEligibleAt,
+      provider: outcome.usage.aiProvider,
+      model: outcome.usage.aiModel,
+    })
+  );
+
+  if (!isOperationallyVerified) {
     return {
       status: "not_verified",
       verdict: outcome.verdict.verdict,
       confidence: outcome.verdict.confidence,
       reason: outcome.verdict.reason,
     };
-  }
-
-  const ingestionResult = await handOffDealWatchCandidates({ sourceSlug: input.context.sourceSlug }, [candidate.listing]);
-
-  if (!ingestionResult || ingestionResult.processed === 0) {
-    return { status: "ingestion_failed" };
-  }
-
-  const listingId = await findListingIdByProductUrl(candidate.productUrl);
-
-  if (!listingId) {
-    return { status: "listing_lookup_failed" };
   }
 
   const existing = await findExistingDeal(listingId);
@@ -152,7 +322,7 @@ export async function createVerifiedWebsiteDealCandidate(
   }
 
   const referenceUsed = input.previousObservedPrice ?? candidate.referencePrice ?? candidate.currentPrice;
-  const nowIso = new Date().toISOString();
+  const nowIso = now.toISOString();
 
   // Part 21: a fresh, still-qualifying observation on an ALREADY active
   // deal must simply refresh its numeric facts and stay active — never

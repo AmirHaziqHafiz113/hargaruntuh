@@ -93,5 +93,7 @@ export async function inspectCandidateProductPage(
     provenanceWatchUrl,
     listing,
     priceSignals,
+    currentPriceEvidence: price.currentPriceEvidence,
+    referencePriceEvidence: price.referencePriceEvidence,
   };
 }

@@ -23,6 +23,9 @@ function makeInput(overrides: Partial<DealVerifierInput> = {}): DealVerifierInpu
     currentPrice: 3199,
     referencePrice: 4999,
     previousObservedPrice: null,
+    currency: "MYR",
+    currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+    referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
     calculatedSavings: 1800,
     calculatedDiscountPercent: 36,
     retailerDisplayedDiscountPercent: 36,
@@ -69,6 +72,58 @@ describe("createDeepSeekDealVerifier — request shape (thinking disabled, json_
 
     expect(call.userPrompt).not.toContain("<html");
     expect(JSON.parse(call.userPrompt)).toMatchObject({ productTitle: "Samsung 65\" TV", currentPrice: 3199 });
+  });
+
+  it("identifies itself as aiOperation=deal_verifier to the shared DeepSeek client", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"VERIFIED","confidence":95,"reason":"ok"}',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    await createDeepSeekDealVerifier().verify(makeInput());
+
+    expect(callDeepSeekChatJSONMock).toHaveBeenCalledWith(expect.objectContaining({ operation: "deal_verifier" }));
+  });
+
+  it("(Part 18) represents SCHEMA_ORG_LIST_PRICE evidence in the prompt/input sent to DeepSeek", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"VERIFIED","confidence":95,"reason":"ok"}',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    await createDeepSeekDealVerifier().verify(makeInput({ currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION", referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE" }));
+
+    const call = callDeepSeekChatJSONMock.mock.calls[0][0];
+
+    expect(call.systemPrompt).toContain("SCHEMA_ORG_LIST_PRICE");
+    expect(JSON.parse(call.userPrompt)).toMatchObject({
+      currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+      referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
+    });
+  });
+});
+
+describe("createDeepSeekDealVerifier — never hard-codes a verdict from evidence type alone (Part 18)", () => {
+  it("SCHEMA_ORG_LIST_PRICE evidence with a mocked UNCERTAIN response still returns UNCERTAIN — the adapter never forces VERIFIED", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"UNCERTAIN","confidence":35,"reason":"Ambiguous — reference price may be an installment total"}',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    const outcome = await createDeepSeekDealVerifier().verify(
+      makeInput({ currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION", referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE" })
+    );
+
+    expect(outcome.status).toBe("ok");
+    if (outcome.status === "ok") {
+      expect(outcome.verdict.verdict).toBe("UNCERTAIN");
+    }
   });
 });
 

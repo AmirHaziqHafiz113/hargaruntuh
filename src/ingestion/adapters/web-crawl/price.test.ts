@@ -9,13 +9,15 @@ function facts(overrides: Partial<PriceFacts> = {}): PriceFacts {
     referencePrice: null,
     currency: "MYR",
     availability: "unknown",
+    currentPriceEvidence: null,
+    referencePriceEvidence: null,
     ...overrides,
   };
 }
 
 describe("assessPriceObservability", () => {
   it("is observable when a valid current price was found", () => {
-    const result = assessPriceObservability(facts({ currentPrice: 99 }));
+    const result = assessPriceObservability(facts({ currentPrice: 99, currentPriceEvidence: "SCHEMA_ORG_PRICE" }));
 
     expect(result).toEqual({
       status: "observable",
@@ -24,7 +26,24 @@ describe("assessPriceObservability", () => {
       referencePrice: null,
       currency: "MYR",
       priceReason: expect.any(String),
+      currentPriceEvidence: "SCHEMA_ORG_PRICE",
+      referencePriceEvidence: null,
     });
+  });
+
+  it("carries currentPriceEvidence/referencePriceEvidence through when both prices are present", () => {
+    const result = assessPriceObservability(
+      facts({ currentPrice: 3199, currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION", referencePrice: 4999, referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE" })
+    );
+
+    expect(result.currentPriceEvidence).toBe("SCHEMA_ORG_PRICE_SPECIFICATION");
+    expect(result.referencePriceEvidence).toBe("SCHEMA_ORG_LIST_PRICE");
+  });
+
+  it("never reports referencePriceEvidence when there is no referencePrice", () => {
+    const result = assessPriceObservability(facts({ currentPrice: 99, referencePrice: null, referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE" }));
+
+    expect(result.referencePriceEvidence).toBeNull();
   });
 
   it("is unavailable, not a failure, when the product is out of stock and no price exists", () => {
