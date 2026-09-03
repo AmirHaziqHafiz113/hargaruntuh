@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { extractProductFromHtml, parseMoneyAmount } from "./extract";
 import {
   DIFFERENT_CURRENCY_HTML,
+  EMBEDDED_JSON_FINAL_OLD_PRICE_HTML,
   EMBEDDED_JSON_REGULAR_PRICE_HTML,
   EXTERNAL_CANONICAL_HTML,
   GENERIC_ARTICLE_WITH_PRICES_HTML,
@@ -14,20 +15,25 @@ import {
   GENERIC_MICRODATA_PRODUCT_HTML,
   GENERIC_OPENGRAPH_PRODUCT_HTML,
   GENERIC_OUT_OF_STOCK_NO_PRICE_HTML,
+  INSTALLMENT_ONLY_NO_FULL_PRICE_HTML,
   JSON_LD_AGGREGATE_OFFER_HIGH_PRICE_HTML,
   JSON_LD_GRAPH_PRODUCT_HTML,
   JSON_LD_MISSING_PRICE_HTML,
   JSON_LD_NO_SKU_HTML,
   JSON_LD_OFFER_COMPARE_AT_PRICE_HTML,
   JSON_LD_OFFERS_ARRAY_HTML,
+  JSON_LD_PRICE_SPECIFICATION_ONLY_HTML,
+  JSON_LD_PRICE_SPECIFICATION_OUT_OF_STOCK_HTML,
   JSON_LD_PRODUCT_HTML,
   JSON_LD_RECOMMENDED_PRODUCT_ELSEWHERE_HTML,
+  MAGENTO_STYLE_PRICE_WRAPPER_HTML,
   MALFORMED_JSON_LD_THEN_VALID_HTML,
   NO_EVIDENCE_HTML,
   OLD_PRICE_CLASS_HTML,
   OLD_PRICE_DEL_HTML,
   OUT_OF_STOCK_HTML,
   PURE_MALFORMED_JSON_LD_HTML,
+  RELATED_PRODUCT_PRICE_BEFORE_PRIMARY_HTML,
 } from "./test-fixtures";
 
 const CONTEXT = { hostname: "www.example.com", externalMerchantId: "merchant-1" };
@@ -261,6 +267,100 @@ describe("extractProductFromHtml — structured reference price (Step 0 follow-u
     // in here — only the first (primary) Product node's own evidence is
     // ever used.
     expect(result.price.referencePrice).toBeNull();
+  });
+});
+
+describe("extractProductFromHtml — generic current-price extraction (production currentPrice=null diagnosis follow-up)", () => {
+  it("(fixture A / production shape) extracts current+reference price from priceSpecification when Offer.price is entirely absent — the CONFIRMED real production shape (fetched live from actual production URLs during this investigation)", () => {
+    const result = extractProductFromHtml(
+      JSON_LD_PRICE_SPECIFICATION_ONLY_HTML,
+      "https://www.example.com/product/10kg-washer-dryer/",
+      CONTEXT
+    );
+
+    expect(result.item.title).toBe("10kg Washer Dryer");
+    expect(result.price.currentPrice).toBe(3199);
+    expect(result.price.referencePrice).toBe(4999);
+    expect(result.price.status).toBe("observable");
+    expect(result.priceSignals.jsonLdProductFound).toBe(true);
+    expect(result.priceSignals.jsonLdOfferFound).toBe(true);
+    expect(result.priceSignals.offerPriceFound).toBe(true);
+  });
+
+  it("(fixture B) extracts current+reference price from generic embedded-JSON finalPrice/oldPrice on the SAME object", () => {
+    const result = extractProductFromHtml(EMBEDDED_JSON_FINAL_OLD_PRICE_HTML, "https://www.example.com/product/air-fryer-oven", CONTEXT);
+
+    expect(result.price.currentPrice).toBe(3199);
+    expect(result.price.referencePrice).toBe(4999);
+  });
+
+  it("(fixture C) extracts current+reference price from generic Magento/platform-style data-price-type/data-price-amount markup, as a last-resort fallback", () => {
+    const result = extractProductFromHtml(MAGENTO_STYLE_PRICE_WRAPPER_HTML, "https://www.example.com/product/front-load-washer", CONTEXT);
+
+    expect(result.price.currentPrice).toBe(3199);
+    expect(result.price.referencePrice).toBe(4999);
+    expect(result.priceSignals.platformPriceFound).toBe(true);
+  });
+
+  it("(fixture D) a related-product's price appearing BEFORE the primary product in document order is never picked up as the current price", () => {
+    const result = extractProductFromHtml(
+      RELATED_PRODUCT_PRICE_BEFORE_PRIMARY_HTML,
+      "https://www.example.com/product/stand-mixer",
+      CONTEXT
+    );
+
+    expect(result.item.title).toBe("Stand Mixer");
+    expect(result.price.currentPrice).toBe(3199);
+  });
+
+  it("(fixture F) an installment-only page with no full price anywhere leaves currentPrice null — never becomes the monthly figure", () => {
+    const result = extractProductFromHtml(
+      INSTALLMENT_ONLY_NO_FULL_PRICE_HTML,
+      "https://www.example.com/product/premium-air-conditioner",
+      CONTEXT
+    );
+
+    expect(result.price.currentPrice).toBeNull();
+    expect(result.price.status).not.toBe("observable");
+  });
+
+  it("(fixture G groundwork) the production-shaped fixture still extracts a price when out of stock — availability gating is the DEAL FILTER's job, not extraction's (see deal-filter.test.ts)", () => {
+    const result = extractProductFromHtml(
+      JSON_LD_PRICE_SPECIFICATION_OUT_OF_STOCK_HTML,
+      "https://www.example.com/product/faber-stand-fan",
+      CONTEXT
+    );
+
+    expect(result.item.availability).toBe("out_of_stock");
+    expect(result.price.currentPrice).toBe(129);
+    expect(result.price.referencePrice).toBe(236);
+  });
+});
+
+describe("extractProductFromHtml — price-extraction diagnostics (Part 16)", () => {
+  it("reports which signals were present when currentPrice ends up null", () => {
+    const result = extractProductFromHtml(GENERIC_ARTICLE_WITH_PRICES_HTML, "https://www.example.com/blog/no-product-here", CONTEXT);
+
+    expect(result.priceSignals).toEqual({
+      jsonLdProductFound: false,
+      jsonLdOfferFound: false,
+      offerPriceFound: false,
+      metaPriceFound: false,
+      platformPriceFound: false,
+      htmlPriceBlockFound: false,
+    });
+  });
+
+  it("reports jsonLdProductFound/jsonLdOfferFound/offerPriceFound true for the production-shaped fixture", () => {
+    const result = extractProductFromHtml(
+      JSON_LD_PRICE_SPECIFICATION_ONLY_HTML,
+      "https://www.example.com/product/10kg-washer-dryer/",
+      CONTEXT
+    );
+
+    expect(result.priceSignals.jsonLdProductFound).toBe(true);
+    expect(result.priceSignals.jsonLdOfferFound).toBe(true);
+    expect(result.priceSignals.offerPriceFound).toBe(true);
   });
 });
 

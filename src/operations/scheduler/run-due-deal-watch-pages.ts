@@ -41,6 +41,7 @@ import "server-only";
 
 import { createDeepSeekDealVerifier } from "@/ai/deal-verifier/deepseek-verifier";
 import { createDebugSampleBudget, type DebugSampleBudget } from "@/watcher/debug-sample-budget";
+import { createDetailInspectionBudget, type DetailInspectionBudget } from "@/watcher/detail-inspection-budget";
 import { loadDueWatchTargets, type DueWatchTarget } from "@/watcher/due-watch-targets";
 import { processOneWatchTarget } from "@/watcher/process-watch-target";
 
@@ -72,12 +73,15 @@ export interface DealWatchTargetOutcome {
    * follow-up) — see src/watcher/deal-filter.ts's DealFilterRejectionReason
    * for exactly what each counts. Always sums to filteredOut.
    */
+  filterUnavailable: number;
   filterNoCurrentPrice: number;
   filterNoReferenceOrPrevious: number;
   filterPriceNotLower: number;
   filterBelowThreshold: number;
   /** Of candidatesInspected, how many came from the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta — always <= MAX_DEAL_PRODUCT_RECHECKS_PER_TICK. */
   periodicRechecks: number;
+  /** CPU-limit hardening follow-up (Part 13/15) — candidates selected but never fetched because the shared per-tick DetailInspectionBudget was exhausted. Deferred, never lost. */
+  detailInspectionsDeferred: number;
   /** Step 1 Part 32 observability. */
   aiVerifierCalls: number;
   aiVerifierVerified: number;
@@ -106,11 +110,16 @@ export interface DealWatchTickSummary {
   productsRemoved: number;
   candidatesInspected: number;
   filteredOut: number;
+  filterUnavailable: number;
   filterNoCurrentPrice: number;
   filterNoReferenceOrPrevious: number;
   filterPriceNotLower: number;
   filterBelowThreshold: number;
   periodicRechecks: number;
+  /** CPU-limit hardening follow-up (Part 13/15) — sum of every target's detailInspectionsDeferred this tick. */
+  detailInspectionsDeferred: number;
+  /** True when the shared per-tick DetailInspectionBudget was exhausted at any point this tick (detailInspectionsDeferred > 0) — the tick still finished cleanly and returns "ok"; this is informational only, never a failure. */
+  workBudgetReached: boolean;
   aiVerifierCalls: number;
   aiVerifierVerified: number;
   aiVerifierUncertain: number;
@@ -135,11 +144,13 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
     productsRemoved: 0,
     candidatesInspected: 0,
     filteredOut: 0,
+    filterUnavailable: 0,
     filterNoCurrentPrice: 0,
     filterNoReferenceOrPrevious: 0,
     filterPriceNotLower: 0,
     filterBelowThreshold: 0,
     periodicRechecks: 0,
+    detailInspectionsDeferred: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
     aiVerifierUncertain: 0,
@@ -152,7 +163,12 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
   };
 }
 
-async function processDueTarget(due: DueWatchTarget, sampleBudget: DebugSampleBudget): Promise<DealWatchTargetOutcome> {
+async function processDueTarget(
+  due: DueWatchTarget,
+  sampleBudget: DebugSampleBudget,
+  noPriceSampleBudget: DebugSampleBudget,
+  detailInspectionBudget: DetailInspectionBudget
+): Promise<DealWatchTargetOutcome> {
   console.log(formatDealWatchStartLogLine(due.context.sourceSlug, due.target.normalizedUrl));
 
   const startedAt = Date.now();
@@ -160,7 +176,7 @@ async function processDueTarget(due: DueWatchTarget, sampleBudget: DebugSampleBu
   // (never crashes the scheduler) when DEEPSEEK_API_KEY is absent or the
   // call fails, exactly like the AI Retailer Scout it mirrors (Part 14).
   const verifier = createDeepSeekDealVerifier();
-  const result = await processOneWatchTarget(due.context, due.target, verifier, sampleBudget);
+  const result = await processOneWatchTarget(due.context, due.target, verifier, sampleBudget, noPriceSampleBudget, detailInspectionBudget);
   const durationMs = Date.now() - startedAt;
 
   const { checkResult } = result;
@@ -176,11 +192,13 @@ async function processDueTarget(due: DueWatchTarget, sampleBudget: DebugSampleBu
       outcome.productsSeen = checkResult.productsSeen;
       outcome.candidatesInspected = result.candidatesInspected;
       outcome.filteredOut = result.candidatesFilteredOut;
+      outcome.filterUnavailable = result.filterUnavailable;
       outcome.filterNoCurrentPrice = result.filterNoCurrentPrice;
       outcome.filterNoReferenceOrPrevious = result.filterNoReferenceOrPrevious;
       outcome.filterPriceNotLower = result.filterPriceNotLower;
       outcome.filterBelowThreshold = result.filterBelowThreshold;
       outcome.periodicRechecks = result.periodicRechecks;
+      outcome.detailInspectionsDeferred = result.detailInspectionsDeferred;
       outcome.aiVerifierCalls = result.aiVerifierCalls;
       outcome.aiVerifierVerified = result.aiVerifierVerified;
       outcome.aiVerifierUncertain = result.aiVerifierUncertain;
@@ -211,11 +229,13 @@ async function processDueTarget(due: DueWatchTarget, sampleBudget: DebugSampleBu
         productsRemoved: checkResult.removedUrls.length,
         candidatesInspected: result.candidatesInspected,
         filteredOut: result.candidatesFilteredOut,
+        filterUnavailable: result.filterUnavailable,
         filterNoCurrentPrice: result.filterNoCurrentPrice,
         filterNoReferenceOrPrevious: result.filterNoReferenceOrPrevious,
         filterPriceNotLower: result.filterPriceNotLower,
         filterBelowThreshold: result.filterBelowThreshold,
         periodicRechecks: result.periodicRechecks,
+        detailInspectionsDeferred: result.detailInspectionsDeferred,
         aiVerifierCalls: result.aiVerifierCalls,
         aiVerifierVerified: result.aiVerifierVerified,
         aiVerifierUncertain: result.aiVerifierUncertain,
@@ -248,11 +268,14 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     productsRemoved: 0,
     candidatesInspected: 0,
     filteredOut: 0,
+    filterUnavailable: 0,
     filterNoCurrentPrice: 0,
     filterNoReferenceOrPrevious: 0,
     filterPriceNotLower: 0,
     filterBelowThreshold: 0,
     periodicRechecks: 0,
+    detailInspectionsDeferred: 0,
+    workBudgetReached: false,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
     aiVerifierUncertain: 0,
@@ -289,11 +312,13 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.productsRemoved += result.productsRemoved;
     summary.candidatesInspected += result.candidatesInspected;
     summary.filteredOut += result.filteredOut;
+    summary.filterUnavailable += result.filterUnavailable;
     summary.filterNoCurrentPrice += result.filterNoCurrentPrice;
     summary.filterNoReferenceOrPrevious += result.filterNoReferenceOrPrevious;
     summary.filterPriceNotLower += result.filterPriceNotLower;
     summary.filterBelowThreshold += result.filterBelowThreshold;
     summary.periodicRechecks += result.periodicRechecks;
+    summary.detailInspectionsDeferred += result.detailInspectionsDeferred;
     summary.aiVerifierCalls += result.aiVerifierCalls;
     summary.aiVerifierVerified += result.aiVerifierVerified;
     summary.aiVerifierUncertain += result.aiVerifierUncertain;
@@ -302,6 +327,8 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.dealCandidatesCreated += result.dealCandidatesCreated;
     summary.dealsExpired += result.dealsExpired;
   }
+
+  summary.workBudgetReached = summary.detailInspectionsDeferred > 0;
 
   return summary;
 }
@@ -323,6 +350,15 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
   // diagnosis follow-up, Part 3) — at most MAX_FILTER_REJECTION_SAMPLES_PER_TICK
   // "[deal-filter] rejected" debug samples per invocation, never per target.
   const sampleBudget = createDebugSampleBudget();
+  // Separate, own-budgeted sample for the "why did EXTRACTION itself find
+  // no price" diagnostic (Part 16) — same per-tick cap, distinct question.
+  const noPriceSampleBudget = createDebugSampleBudget();
+  // CPU-limit hardening (Part 9/13/15): ONE detail-page-inspection budget
+  // shared across every due target THIS TICK, checked before every
+  // fetch+extract regardless of which target or which selection path
+  // (delta vs. periodic) it came from — see detail-inspection-budget.ts's
+  // own doc for why this is the primary fix for "Exceeded CPU Limit".
+  const detailInspectionBudget = createDetailInspectionBudget();
 
   for (const due of dueTargets) {
     if (results.length >= MAX_WATCH_PAGES_PER_TICK || Date.now() - tickStartedAt >= WATCHER_WORK_BUDGET_MS) {
@@ -330,7 +366,7 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
     }
 
     try {
-      results.push(await processDueTarget(due, sampleBudget));
+      results.push(await processDueTarget(due, sampleBudget, noPriceSampleBudget, detailInspectionBudget));
     } catch (error) {
       // processOneWatchTarget/checkDealWatchPage are documented to never
       // throw — defensive backstop only, mirroring the same defensive

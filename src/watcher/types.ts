@@ -4,7 +4,7 @@
  * network.
  */
 
-import type { AvailabilityStatus } from "@/ingestion/adapters/web-crawl/types";
+import type { AvailabilityStatus, PriceExtractionSignals } from "@/ingestion/adapters/web-crawl/types";
 import type { NormalizedListing } from "@/ingestion/types";
 
 /**
@@ -135,6 +135,8 @@ export interface WatchProductCandidate {
   provenanceWatchUrl: string;
   /** Set only when a valid, price-observable NormalizedListing could be produced — mirrors collector.ts's own "monitored vs. ingestion-ready" split (extract.ts's core-model doc). */
   listing: NormalizedListing | null;
+  /** Which price-extraction signals were present on this page — for the bounded "[price-extraction] no-current-price" debug sample (production-diagnosis follow-up Part 16), only meaningful when currentPrice is null. Optional so any test/caller constructing a WatchProductCandidate by hand without it keeps working (the diagnostic simply logs "not found" for every signal). */
+  priceSignals?: PriceExtractionSignals;
 }
 
 export const DEAL_JUDGE_VERDICTS = ["IGNORE", "WATCH", "STRONG_DEAL"] as const;

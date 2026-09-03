@@ -27,8 +27,10 @@ export function formatDealWatchTargetLogLine(outcome: DealWatchTargetOutcome): s
     `[watcher] source=${outcome.sourceSlug} url=${outcome.watchUrl} status=${outcome.status} ` +
     `productsSeen=${outcome.productsSeen} productsNew=${outcome.productsNew} pricesChanged=${outcome.pricesChanged} ` +
     `discountsChanged=${outcome.discountsChanged} productsRemoved=${outcome.productsRemoved} ` +
-    `periodicRechecks=${outcome.periodicRechecks} candidatesInspected=${outcome.candidatesInspected} ` +
-    `filteredOut=${outcome.filteredOut} filterNoCurrentPrice=${outcome.filterNoCurrentPrice} ` +
+    `periodicRechecks=${outcome.periodicRechecks} detailInspectionsDeferred=${outcome.detailInspectionsDeferred} ` +
+    `candidatesInspected=${outcome.candidatesInspected} ` +
+    `filteredOut=${outcome.filteredOut} filterUnavailable=${outcome.filterUnavailable} ` +
+    `filterNoCurrentPrice=${outcome.filterNoCurrentPrice} ` +
     `filterNoReferenceOrPrevious=${outcome.filterNoReferenceOrPrevious} filterPriceNotLower=${outcome.filterPriceNotLower} ` +
     `filterBelowThreshold=${outcome.filterBelowThreshold} aiVerifierCalls=${outcome.aiVerifierCalls} ` +
     `aiVerifierVerified=${outcome.aiVerifierVerified} aiVerifierUncertain=${outcome.aiVerifierUncertain} ` +
@@ -48,8 +50,10 @@ export function formatDealWatchTickSummaryLine(summary: DealWatchTickSummary): s
     `changed=${summary.changed} notWatchable=${summary.notWatchable} errors=${summary.errors} ` +
     `productsSeen=${summary.productsSeen} productsNew=${summary.productsNew} pricesChanged=${summary.pricesChanged} ` +
     `discountsChanged=${summary.discountsChanged} productsRemoved=${summary.productsRemoved} ` +
-    `periodicRechecks=${summary.periodicRechecks} candidatesInspected=${summary.candidatesInspected} ` +
-    `filteredOut=${summary.filteredOut} filterNoCurrentPrice=${summary.filterNoCurrentPrice} ` +
+    `periodicRechecks=${summary.periodicRechecks} detailInspectionsDeferred=${summary.detailInspectionsDeferred} ` +
+    `workBudgetReached=${summary.workBudgetReached} candidatesInspected=${summary.candidatesInspected} ` +
+    `filteredOut=${summary.filteredOut} filterUnavailable=${summary.filterUnavailable} ` +
+    `filterNoCurrentPrice=${summary.filterNoCurrentPrice} ` +
     `filterNoReferenceOrPrevious=${summary.filterNoReferenceOrPrevious} filterPriceNotLower=${summary.filterPriceNotLower} ` +
     `filterBelowThreshold=${summary.filterBelowThreshold} aiVerifierCalls=${summary.aiVerifierCalls} ` +
     `aiVerifierVerified=${summary.aiVerifierVerified} aiVerifierUncertain=${summary.aiVerifierUncertain} ` +

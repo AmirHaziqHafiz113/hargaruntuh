@@ -58,6 +58,7 @@ import type { DealVerifier } from "@/ai/deal-verifier/types";
 import { checkDealWatchPage } from "./check-deal-watch-page";
 import { MAX_DEAL_PRODUCT_RECHECKS_PER_TICK, MAX_NEW_PRODUCTS_PER_WATCH_CHECK } from "./config";
 import { createDebugSampleBudget, type DebugSampleBudget } from "./debug-sample-budget";
+import { createDetailInspectionBudget, type DetailInspectionBudget } from "./detail-inspection-budget";
 import { passesCheapDealFilter, type DealFilterRejectionReason } from "./deal-filter";
 import { inspectCandidateProductPage } from "./inspect-candidate";
 import { loadKnownListingPrices } from "./known-listing-prices";
@@ -74,12 +75,21 @@ export interface ProcessWatchTargetResult {
    * diagnosis follow-up) — see deal-filter.ts's DealFilterRejectionReason
    * for exactly what each counts. Always sums to candidatesFilteredOut.
    */
+  filterUnavailable: number;
   filterNoCurrentPrice: number;
   filterNoReferenceOrPrevious: number;
   filterPriceNotLower: number;
   filterBelowThreshold: number;
   /** Of candidatesInspected, how many were selected via the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta — always <= MAX_DEAL_PRODUCT_RECHECKS_PER_TICK. */
   periodicRechecks: number;
+  /**
+   * Candidate URLs that were selected (delta or periodic) but never
+   * actually fetched/extracted because the shared per-tick
+   * DetailInspectionBudget was already exhausted (CPU-limit hardening
+   * follow-up, Part 13/15) — deferred, never lost: eligible again on this
+   * hub's next due check or periodic rotation.
+   */
+  detailInspectionsDeferred: number;
   /** Step 1 Part 32 observability — DealVerifier calls and their outcomes. */
   aiVerifierCalls: number;
   aiVerifierVerified: number;
@@ -97,11 +107,13 @@ function emptyResult(checkResult: WatchPageCheckResult): ProcessWatchTargetResul
     checkResult,
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
+    filterUnavailable: 0,
     filterNoCurrentPrice: 0,
     filterNoReferenceOrPrevious: 0,
     filterPriceNotLower: 0,
     filterBelowThreshold: 0,
     periodicRechecks: 0,
+    detailInspectionsDeferred: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
     aiVerifierUncertain: 0,
@@ -133,8 +145,32 @@ function logFilterRejectionSample(candidate: WatchProductCandidate, filter: { di
   });
 }
 
+/**
+ * Bounded, SAFE debug sample for a candidate whose currentPrice ended up
+ * null — reports which extraction SIGNALS were present, WITHOUT raw HTML
+ * (production-diagnosis follow-up Part 16). Gated on its OWN
+ * MAX_FILTER_REJECTION_SAMPLES_PER_TICK-sized budget, separate from the
+ * filter-rejection sample above (a different diagnostic question: "why did
+ * the FILTER reject this" vs. "why did EXTRACTION itself find no price").
+ */
+function logNoCurrentPriceSample(candidate: WatchProductCandidate): void {
+  console.debug("[price-extraction] no-current-price", {
+    url: candidate.productUrl,
+    title: candidate.title,
+    jsonLdProductFound: candidate.priceSignals?.jsonLdProductFound ?? false,
+    jsonLdOfferFound: candidate.priceSignals?.jsonLdOfferFound ?? false,
+    offerPriceFound: candidate.priceSignals?.offerPriceFound ?? false,
+    metaPriceFound: candidate.priceSignals?.metaPriceFound ?? false,
+    platformPriceFound: candidate.priceSignals?.platformPriceFound ?? false,
+    htmlPriceBlockFound: candidate.priceSignals?.htmlPriceBlockFound ?? false,
+  });
+}
+
 function tallyFilterRejection(result: ProcessWatchTargetResult, reason: DealFilterRejectionReason | null): void {
   switch (reason) {
+    case "UNAVAILABLE":
+      result.filterUnavailable += 1;
+      break;
     case "NO_CURRENT_PRICE":
       result.filterNoCurrentPrice += 1;
       break;
@@ -164,6 +200,15 @@ function tallyFilterRejection(result: ProcessWatchTargetResult, reason: DealFilt
  * the card-local badge WatchPageCheckResult only returns URL lists, not
  * per-URL signal data) — passed as null, a documented, safe simplification
  * (optional context for the AI, never required for correctness).
+ *
+ * CPU-limit hardening (production-diagnosis follow-up Part 13/15): the
+ * shared `detailInspectionBudget` is checked FIRST, before the actual
+ * fetch+extract — the expensive part of this whole function. Once
+ * exhausted, this URL (and every one after it, across every remaining
+ * target this tick) is simply deferred, never fetched at all — no
+ * exception, no partial work lost, just counted so the caller can log
+ * `detailInspectionsDeferred`/`workBudgetReached` and let a LATER tick pick
+ * it back up through its own normal delta/periodic-rotation selection.
  */
 async function inspectFilterVerifyAndCreate(
   url: string,
@@ -172,8 +217,18 @@ async function inspectFilterVerifyAndCreate(
   verifier: DealVerifier,
   previousObservedPrice: number | null,
   result: ProcessWatchTargetResult,
-  sampleBudget: DebugSampleBudget
+  sampleBudget: DebugSampleBudget,
+  noPriceSampleBudget: DebugSampleBudget,
+  detailInspectionBudget: DetailInspectionBudget
 ): Promise<void> {
+  if (!detailInspectionBudget.canInspect()) {
+    result.detailInspectionsDeferred += 1;
+
+    return;
+  }
+
+  detailInspectionBudget.recordInspection();
+
   const candidate = await inspectCandidateProductPage(url, context, watchUrl);
 
   if (!candidate) {
@@ -186,6 +241,7 @@ async function inspectFilterVerifyAndCreate(
     currentPrice: candidate.currentPrice,
     referencePrice: candidate.referencePrice,
     previousObservedPrice,
+    availability: candidate.availability,
   });
 
   if (!filter.passes) {
@@ -195,6 +251,15 @@ async function inspectFilterVerifyAndCreate(
     if (sampleBudget.canSample()) {
       logFilterRejectionSample(candidate, filter);
       sampleBudget.recordSample();
+    }
+
+    // Separate, own-budgeted diagnostic (Part 16) — only meaningful when
+    // extraction itself found no current price at all, distinct from the
+    // filter-rejection sample above (which covers every rejection reason,
+    // including UNAVAILABLE/threshold cases that DID have a price).
+    if (candidate.currentPrice === null && noPriceSampleBudget.canSample()) {
+      logNoCurrentPriceSample(candidate);
+      noPriceSampleBudget.recordSample();
     }
 
     // Part 21/23: this is a GENUINE fresh detail-page observation (never a
@@ -271,12 +336,14 @@ export async function processOneWatchTarget(
   verifier: DealVerifier,
   /**
    * Shared across an entire watcher invocation (one runDueDealWatchPages()
-   * tick, several targets) when the caller passes one explicitly — see
-   * that module's own use. Defaults to a fresh per-call budget so every
-   * OTHER existing caller (runDealWatchCheck's per-source loop, tests)
-   * keeps its current behavior unchanged.
+   * tick, several targets) when the caller passes them explicitly — see
+   * that module's own use. Each defaults to a fresh per-call instance so
+   * every OTHER existing caller (runDealWatchCheck's per-source loop,
+   * tests) keeps its current behavior unchanged.
    */
-  sampleBudget: DebugSampleBudget = createDebugSampleBudget()
+  sampleBudget: DebugSampleBudget = createDebugSampleBudget(),
+  noPriceSampleBudget: DebugSampleBudget = createDebugSampleBudget(),
+  detailInspectionBudget: DetailInspectionBudget = createDetailInspectionBudget()
 ): Promise<ProcessWatchTargetResult> {
   const checkResult = await checkDealWatchPage(context, target);
   const result = emptyResult(checkResult);
@@ -318,9 +385,31 @@ export async function processOneWatchTarget(
   const allUrls = [...boundedDeltaUrls, ...periodicUrls.map((candidate) => candidate.url)];
   const previousPrices = await loadKnownListingPrices(allUrls);
 
+  // Priority order within this target (task's own "changed/new before
+  // periodic cold-start" requirement): delta URLs (task 7A/7B/7C — new,
+  // price-changed, discount-changed on the hub page RIGHT NOW) are always
+  // attempted before periodic rechecks. Active/candidate-status products
+  // get priority WITHIN the periodic pool itself
+  // (selectPeriodicRecheckCandidates's own existing priority-2 rule,
+  // unchanged) — a full cross-target/cross-tier reorder (e.g. an
+  // active-deal periodic recheck on target #2 jumping ahead of an ordinary
+  // delta URL on target #1) would need restructuring how due targets are
+  // walked entirely and is out of scope here; the GLOBAL
+  // detailInspectionBudget below is what actually bounds worst-case CPU
+  // regardless of this local ordering.
   for (const url of boundedDeltaUrls) {
     deltaUrls.add(url);
-    await inspectFilterVerifyAndCreate(url, context, checkResult.watchUrl, verifier, previousPrices.get(url) ?? null, result, sampleBudget);
+    await inspectFilterVerifyAndCreate(
+      url,
+      context,
+      checkResult.watchUrl,
+      verifier,
+      previousPrices.get(url) ?? null,
+      result,
+      sampleBudget,
+      noPriceSampleBudget,
+      detailInspectionBudget
+    );
   }
 
   for (const candidate of periodicUrls) {
@@ -332,7 +421,9 @@ export async function processOneWatchTarget(
       verifier,
       previousPrices.get(candidate.url) ?? null,
       result,
-      sampleBudget
+      sampleBudget,
+      noPriceSampleBudget,
+      detailInspectionBudget
     );
   }
 

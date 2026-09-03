@@ -88,6 +88,25 @@ export interface PriceObservation {
   priceReason: string;
 }
 
+/**
+ * Which price-extraction signals were actually evaluated and what each
+ * found — for the bounded "[price-extraction] no-current-price" debug
+ * sample (production-diagnosis follow-up Part 16), never logged with raw
+ * HTML. A `false` value means EITHER "checked and absent" or "never
+ * attempted because an earlier, higher-priority strategy already won" —
+ * strategies below the winning one are never run at all (Part 10's own
+ * one-pass/no-redundant-scan requirement), so this is honest about what
+ * was actually looked at, not an exhaustive whole-document report.
+ */
+export interface PriceExtractionSignals {
+  jsonLdProductFound: boolean;
+  jsonLdOfferFound: boolean;
+  offerPriceFound: boolean;
+  metaPriceFound: boolean;
+  platformPriceFound: boolean;
+  htmlPriceBlockFound: boolean;
+}
+
 /** The full result of extracting one fetched HTML page — always produced, never a thrown error; a page with zero product evidence still gets a full result with `confirmation.outcome === "not_product"`. */
 export interface RetailerProductExtractionResult {
   item: RetailerCatalogItem;
@@ -95,4 +114,5 @@ export interface RetailerProductExtractionResult {
   price: PriceObservation;
   /** Combined diagnostic trail from both confirmation and price evaluation — safe to log/display, never raw HTML. */
   reasons: string[];
+  priceSignals: PriceExtractionSignals;
 }

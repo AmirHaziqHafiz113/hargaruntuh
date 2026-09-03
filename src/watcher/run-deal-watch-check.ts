@@ -43,12 +43,15 @@ export interface DealWatchCheckSummary {
   /** Failed deal-filter.ts's cheap deterministic screen — never reached the AI verifier. */
   candidatesFilteredOut: number;
   /** Rejection-reason breakdown of candidatesFilteredOut — see src/watcher/deal-filter.ts's DealFilterRejectionReason. */
+  filterUnavailable: number;
   filterNoCurrentPrice: number;
   filterNoReferenceOrPrevious: number;
   filterPriceNotLower: number;
   filterBelowThreshold: number;
   /** Of candidatesInspected, how many came from the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta. */
   periodicRechecks: number;
+  /** CPU-limit hardening follow-up — candidates selected but never fetched because processOneWatchTarget's own (per-call, default) DetailInspectionBudget was exhausted for that watch page. */
+  detailInspectionsDeferred: number;
   aiVerifierCalls: number;
   aiVerifierVerified: number;
   aiVerifierUncertain: number;
@@ -68,11 +71,13 @@ function emptySummary(): DealWatchCheckSummary {
     watchPagesNotWatchable: 0,
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
+    filterUnavailable: 0,
     filterNoCurrentPrice: 0,
     filterNoReferenceOrPrevious: 0,
     filterPriceNotLower: 0,
     filterBelowThreshold: 0,
     periodicRechecks: 0,
+    detailInspectionsDeferred: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
     aiVerifierUncertain: 0,
@@ -107,11 +112,13 @@ export async function runDealWatchCheck(
 
     summary.candidatesInspected += result.candidatesInspected;
     summary.candidatesFilteredOut += result.candidatesFilteredOut;
+    summary.filterUnavailable += result.filterUnavailable;
     summary.filterNoCurrentPrice += result.filterNoCurrentPrice;
     summary.filterNoReferenceOrPrevious += result.filterNoReferenceOrPrevious;
     summary.filterPriceNotLower += result.filterPriceNotLower;
     summary.filterBelowThreshold += result.filterBelowThreshold;
     summary.periodicRechecks += result.periodicRechecks;
+    summary.detailInspectionsDeferred += result.detailInspectionsDeferred;
     summary.aiVerifierCalls += result.aiVerifierCalls;
     summary.aiVerifierVerified += result.aiVerifierVerified;
     summary.aiVerifierUncertain += result.aiVerifierUncertain;

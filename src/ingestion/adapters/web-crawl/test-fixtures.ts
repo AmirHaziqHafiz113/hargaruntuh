@@ -304,3 +304,97 @@ export const GENERIC_CATEGORY_WITH_PRICES_HTML = `<!doctype html><html><head><ti
 
 /** (I) An installment-heavy product page — same shape as MULTIPLE_UNRELATED_PRICES_HTML above, kept as its own named alias for the item-16 fixture list. */
 export const GENERIC_INSTALLMENT_HEAVY_PRODUCT_HTML = MULTIPLE_UNRELATED_PRICES_HTML;
+
+// -----------------------------------------------------------------------------
+// Production current-price extraction fixtures (currentPrice=null diagnosis
+// follow-up). PRODUCTION_SHAPED_PRICE_SPECIFICATION_HTML mirrors the ACTUAL
+// generic structure confirmed by fetching real production Senheng product
+// URLs during this investigation — a WooCommerce/Yoast SEO Product schema
+// with NO top-level `Offer.price` at all, only two `priceSpecification`
+// entries (current, then a `priceType: "...ListPrice"` entry) — a
+// genuinely generic schema.org pattern (PriceTypeEnumeration), not a
+// Senheng-only shape. Field/class names below are deliberately generic
+// (never "senheng"/retailer-named).
+// -----------------------------------------------------------------------------
+
+/** (J) JSON-LD Product/Offer with NO top-level `price` field — current + reference price live ONLY in `priceSpecification`, distinguished by `priceType`. Confirmed real production shape (see this file's own doc). */
+export const JSON_LD_PRICE_SPECIFICATION_ONLY_HTML = `<!doctype html><html><head>
+<title>10kg Washer Dryer</title>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Product",
+      "name": "10kg Washer Dryer",
+      "sku": "WD-100-A357S8",
+      "offers": [
+        {
+          "@type": "Offer",
+          "priceSpecification": [
+            { "@type": "UnitPriceSpecification", "price": "3199.00", "priceCurrency": "MYR" },
+            { "@type": "UnitPriceSpecification", "price": "4999.00", "priceCurrency": "MYR", "priceType": "https://schema.org/ListPrice" }
+          ],
+          "availability": "https://schema.org/InStock"
+        }
+      ]
+    }
+  ]
+}
+</script>
+</head><body></body></html>`;
+
+/** (J variant) Same production-confirmed shape, but genuinely unavailable — for the availability-precedence fixture (Part 17 G). */
+export const JSON_LD_PRICE_SPECIFICATION_OUT_OF_STOCK_HTML = `<!doctype html><html><head>
+<title>Faber Stand Fan</title>
+<script type="application/ld+json">
+{
+  "@type": "Product",
+  "name": "Faber Stand Fan",
+  "sku": "FBR-FSF3616WH",
+  "offers": {
+    "@type": "Offer",
+    "priceSpecification": [
+      { "@type": "UnitPriceSpecification", "price": "129.00", "priceCurrency": "MYR" },
+      { "@type": "UnitPriceSpecification", "price": "236.00", "priceCurrency": "MYR", "priceType": "https://schema.org/ListPrice" }
+    ],
+    "availability": "https://schema.org/OutOfStock"
+  }
+}
+</script>
+</head><body></body></html>`;
+
+/** (K) Generic embedded product JSON with finalPrice/oldPrice on the SAME object — Part 17 fixture B. */
+export const EMBEDDED_JSON_FINAL_OLD_PRICE_HTML = `<!doctype html><html><head><title>Air Fryer Oven</title></head><body>
+<script type="application/json" id="product-data">
+{ "title": "Air Fryer Oven", "sku": "AFO-1200", "finalPrice": "3199.00", "oldPrice": "4999.00", "currency": "MYR", "availability": "InStock" }
+</script>
+</body></html>`;
+
+/** (L) Generic Magento/platform-style price markup — `data-price-type`/`data-price-amount` pairs on the same element, current AND old price. No JSON-LD/embedded-JSON at all, so this exercises the last-resort platform-price fallback directly — Part 17 fixture C. */
+export const MAGENTO_STYLE_PRICE_WRAPPER_HTML = `<!doctype html><html><head><title>Front Load Washer</title></head><body>
+<h1>Front Load Washer</h1>
+<div class="price-box">
+  <span class="price-wrapper" data-price-type="finalPrice" data-price-amount="3199.00"><span class="price">RM3,199.00</span></span>
+  <span class="price-wrapper" data-price-type="oldPrice" data-price-amount="4999.00"><span class="price">RM4,999.00</span></span>
+</div>
+</body></html>`;
+
+/** (M) A related/recommended-product block with its own visible price, positioned BEFORE the primary product's own price in document order — must never be picked up as the primary product's current price (Part 17 fixture D). Primary product price lives in JSON-LD, exactly as production pages do; the related-product markup is decoration only, never structured Product/Offer data. */
+export const RELATED_PRODUCT_PRICE_BEFORE_PRIMARY_HTML = `<!doctype html><html><head>
+<title>Stand Mixer</title>
+<script type="application/ld+json">
+{ "@type": "Product", "name": "Stand Mixer", "sku": "SM-500", "offers": { "@type": "Offer", "priceSpecification": [{ "@type": "UnitPriceSpecification", "price": "3199.00", "priceCurrency": "MYR" }], "availability": "https://schema.org/InStock" } }
+</script>
+</head><body>
+<div class="related-products">
+  <div class="related-product-card"><span class="price">RM999.00</span> Recommended Blender</div>
+</div>
+<h1>Stand Mixer</h1>
+</body></html>`;
+
+/** (N) Installment-only page — no full price anywhere, only a monthly amount. currentPrice must stay null, never become the installment figure (Part 17 fixture F). */
+export const INSTALLMENT_ONLY_NO_FULL_PRICE_HTML = `<!doctype html><html><head><title>Premium Air Conditioner</title></head><body>
+<h1>Premium Air Conditioner</h1>
+<div class="installment">As low as RM133.00/month for 24 months</div>
+</body></html>`;

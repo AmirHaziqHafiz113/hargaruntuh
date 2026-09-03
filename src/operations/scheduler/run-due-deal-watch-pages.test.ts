@@ -78,7 +78,14 @@ describe("runDueDealWatchPages — a fresh DeepSeek DealVerifier is used per tar
 
     await runDueDealWatchPages();
 
-    expect(processOneWatchTargetMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), fakeVerifier, expect.anything());
+    expect(processOneWatchTargetMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      fakeVerifier,
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
   });
 });
 
@@ -230,6 +237,64 @@ describe("runDueDealWatchPages — aggregates AI-verifier/candidate counters per
   });
 });
 
+function resultWith(overrides: Partial<Record<string, unknown>> = {}) {
+  return {
+    checkResult: { status: "unchanged" as const, watchUrl: "https://www.example.com/x", productsSeen: 0 },
+    candidatesInspected: 0,
+    candidatesFilteredOut: 0,
+    filterUnavailable: 0,
+    filterNoCurrentPrice: 0,
+    filterNoReferenceOrPrevious: 0,
+    filterPriceNotLower: 0,
+    filterBelowThreshold: 0,
+    periodicRechecks: 0,
+    detailInspectionsDeferred: 0,
+    dealsExpired: 0,
+    ...emptyAiCounters(),
+    ...overrides,
+  };
+}
+
+describe("runDueDealWatchPages — shared per-tick DetailInspectionBudget across targets (CPU-limit hardening follow-up Part 13/19)", () => {
+  it("passes the SAME DetailInspectionBudget instance to every due target this tick, not a fresh one per target", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2"), dueTarget("3")]);
+    processOneWatchTargetMock.mockResolvedValue(resultWith());
+
+    await runDueDealWatchPages();
+
+    expect(processOneWatchTargetMock).toHaveBeenCalledTimes(3);
+    const budgets = processOneWatchTargetMock.mock.calls.map((call) => call[5]);
+
+    expect(budgets[0]).toBe(budgets[1]);
+    expect(budgets[1]).toBe(budgets[2]);
+  });
+
+  it("aggregates detailInspectionsDeferred across every target and sets workBudgetReached=true when any work was deferred this tick", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2")]);
+    processOneWatchTargetMock
+      .mockResolvedValueOnce(resultWith({ detailInspectionsDeferred: 2 }))
+      .mockResolvedValueOnce(resultWith({ detailInspectionsDeferred: 3 }));
+
+    const result = await runDueDealWatchPages();
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.detailInspectionsDeferred).toBe(5);
+    expect(result.summary.workBudgetReached).toBe(true);
+  });
+
+  it("workBudgetReached=false when no target deferred any work this tick — the normal, non-CPU-limited case", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    processOneWatchTargetMock.mockResolvedValue(resultWith({ detailInspectionsDeferred: 0 }));
+
+    const result = await runDueDealWatchPages();
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.workBudgetReached).toBe(false);
+  });
+});
+
 describe("runDueDealWatchPages — never throws", () => {
   it("returns status ok with an empty summary when nothing is due", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([]);
@@ -250,11 +315,14 @@ describe("runDueDealWatchPages — never throws", () => {
         productsRemoved: 0,
         candidatesInspected: 0,
         filteredOut: 0,
+        filterUnavailable: 0,
         filterNoCurrentPrice: 0,
         filterNoReferenceOrPrevious: 0,
         filterPriceNotLower: 0,
         filterBelowThreshold: 0,
         periodicRechecks: 0,
+        detailInspectionsDeferred: 0,
+        workBudgetReached: false,
         aiVerifierCalls: 0,
         aiVerifierVerified: 0,
         aiVerifierUncertain: 0,

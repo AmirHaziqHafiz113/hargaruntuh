@@ -54,7 +54,7 @@ export async function inspectCandidateProductPage(
     return null;
   }
 
-  const { item, confirmation, price } = extractProductFromHtml(fetchResult.text, url, {
+  const { item, confirmation, price, priceSignals } = extractProductFromHtml(fetchResult.text, url, {
     hostname: context.hostname,
     externalMerchantId: context.externalMerchantId,
   });
@@ -92,5 +92,6 @@ export async function inspectCandidateProductPage(
     brand: item.brand,
     provenanceWatchUrl,
     listing,
+    priceSignals,
   };
 }

@@ -62,7 +62,20 @@
  * count reasons without re-deriving them. This is diagnosis only — it does
  * NOT change which candidates pass; every existing pass/fail decision below
  * is untouched.
+ *
+ * -----------------------------------------------------------------------------
+ * Availability precedence (currentPrice=null diagnosis follow-up Part 8)
+ * -----------------------------------------------------------------------------
+ * A DEFINITIVELY unavailable product (`out_of_stock`) is rejected as
+ * UNAVAILABLE before any price evidence is even evaluated — a genuinely
+ * out-of-stock product is not worth AI/deal math regardless of what its
+ * (possibly still-listed) price says. `availability` is optional and
+ * defaults to omitted/unknown, preserving identical behavior for every
+ * caller that never passes it (same additive-extension posture as
+ * `previousObservedPrice`).
  */
+
+import type { AvailabilityStatus } from "@/ingestion/adapters/web-crawl/types";
 
 import { dealQualification } from "@/deals/config";
 import { hasTrustworthyDiscountSignal } from "@/ingestion/adapters/web-crawl/monitoring-priority";
@@ -73,6 +86,8 @@ export interface CheapDealFilterInput {
   referencePrice: number | null;
   /** Cheapskit's own previously observed price for this exact listing — Path A. Optional; omitted/null preserves pre-Step-1 Path-B-only behavior. */
   previousObservedPrice?: number | null;
+  /** Optional; omitted/null/"unknown" never rejects on availability grounds — only an explicit "out_of_stock" short-circuits to UNAVAILABLE, before any price evidence is evaluated. */
+  availability?: AvailabilityStatus | null;
 }
 
 /** Step 1 Part 6/10's own vocabulary — which evidence path qualified this candidate. Null when `passes` is false. */
@@ -82,6 +97,11 @@ export type DealEvidenceType = "OBSERVED_DROP" | "RETAILER_REFERENCE";
  * Why a candidate was rejected — evaluated in this priority order (most
  * fundamental gap first):
  *
+ *   UNAVAILABLE                 — the product is DEFINITIVELY out of stock
+ *                                 (availability === "out_of_stock") — checked
+ *                                 FIRST, before any price evidence at all;
+ *                                 never worth AI/deal math regardless of
+ *                                 what price data happens to still be listed.
  *   NO_CURRENT_PRICE            — the detail page itself had no observable
  *                                 current price at all; nothing else can be
  *                                 evaluated without it.
@@ -113,6 +133,7 @@ export type DealEvidenceType = "OBSERVED_DROP" | "RETAILER_REFERENCE";
  *                                 shortfall.
  */
 export type DealFilterRejectionReason =
+  | "UNAVAILABLE"
   | "NO_CURRENT_PRICE"
   | "NO_REFERENCE_OR_PREVIOUS_PRICE"
   | "CURRENT_NOT_BELOW_REFERENCE"
@@ -159,6 +180,12 @@ function isUsableReferencePrice(price: number | null): boolean {
 export function passesCheapDealFilter(input: CheapDealFilterInput): CheapDealFilterResult {
   const previousObservedPrice = input.previousObservedPrice ?? null;
   const facts = { currentPrice: input.currentPrice, referencePrice: input.referencePrice, previousObservedPrice };
+
+  // Checked FIRST, before any price evidence — a definitively unavailable
+  // product is never worth AI/deal math (Part 8).
+  if (input.availability === "out_of_stock") {
+    return { passes: false, discountPercent: null, savingsAmount: null, evidenceType: null, reason: "UNAVAILABLE", facts };
+  }
 
   let bestBelowThreshold: { discountPercent: number; savingsAmount: number } | null = null;
   let anyGenuineDrop = false;

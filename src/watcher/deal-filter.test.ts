@@ -162,3 +162,42 @@ describe("passesCheapDealFilter — rejection reason taxonomy (production-diagno
     expect(result.reason).toBeNull();
   });
 });
+
+describe("passesCheapDealFilter — availability precedence (currentPrice=null diagnosis follow-up Part 8)", () => {
+  it("UNAVAILABLE takes priority over NO_CURRENT_PRICE — a definitively out-of-stock product is rejected before any price evidence is evaluated", () => {
+    const result = passesCheapDealFilter({ currentPrice: null, referencePrice: null, availability: "out_of_stock" });
+
+    expect(result.passes).toBe(false);
+    expect(result.reason).toBe("UNAVAILABLE");
+  });
+
+  it("UNAVAILABLE takes priority even when the product otherwise has a genuine qualifying discount — never spend AI/deal math on an out-of-stock product", () => {
+    const result = passesCheapDealFilter({ currentPrice: 89, referencePrice: 129, availability: "out_of_stock" });
+
+    expect(result.passes).toBe(false);
+    expect(result.reason).toBe("UNAVAILABLE");
+  });
+
+  it("in_stock never triggers UNAVAILABLE — falls through to normal price evaluation", () => {
+    const result = passesCheapDealFilter({ currentPrice: 89, referencePrice: 129, availability: "in_stock" });
+
+    expect(result.passes).toBe(true);
+    expect(result.reason).toBeNull();
+  });
+
+  it("omitting availability entirely preserves pre-Part-8 behavior (never rejects on availability grounds)", () => {
+    const withUndefined = passesCheapDealFilter({ currentPrice: 89, referencePrice: 129 });
+    const withUnknown = passesCheapDealFilter({ currentPrice: 89, referencePrice: 129, availability: "unknown" });
+
+    expect(withUndefined.passes).toBe(true);
+    expect(withUnknown.passes).toBe(true);
+  });
+
+  it("preorder/backorder are NOT treated as definitively unavailable — only out_of_stock is", () => {
+    const preorder = passesCheapDealFilter({ currentPrice: 89, referencePrice: 129, availability: "preorder" });
+    const backorder = passesCheapDealFilter({ currentPrice: 89, referencePrice: 129, availability: "backorder" });
+
+    expect(preorder.reason).toBeNull();
+    expect(backorder.reason).toBeNull();
+  });
+});

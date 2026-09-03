@@ -53,7 +53,13 @@ import { confirmProduct } from "./confirm";
 import { classifyPageUrl } from "./discovery/classify";
 import { isWithinSourceScope, normalizeCandidateUrl } from "./discovery/url";
 import { assessPriceObservability } from "./price";
-import type { AvailabilityStatus, ExtractionMethod, RetailerCatalogItem, RetailerProductExtractionResult } from "./types";
+import type {
+  AvailabilityStatus,
+  ExtractionMethod,
+  PriceExtractionSignals,
+  RetailerCatalogItem,
+  RetailerProductExtractionResult,
+} from "./types";
 
 const DEFAULT_CURRENCY = "MYR";
 
@@ -229,27 +235,163 @@ const REFERENCE_PRICE_PATTERNS = [
 ];
 
 /**
+ * Cap on how much of the HTML the LAST-RESORT fallback scans (raw
+ * `<del>`/`<s>`/class reference-price regex, generic `data-price-*`
+ * platform regex) examine — NEVER applied to JSON-LD/microdata/meta/
+ * embedded-JSON extraction, which must see the WHOLE document since
+ * structured data can legitimately appear anywhere in it ("do not truncate
+ * blindly before important structured metadata"). These two fallbacks
+ * exist purely to catch a VISIBLE price block near the top of a real
+ * product page's own markup when no structured signal answered it at all —
+ * a genuine product's own price block is overwhelmingly rendered near the
+ * top of the page body in practice (above the fold, before reviews/related-
+ * product/footer markup), so bounding the search space here trades a small
+ * amount of theoretical recall for a large, guaranteed reduction in
+ * worst-case regex cost on a 500-700KB+ document that has NONE of this
+ * markup at all (the common case, and the expensive one: a regex with no
+ * match anywhere still has to scan the entire string to conclude that).
+ */
+const MAX_FALLBACK_SCAN_LENGTH = 200_000;
+
+function boundedForFallbackScan(html: string): string {
+  return html.length > MAX_FALLBACK_SCAN_LENGTH ? html.slice(0, MAX_FALLBACK_SCAN_LENGTH) : html;
+}
+
+/**
  * Raw-HTML `<del>`/`<s>`/whitelisted-class scan — the LAST-resort fallback,
  * tried only when the structured strategy above (extractStructuredReferencePrice)
- * found nothing on the SAME node/object that supplied currentPrice. Scans the
- * whole page, so it is inherently less product-scoped than the structured
- * path; still conservative (same whitelist as before).
+ * found nothing on the SAME node/object that supplied currentPrice. Scans a
+ * bounded prefix of the page (MAX_FALLBACK_SCAN_LENGTH), so it is inherently
+ * less product-scoped than the structured path; still conservative (same
+ * whitelist as before). Returns whether a match was found at all
+ * (`blockMatched`) separately from whether it parsed to a real amount, so
+ * callers can distinguish "no such markup" from "markup present but not a
+ * real price" for diagnostics (Step 0 follow-up Part 16).
  */
-function extractReferencePrice(html: string): number | null {
+function extractReferencePrice(html: string): { price: number | null; blockMatched: boolean } {
+  const bounded = boundedForFallbackScan(html);
+
   for (const pattern of REFERENCE_PRICE_PATTERNS) {
-    const match = html.match(pattern);
+    const match = bounded.match(pattern);
     const captured = match ? match[match.length - 1] : null;
 
     if (captured) {
       const price = parseMoneyAmount(stripTags(captured));
 
       if (price !== null) {
-        return price;
+        return { price, blockMatched: true };
+      }
+    }
+  }
+
+  return { price: null, blockMatched: false };
+}
+
+// -----------------------------------------------------------------------------
+// Structured priceSpecification — the confirmed real-world pattern:
+// production evidence (WooCommerce/Yoast SEO Product schema) shows an
+// Offer can carry NO top-level `price` field at all, encoding BOTH the
+// current selling price AND the list/original price as separate
+// `UnitPriceSpecification` entries under `priceSpecification`, with
+// `priceType` distinguishing them:
+//
+//   { "price": "3199.00" }                                            <- current (no priceType)
+//   { "price": "4999.00", "priceType": "https://schema.org/ListPrice" } <- reference
+//
+// This is a standard schema.org mechanism (PriceTypeEnumeration), not a
+// Senheng-specific shape — reused generically for any platform emitting it.
+// -----------------------------------------------------------------------------
+
+const LIST_PRICE_TYPE_PATTERN = /ListPrice|RegularPrice|StrikethroughPrice|MSRP|MinimumAdvertisedPrice/i;
+
+/** True when a priceSpecification entry's own `priceType` marks it as a list/regular/original price — never the actual current selling price. Entries with no priceType at all (the common real-world case for the CURRENT price) are NOT list prices. */
+function isListPriceSpecificationType(priceType: unknown): boolean {
+  return typeof priceType === "string" && LIST_PRICE_TYPE_PATTERN.test(priceType);
+}
+
+interface SpecificationPrice {
+  price: number;
+  currency: string | null;
+}
+
+/**
+ * Scans a priceSpecification (single object or array — same tolerance as
+ * every other offers-shaped field in this file) for the FIRST entry whose
+ * `priceType` classification matches `wantListPrice`. Used for BOTH current
+ * price (wantListPrice=false) and reference price (wantListPrice=true) from
+ * the SAME parsed array — one pass, not two separate scans (Step 0
+ * follow-up Part 10).
+ */
+function findSpecificationPrice(specRaw: unknown, wantListPrice: boolean): SpecificationPrice | null {
+  const entries = Array.isArray(specRaw) ? specRaw : [specRaw];
+
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== "object") {
+      continue;
+    }
+
+    const spec = entry as Record<string, unknown>;
+
+    if (isListPriceSpecificationType(spec.priceType) !== wantListPrice) {
+      continue;
+    }
+
+    const parsed = parseMoneyAmount(spec.price);
+
+    if (parsed !== null) {
+      return { price: parsed, currency: typeof spec.priceCurrency === "string" ? spec.priceCurrency.trim().toUpperCase() : null };
+    }
+  }
+
+  return null;
+}
+
+// -----------------------------------------------------------------------------
+// Generic Magento/platform-style price markup — `data-price-type`/
+// `data-price-amount` attribute pairs on the SAME element (Magento's own
+// `price-wrapper`/`price-box` rendering, and lookalikes on other
+// platforms). LAST-RESORT fallback, bounded the same way as
+// extractReferencePrice, and only ever consulted when structured
+// (JSON-LD/embedded-JSON) extraction found nothing at all.
+// -----------------------------------------------------------------------------
+
+function extractDataPriceAttribute(bounded: string, priceType: "finalPrice" | "oldPrice"): number | null {
+  // data-price-type and data-price-amount can appear in either attribute
+  // order on the same tag — two patterns, not one fragile any-order regex.
+  const patterns = [
+    new RegExp(`<[^>]*\\bdata-price-type\\s*=\\s*["']${priceType}["'][^>]*\\bdata-price-amount\\s*=\\s*["']([^"']+)["']`, "i"),
+    new RegExp(`<[^>]*\\bdata-price-amount\\s*=\\s*["']([^"']+)["'][^>]*\\bdata-price-type\\s*=\\s*["']${priceType}["']`, "i"),
+  ];
+
+  for (const pattern of patterns) {
+    const match = bounded.match(pattern);
+
+    if (match) {
+      const parsed = parseMoneyAmount(match[1]);
+
+      if (parsed !== null) {
+        return parsed;
       }
     }
   }
 
   return null;
+}
+
+interface PlatformPrices {
+  currentPrice: number | null;
+  referencePrice: number | null;
+  /** True when ANY data-price-type/data-price-amount markup matched, even if a specific price didn't parse — for diagnostics. */
+  matched: boolean;
+}
+
+/** Only worth calling when structured extraction found no current price at all — see this file's own CPU-hardening doc. */
+function extractPlatformPrices(html: string): PlatformPrices {
+  const bounded = boundedForFallbackScan(html);
+  const currentPrice = extractDataPriceAttribute(bounded, "finalPrice");
+  const referencePrice = extractDataPriceAttribute(bounded, "oldPrice");
+
+  return { currentPrice, referencePrice, matched: currentPrice !== null || referencePrice !== null };
 }
 
 /**
@@ -277,6 +419,8 @@ const GENERIC_REFERENCE_PRICE_KEYS = [
   "original_price",
   "wasPrice",
   "was_price",
+  "oldPrice",
+  "old_price",
   "strikePrice",
   "strikethroughPrice",
   "msrp",
@@ -476,6 +620,16 @@ export interface OfferFacts {
   /** Raw, un-normalized. */
   availability: string | null;
   priceFieldPresent: boolean;
+  /**
+   * Structured "was/list" price found on the SAME offer via
+   * `priceSpecification` (schema.org `UnitPriceSpecification` +
+   * `priceType`) — confirmed real-world pattern (production evidence: a
+   * WooCommerce/Yoast SEO Product schema with NO top-level `Offer.price` at
+   * all, only two `priceSpecification` entries, current then
+   * `priceType: "...ListPrice"`). Null when no such specification entry
+   * existed.
+   */
+  referencePrice: number | null;
 }
 
 /**
@@ -486,13 +640,21 @@ export interface OfferFacts {
  * price. When multiple offers have a parseable price, the first one wins
  * (a conservative, documented policy, not an attempt to guess "best" or
  * "in stock").
- */
-/**
+ *
+ * `price` prefers the top-level `Offer.price` field; when that is ABSENT
+ * (not merely unparseable — see production evidence above), it falls back
+ * to `priceSpecification`'s own non-list-typed entry — this is what fixes
+ * production's `currentPrice=null` on every inspected Senheng product: the
+ * Offer had `priceSpecification` but never a top-level `price` field at
+ * all, so the old code (which only ever read `offer.price`) always found
+ * nothing.
+ *
  * Exported for reuse by src/watcher/product-card-extractor.ts — the SAME
  * strict, single-vs-array-tolerant Offer price/availability parsing this
  * file's own single-product JSON-LD strategy uses, never a second,
  * independently-written price reader (task item 4's own "reuse existing
- * strict price parsing" instruction).
+ * strict price parsing" instruction). That module's own hub-page card
+ * extraction inherits this fix automatically.
  */
 export function extractOfferFacts(offersRaw: unknown): OfferFacts {
   const candidates = Array.isArray(offersRaw) ? offersRaw : [offersRaw];
@@ -501,6 +663,7 @@ export function extractOfferFacts(offersRaw: unknown): OfferFacts {
   let priceCurrency: string | null = null;
   let availability: string | null = null;
   let priceFieldPresent = false;
+  let referencePrice: number | null = null;
 
   for (const candidate of candidates) {
     if (candidate === null || typeof candidate !== "object") {
@@ -508,8 +671,10 @@ export function extractOfferFacts(offersRaw: unknown): OfferFacts {
     }
 
     const offer = candidate as Record<string, unknown>;
+    const hasPriceField = Object.prototype.hasOwnProperty.call(offer, "price");
+    const hasSpecificationField = "priceSpecification" in offer;
 
-    if (Object.prototype.hasOwnProperty.call(offer, "price")) {
+    if (hasPriceField || hasSpecificationField) {
       priceFieldPresent = true;
     }
 
@@ -519,6 +684,21 @@ export function extractOfferFacts(offersRaw: unknown): OfferFacts {
       if (parsed !== null) {
         price = parsed;
         priceCurrency = typeof offer.priceCurrency === "string" ? offer.priceCurrency.trim().toUpperCase() : null;
+      } else if (hasSpecificationField) {
+        const spec = findSpecificationPrice(offer.priceSpecification, false);
+
+        if (spec !== null) {
+          price = spec.price;
+          priceCurrency = spec.currency ?? priceCurrency;
+        }
+      }
+    }
+
+    if (referencePrice === null && hasSpecificationField) {
+      const spec = findSpecificationPrice(offer.priceSpecification, true);
+
+      if (spec !== null) {
+        referencePrice = spec.price;
       }
     }
 
@@ -527,7 +707,7 @@ export function extractOfferFacts(offersRaw: unknown): OfferFacts {
     }
   }
 
-  return { price, priceCurrency, availability, priceFieldPresent };
+  return { price, priceCurrency, availability, priceFieldPresent, referencePrice };
 }
 
 function extractBrandName(raw: unknown): string | null {
@@ -580,19 +760,27 @@ function extractStructuredProductId(raw: unknown): string | null {
   return trimmed.length > 0 && !/^https?:\/\//i.test(trimmed) ? trimmed : null;
 }
 
-function gatherJsonLdFacts(nodes: Array<Record<string, unknown>>, html: string): StrategyFacts | null {
+/**
+ * Accepts the offer facts ALREADY computed by the orchestration
+ * (extractProductFromHtml precomputes `extractOfferFacts(nodes[0].offers)`
+ * once, for both this strategy and price-extraction diagnostics — Step 0
+ * follow-up Part 10's "one-pass extraction", never a second, duplicate
+ * `extractOfferFacts` call for the same node).
+ */
+function gatherJsonLdFacts(nodes: Array<Record<string, unknown>>, offer: OfferFacts, html: string): StrategyFacts | null {
   if (nodes.length === 0) {
     return null;
   }
 
   const node = nodes[0];
-  const offer = extractOfferFacts(node.offers);
   const sku = typeof node.sku === "string" && node.sku.trim().length > 0 ? node.sku.trim() : null;
-  // Offer-scoped first (most specific to the actual current price), then
-  // the Product node itself (some feeds restate list/original price at the
-  // product level rather than per-offer) — both are the SAME node this
-  // strategy already trusts for title/price, never a page-wide scan.
-  const referencePrice = extractOfferReferencePrice(node.offers) ?? extractGenericReferencePriceFromObject(node);
+  // Precedence: the offer's own priceSpecification (explicit schema.org
+  // priceType, the confirmed real-world signal) first, then a generic
+  // named field on the offer, then the same generic field restated at the
+  // product-node level (some feeds put list/original price there instead)
+  // — all three read the SAME node this strategy already trusts for
+  // title/price, never a page-wide scan.
+  const referencePrice = offer.referencePrice ?? extractOfferReferencePrice(node.offers) ?? extractGenericReferencePriceFromObject(node);
 
   return {
     title: typeof node.name === "string" && node.name.trim().length > 0 ? node.name.trim() : null,
@@ -766,7 +954,22 @@ function gatherEmbeddedJsonFacts(html: string): StrategyFacts | null {
       continue;
     }
 
-    const priceKey = ["price", "current_price", "currentPrice"].find((key) => key in obj);
+    // Generic current-selling-price field names (Step 0 follow-up Part 5)
+    // — every retail platform's own name for "the price the customer
+    // actually pays right now", never an installment/monthly amount (those
+    // use their own distinct field names, e.g. "monthlyInstallment",
+    // never any of these).
+    const priceKey = [
+      "price",
+      "current_price",
+      "currentPrice",
+      "salePrice",
+      "sale_price",
+      "finalPrice",
+      "final_price",
+      "sellingPrice",
+      "selling_price",
+    ].find((key) => key in obj);
     const priceRaw = priceKey ? obj[priceKey] : undefined;
     const currentPrice = parseMoneyAmount(priceRaw);
     const availableRaw = obj.available;
@@ -850,6 +1053,13 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
   const reasons: string[] = [];
 
   const jsonLdProductNodes = findJsonLdProductNodes(html);
+  const firstJsonLdNode: Record<string, unknown> | undefined = jsonLdProductNodes[0];
+  const jsonLdOfferFound = firstJsonLdNode !== undefined && "offers" in firstJsonLdNode && firstJsonLdNode.offers != null;
+  // Computed ONCE regardless of which strategy ultimately wins the title —
+  // reused both by the json-ld strategy itself and by the price-extraction
+  // diagnostics below (Step 0 follow-up Part 10: never a second, duplicate
+  // extractOfferFacts call for the same node).
+  const jsonLdOfferFacts = firstJsonLdNode !== undefined ? extractOfferFacts(firstJsonLdNode.offers) : null;
 
   if (jsonLdProductNodes.length > 1) {
     reasons.push(`${jsonLdProductNodes.length} JSON-LD Product nodes found; using the first`);
@@ -860,21 +1070,38 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
   const pathname = safePathname(pageUrl);
   const strongProductUrl = pathname !== null && classifyPageUrl(pathname).pageType === "product";
 
-  const strategyChain: Array<{ method: ExtractionMethod; facts: StrategyFacts | null }> = [
-    { method: "json-ld", facts: gatherJsonLdFacts(jsonLdProductNodes, html) },
-    { method: "microdata", facts: gatherMicrodataFacts(html) },
-    { method: "meta", facts: gatherMetaFacts(html) },
-    { method: "embedded-json", facts: gatherEmbeddedJsonFacts(html) },
-    { method: "heuristic", facts: gatherHeuristicFacts(html) },
+  // LAZY strategy chain (Step 0 follow-up Part 9/10's own CPU-hardening
+  // requirement): each `gather` is only actually INVOKED if every
+  // higher-priority strategy before it failed to supply a title — the
+  // previous implementation built this as an array literal, which JS
+  // evaluates EAGERLY (every gather function ran on every extraction call,
+  // regardless of which one "won"), a real, previously undocumented cost
+  // on a 500-700KB+ document (5 full strategy passes instead of 1 in the
+  // common case where json-ld already has a title).
+  const strategyChain: Array<{ method: ExtractionMethod; gather: () => StrategyFacts | null }> = [
+    { method: "json-ld", gather: () => (jsonLdOfferFacts ? gatherJsonLdFacts(jsonLdProductNodes, jsonLdOfferFacts, html) : null) },
+    { method: "microdata", gather: () => gatherMicrodataFacts(html) },
+    { method: "meta", gather: () => gatherMetaFacts(html) },
+    { method: "embedded-json", gather: () => gatherEmbeddedJsonFacts(html) },
+    { method: "heuristic", gather: () => gatherHeuristicFacts(html) },
   ];
 
   let winningMethod: ExtractionMethod = "heuristic";
   let winning: StrategyFacts | null = null;
+  // Records which strategies were ACTUALLY invoked (lazy — see above) and
+  // what each returned, purely for price-extraction diagnostics below; a
+  // strategy below the winning one is simply absent from this map, never
+  // computed just to fill it in.
+  const attemptedFacts: Partial<Record<ExtractionMethod, StrategyFacts | null>> = {};
 
   for (const candidate of strategyChain) {
-    if (candidate.facts?.title) {
+    const facts = candidate.gather();
+
+    attemptedFacts[candidate.method] = facts;
+
+    if (facts?.title) {
       winningMethod = candidate.method;
-      winning = candidate.facts;
+      winning = facts;
       reasons.push(`Metadata sourced from the "${candidate.method}" strategy`);
       break;
     }
@@ -917,15 +1144,32 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
   reasons.push(sku ? "Identity: retailer SKU" : structuredId ? "Identity: structured productID" : "Identity: normalized canonical URL fallback");
 
   // Structured evidence (the SAME node/object that supplied currentPrice)
-  // is preferred over a page-wide raw-HTML scan — see StrategyFacts.
-  // referencePrice's own doc. The raw-HTML fallback still runs when
-  // structured data had nothing, so a page relying purely on `<del>`/`<s>`/
-  // was-price markup keeps working exactly as before.
+  // is preferred over the generic platform-markup scan, which is in turn
+  // preferred over a page-wide raw-HTML scan — each fallback strictly
+  // LESS product-scoped than the one before it. Fallbacks are only ever
+  // attempted (bounded — see MAX_FALLBACK_SCAN_LENGTH) when structured
+  // extraction left a genuine gap, never unconditionally (Step 0 follow-up
+  // Part 9/10's own CPU-hardening requirement).
+  const structuredCurrentPrice = winning?.currentPrice ?? null;
   const structuredReferencePrice = winning?.referencePrice ?? null;
-  const referencePrice = structuredReferencePrice ?? extractReferencePrice(html);
+  const needsFallback = structuredCurrentPrice === null || structuredReferencePrice === null;
+  const platformPrices = needsFallback ? extractPlatformPrices(html) : { currentPrice: null, referencePrice: null, matched: false };
+  const htmlReference =
+    structuredReferencePrice === null && platformPrices.referencePrice === null
+      ? extractReferencePrice(html)
+      : { price: null, blockMatched: false };
+
+  const currentPrice = structuredCurrentPrice ?? platformPrices.currentPrice;
+  const referencePrice = structuredReferencePrice ?? platformPrices.referencePrice ?? htmlReference.price;
+
+  if (structuredCurrentPrice === null && platformPrices.currentPrice !== null) {
+    reasons.push("Current price found via generic platform price markup (data-price-type=finalPrice)");
+  }
 
   if (structuredReferencePrice !== null) {
     reasons.push("Reference price found via structured product data (offer/embedded-JSON original-price field)");
+  } else if (platformPrices.referencePrice !== null) {
+    reasons.push("Reference price found via generic platform price markup (data-price-type=oldPrice)");
   } else if (referencePrice !== null) {
     reasons.push("Reference price found via <del>/<s>/explicit was-price marker");
   }
@@ -933,14 +1177,23 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
   const currency = winning?.currency ?? DEFAULT_CURRENCY;
 
   const price = assessPriceObservability({
-    currentPrice: winning?.currentPrice ?? null,
-    priceFieldPresentButUnparseable: winning?.priceFieldPresentButUnparseable ?? false,
+    currentPrice,
+    priceFieldPresentButUnparseable: currentPrice === null && (winning?.priceFieldPresentButUnparseable ?? false),
     referencePrice,
     currency,
     availability,
   });
 
   reasons.push(price.priceReason);
+
+  const priceSignals: PriceExtractionSignals = {
+    jsonLdProductFound: jsonLdProductNodes.length > 0,
+    jsonLdOfferFound,
+    offerPriceFound: jsonLdOfferFacts !== null && (jsonLdOfferFacts.price !== null || jsonLdOfferFacts.referencePrice !== null),
+    metaPriceFound: (attemptedFacts.meta?.currentPrice ?? null) !== null,
+    platformPriceFound: platformPrices.matched,
+    htmlPriceBlockFound: htmlReference.blockMatched,
+  };
 
   const item: RetailerCatalogItem = {
     externalProductId: identity,
@@ -956,5 +1209,5 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
     extractionMethod: winningMethod,
   };
 
-  return { item, confirmation, price, reasons };
+  return { item, confirmation, price, reasons, priceSignals };
 }

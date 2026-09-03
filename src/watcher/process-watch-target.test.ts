@@ -554,3 +554,84 @@ describe("processOneWatchTarget — full pre-AI pipeline reaches the DealVerifie
     expect(result.aiVerifierVerified).toBe(1);
   });
 });
+
+describe("processOneWatchTarget — availability precedence (currentPrice=null diagnosis follow-up Part 8/17 fixture G)", () => {
+  it("rejects a definitively out-of-stock candidate as UNAVAILABLE before any AI/deal math, even with a real qualifying price drop", async () => {
+    const url = "https://www.example.com/product/samsung-tv";
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: [url],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    inspectCandidateProductPageMock.mockResolvedValue(
+      candidate({ currentPrice: 89, referencePrice: 129, availability: "out_of_stock" })
+    );
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.candidatesFilteredOut).toBe(1);
+    expect(result.filterUnavailable).toBe(1);
+    expect(result.aiVerifierCalls).toBe(0);
+    expect(createVerifiedWebsiteDealCandidateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("processOneWatchTarget — bounded per-tick detail-inspection work budget (CPU-limit hardening follow-up Part 13/15/19)", () => {
+  it("stops fetching detail pages once the shared budget is exhausted, defers the rest, prioritizes active/candidate-status periodic candidates for the remaining slots, and never throws", async () => {
+    const deltaUrls = Array.from({ length: 5 }, (_, i) => `https://www.example.com/product/delta-${i}`);
+
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 8,
+      newUrls: deltaUrls,
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      recheckCandidate("https://www.example.com/product/periodic-priority", { hasPriorityDealStatus: true }),
+      recheckCandidate("https://www.example.com/product/periodic-normal-1"),
+      recheckCandidate("https://www.example.com/product/periodic-normal-2"),
+    ]);
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ currentPrice: 89, referencePrice: 129 }));
+
+    // 5 delta + 3 periodic = 8 candidates selected this target alone,
+    // exceeding MAX_PRODUCT_DETAIL_INSPECTIONS_PER_TICK (6) on its own —
+    // no need for multiple targets to exercise the budget.
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    // Exactly 6 real detail-page fetches happened — the budget ceiling,
+    // never more.
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(6);
+    // All 5 delta URLs got their slot first (changed/new priority).
+    for (const url of deltaUrls) {
+      expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, CONTEXT, WATCH_URL);
+    }
+    // The ONE remaining slot went to the active/candidate-status periodic
+    // candidate, never an ordinary cold periodic one.
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(
+      "https://www.example.com/product/periodic-priority",
+      CONTEXT,
+      WATCH_URL
+    );
+    expect(inspectCandidateProductPageMock).not.toHaveBeenCalledWith(
+      "https://www.example.com/product/periodic-normal-1",
+      CONTEXT,
+      WATCH_URL
+    );
+    expect(inspectCandidateProductPageMock).not.toHaveBeenCalledWith(
+      "https://www.example.com/product/periodic-normal-2",
+      CONTEXT,
+      WATCH_URL
+    );
+
+    // The 2 remaining periodic candidates are deferred, never lost.
+    expect(result.detailInspectionsDeferred).toBe(2);
+    expect(result.candidatesInspected).toBe(6);
+  });
+});
