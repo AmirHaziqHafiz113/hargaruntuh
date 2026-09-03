@@ -11,22 +11,23 @@
  * have sent) last time" and skip the AI call entirely when they are
  * byte-identical.
  *
- * IMPORTANT — current limitation (see the Step 1 final report's Part 9/19
- * for the full audit): `currentPriceEvidence`/`referencePriceEvidence` and
- * `previousObservedPrice` are accepted here so the fingerprint's SHAPE
- * matches the full conceptual fact set the task specifies, but no existing
- * database column persists a PRIOR tick's evidence-type/previousObservedPrice
- * pairing — only `listings.current_price`/`original_price`/`stock_status`
- * are actually read back across ticks (known-listing-prices.ts's
- * loadKnownListingFacts). The caller (process-watch-target.ts) therefore
- * passes the SAME evidence-type/previousObservedPrice values on both the
- * "old" and "new" side of a comparison — those two fields can never be
- * what makes two fingerprints differ today; only currentPrice/
- * referencePrice/availability (the columns actually persisted) can. This
- * is a deliberate, honest simplification, not a bug: verdict-aware retry
- * persistence (Part 9/10's full ask) needs a JSONB column that does not
- * exist yet on any of products/listings/price_history, and per Part 9's
- * own instruction this code does not silently add one.
+ * RESOLVED (Verifier-hardening follow-up 2): earlier revisions of this
+ * pipeline had no place to persist a fingerprint across ticks, so the
+ * "unchanged" comparison had to be approximated from the scalar
+ * `listings.current_price`/`original_price`/`stock_status` columns alone —
+ * meaning the evidence-TYPE dimension (currentPriceEvidence/
+ * referencePriceEvidence) could never actually make two fingerprints
+ * differ. That gap is closed: `listings.ai_verification.fingerprint`
+ * (0024_listings_ai_verification.sql, src/deals/ai-verification-state.ts)
+ * now persists the EXACT fingerprint a verify() call was based on,
+ * including evidence type, so createVerifiedWebsiteDealCandidate() (src/
+ * deals/website-candidate.ts) can compare "the fingerprint I'd compute
+ * right now" against "the one already on file" precisely — an evidence-type
+ * change alone (e.g. HTML_STRIKETHROUGH_PRICE -> SCHEMA_ORG_LIST_PRICE at
+ * identical prices) now correctly makes an already-VERIFIED listing
+ * eligible again. The scalar price columns remain factual storage only,
+ * never part of AI-verifier dedupe (see ai-verification-state.ts's own
+ * "source of truth" doc).
  */
 
 import type { AvailabilityStatus, CurrentPriceEvidence, ReferencePriceEvidence } from "@/ingestion/adapters/web-crawl/types";

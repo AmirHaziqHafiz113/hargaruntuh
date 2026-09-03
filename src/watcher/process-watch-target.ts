@@ -100,6 +100,22 @@ export interface ProcessWatchTargetResult {
   aiVerifierSkippedUnchanged: number;
   /** Verifier-hardening follow-up 2 — same fingerprint, a non-VERIFIED verdict's retry cooldown has not yet elapsed. Distinct from aiVerifierSkippedUnchanged: this one WILL eventually re-reach AI (once nextEligibleAt passes, or the fingerprint changes), that one never will until the facts themselves change. */
   aiVerifierRetryDeferred: number;
+  /**
+   * Production-diagnosis follow-up (post-filter visibility gap) — every
+   * OTHER real early-return createVerifiedWebsiteDealCandidate() can report
+   * for a filter-PASSING candidate, so a silent gap here is never invisible
+   * again the way it was before this counter existed. See src/deals/
+   * website-candidate.ts's CreateVerifiedWebsiteDealCandidateResult for the
+   * exact taxonomy these four mirror.
+   */
+  /** A filter-passing candidate whose extraction/normalization/validation never produced an ingestible NormalizedListing at all (`status: "no_listing"`). */
+  noIngestibleListing: number;
+  /** handOffDealWatchCandidates() reported zero items processed (`status: "ingestion_failed"`). */
+  factualIngestionFailed: number;
+  /** The just-ingested listing could not be found by its own product URL (`status: "listing_lookup_failed"`). */
+  listingLookupFailed: number;
+  /** VERIFIED, but the existing deal for this listing is manually managed — a real AI call happened (counted in aiVerifierCalls/aiVerifierVerified too) but the verdict was discarded, never overwriting manual ownership (`status: "manual_takeover"`). */
+  manualTakeover: number;
   /** Website deal candidates created/refreshed this pass (Part 32: dealCandidatesCreated). */
   dealCandidatesCreated: number;
   /** Part 21/23/32: existing candidate/active deals expired this pass because a fresh detail-page observation no longer supports them (e.g. price recovered) — purely deterministic, never from a fetch failure. */
@@ -125,6 +141,10 @@ function emptyResult(checkResult: WatchPageCheckResult): ProcessWatchTargetResul
     aiVerifierUnavailable: 0,
     aiVerifierSkippedUnchanged: 0,
     aiVerifierRetryDeferred: 0,
+    noIngestibleListing: 0,
+    factualIngestionFailed: 0,
+    listingLookupFailed: 0,
+    manualTakeover: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
   };
@@ -226,7 +246,8 @@ async function inspectFilterVerifyAndCreate(
   sampleBudget: DebugSampleBudget,
   noPriceSampleBudget: DebugSampleBudget,
   detailInspectionBudget: DetailInspectionBudget,
-  verifierDecisionBudget: DebugSampleBudget
+  verifierDecisionBudget: DebugSampleBudget,
+  preCallExitBudget: DebugSampleBudget
 ): Promise<void> {
   if (!detailInspectionBudget.canInspect()) {
     result.detailInspectionsDeferred += 1;
@@ -285,21 +306,23 @@ async function inspectFilterVerifyAndCreate(
     return;
   }
 
-  if (!candidate.listing) {
-    // A trustworthy discount SIGNAL but no valid, price-observable
-    // NormalizedListing to actually ingest — nothing safe to hand off, and
-    // nothing worth spending an AI call verifying either.
-    return;
-  }
-
+  // Production-diagnosis follow-up: this module used to short-circuit here
+  // with `if (!candidate.listing) return;` — a SILENT drop with no counter
+  // and no log, indistinguishable in the tick summary from "nothing to do".
+  // createVerifiedWebsiteDealCandidate() already has the identical guard
+  // internally (returning `status: "no_listing"`), so removing the
+  // duplicate here does not change WHAT happens to a listing-less
+  // candidate — it only means the outcome is now real, tallied, observable
+  // data instead of disappearing before it could ever be counted.
+  //
   // Verifier-hardening follow-up 2: this module no longer decides AI
   // eligibility itself — createVerifiedWebsiteDealCandidate() does, against
   // the persisted listings.ai_verification state (the source of truth for
   // "has this exact evidence already been verified", never the scalar
   // current_price/original_price/stock_status columns — see
-  // src/deals/ai-verification-state.ts's own doc). Every filter-passing
-  // candidate with a listing reaches it; the returned status says whether a
-  // real AI call happened, was skipped, or was deferred.
+  // src/deals/ai-verification-state.ts's own doc). EVERY filter-passing
+  // candidate reaches it now; the returned status says whether a real AI
+  // call happened, was skipped, was deferred, or never got that far at all.
   const outcome = await createVerifiedWebsiteDealCandidate({
     candidate,
     context,
@@ -311,6 +334,7 @@ async function inspectFilterVerifyAndCreate(
     retailerDisplayedDiscountPercent: null,
     verifier,
     verifierDecisionBudget,
+    preCallExitBudget,
   });
 
   switch (outcome.status) {
@@ -353,9 +377,23 @@ async function inspectFilterVerifyAndCreate(
       // this listing WILL become eligible again once nextEligibleAt passes.
       result.aiVerifierRetryDeferred += 1;
       break;
-    default:
-      // no_listing / manual_takeover / ingestion_failed / listing_lookup_failed —
-      // none of these are AI-verdict outcomes; nothing further to tally.
+    case "manual_takeover":
+      // A real verify() call DID happen (VERIFIED, sufficient confidence) —
+      // it is the deal-row write that was refused, not the AI call, so this
+      // still counts toward aiVerifierCalls/aiVerifierVerified same as
+      // candidate_upserted/active_refreshed, plus its own reason counter.
+      result.aiVerifierCalls += 1;
+      result.aiVerifierVerified += 1;
+      result.manualTakeover += 1;
+      break;
+    case "no_listing":
+      result.noIngestibleListing += 1;
+      break;
+    case "ingestion_failed":
+      result.factualIngestionFailed += 1;
+      break;
+    case "listing_lookup_failed":
+      result.listingLookupFailed += 1;
       break;
   }
 }
@@ -375,7 +413,9 @@ export async function processOneWatchTarget(
   noPriceSampleBudget: DebugSampleBudget = createDebugSampleBudget(),
   detailInspectionBudget: DetailInspectionBudget = createDetailInspectionBudget(),
   /** Bounded "[deal-verifier] decision" sample budget (observability follow-up Part 2) — same "shared across a tick, defaults to a fresh per-call instance" posture as the other budgets above. */
-  verifierDecisionBudget: DebugSampleBudget = createDebugSampleBudget()
+  verifierDecisionBudget: DebugSampleBudget = createDebugSampleBudget(),
+  /** Bounded "[deal-verifier] pre-call-exit" sample budget (production-diagnosis follow-up) — same posture as the other budgets above. */
+  preCallExitBudget: DebugSampleBudget = createDebugSampleBudget()
 ): Promise<ProcessWatchTargetResult> {
   const checkResult = await checkDealWatchPage(context, target);
   const result = emptyResult(checkResult);
@@ -443,7 +483,8 @@ export async function processOneWatchTarget(
       sampleBudget,
       noPriceSampleBudget,
       detailInspectionBudget,
-      verifierDecisionBudget
+      verifierDecisionBudget,
+      preCallExitBudget
     );
   }
 
@@ -459,7 +500,8 @@ export async function processOneWatchTarget(
       sampleBudget,
       noPriceSampleBudget,
       detailInspectionBudget,
-      verifierDecisionBudget
+      verifierDecisionBudget,
+      preCallExitBudget
     );
   }
 

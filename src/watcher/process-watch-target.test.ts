@@ -289,7 +289,7 @@ describe("processOneWatchTarget — AI verifier gate (Step 1 Part 6/8)", () => {
     expect(result.aiVerifierUnavailable).toBe(1);
   });
 
-  it("never calls the verifier pipeline when the candidate has no ingestible listing", async () => {
+  it("still calls createVerifiedWebsiteDealCandidate for a candidate with no ingestible listing — its own internal no_listing guard is the single source of truth (production-diagnosis follow-up: no silent, uncounted pre-check here anymore)", async () => {
     checkDealWatchPageMock.mockResolvedValue({
       status: "changed",
       watchUrl: WATCH_URL,
@@ -300,10 +300,14 @@ describe("processOneWatchTarget — AI verifier gate (Step 1 Part 6/8)", () => {
       removedUrls: [],
     });
     inspectCandidateProductPageMock.mockResolvedValue(candidate({ listing: null }));
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "no_listing" });
 
-    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
 
-    expect(createVerifiedWebsiteDealCandidateMock).not.toHaveBeenCalled();
+    expect(createVerifiedWebsiteDealCandidateMock).toHaveBeenCalledTimes(1);
+    expect(result.noIngestibleListing).toBe(1);
+    expect(result.aiVerifierCalls).toBe(0);
+    expect(result.dealCandidatesCreated).toBe(0);
   });
 });
 

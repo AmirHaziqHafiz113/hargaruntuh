@@ -674,3 +674,143 @@ describe("createVerifiedWebsiteDealCandidate — ingestion/lookup failure handli
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
   });
 });
+
+// -----------------------------------------------------------------------------
+// Production-diagnosis follow-up — post-filter visibility gap
+// -----------------------------------------------------------------------------
+// Real production showed candidatesInspected=3 filteredOut=0 with EVERY
+// AI-verifier counter (including aiVerifierSkippedUnchanged) at zero — proof
+// that the pipeline was silently dropping filter-passing candidates
+// somewhere between passesCheapDealFilter() and DealVerifier.verify(),
+// before any counter could ever see them. Root cause: process-watch-
+// target.ts had its OWN `if (!candidate.listing) return;` pre-check (now
+// removed — this function's identical internal guard is the single source
+// of truth) and the switch statement's `default: break` silently swallowed
+// no_listing/manual_takeover/ingestion_failed/listing_lookup_failed. Both
+// are fixed; these tests prove createVerifiedWebsiteDealCandidate's own
+// return status is now the complete, observable taxonomy.
+
+describe("Test 10 (production regression) — existing listing with ai_verification={} is immediately eligible", () => {
+  it("current=3199/original=4999/ai_verification={} (parsed as null) + same observed facts -> DealVerifier IS called, never treated as already-verified merely because price columns match", async () => {
+    // findListingForAiVerificationMock already defaults (beforeEach) to
+    // { id: "listing-1", aiVerification: null } — exactly what
+    // parseAiVerificationState({}) resolves to for a pre-migration listing
+    // whose column just received its '{}'::jsonb default.
+    const candidate = makeCandidate({
+      currentPrice: 3199,
+      referencePrice: 4999,
+      currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+      referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
+    });
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier });
+
+    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledTimes(1);
+    expect(findListingForAiVerificationMock).toHaveBeenCalledWith(LISTING.productUrl);
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("candidate_upserted");
+  });
+});
+
+describe("Production-diagnosis follow-up — bounded [deal-verifier] pre-call-exit sample", () => {
+  it("logs pre-call-exit for no_listing (before ingestion, before any listing/fingerprint exists)", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const preCallExitBudget = { canSample: () => true, recordSample: vi.fn() };
+    const verifier: DealVerifier = { verify: vi.fn() };
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate({ listing: null }), verifier, preCallExitBudget });
+
+    expect(result).toEqual({ status: "no_listing" });
+    expect(logSpy).toHaveBeenCalledWith(
+      "[deal-verifier] pre-call-exit",
+      expect.objectContaining({ status: "no_listing", listingIdPresent: false, aiVerificationStatePresent: false, fingerprintChanged: null })
+    );
+    expect(preCallExitBudget.recordSample).toHaveBeenCalledTimes(1);
+    expect(verifier.verify).not.toHaveBeenCalled();
+
+    logSpy.mockRestore();
+  });
+
+  it("logs pre-call-exit for ingestion_failed", async () => {
+    handOffDealWatchCandidatesMock.mockResolvedValue({ runId: "run-1", sourceSlug: "senheng-my", status: "failed", received: 1, processed: 0, created: 0, updated: 0, rejected: 1, errorCount: 1, errors: [] });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const preCallExitBudget = { canSample: () => true, recordSample: vi.fn() };
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier: fakeVerifier({ status: "not_configured" }), preCallExitBudget });
+
+    expect(logSpy).toHaveBeenCalledWith("[deal-verifier] pre-call-exit", expect.objectContaining({ status: "ingestion_failed", listingIdPresent: false }));
+
+    logSpy.mockRestore();
+  });
+
+  it("logs pre-call-exit for listing_lookup_failed", async () => {
+    findListingForAiVerificationMock.mockResolvedValue(null);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const preCallExitBudget = { canSample: () => true, recordSample: vi.fn() };
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier: fakeVerifier({ status: "not_configured" }), preCallExitBudget });
+
+    expect(logSpy).toHaveBeenCalledWith("[deal-verifier] pre-call-exit", expect.objectContaining({ status: "listing_lookup_failed", listingIdPresent: false }));
+
+    logSpy.mockRestore();
+  });
+
+  it("logs pre-call-exit for skipped_unchanged with listingIdPresent=true and aiVerificationStatePresent=true", async () => {
+    const candidate = makeCandidate();
+    const fp = fingerprintFor(candidate, "RETAILER_REFERENCE");
+
+    findListingForAiVerificationMock.mockResolvedValue({
+      id: "listing-1",
+      aiVerification: { version: 1, fingerprint: fp, verdict: "VERIFIED", confidence: 95, reason: "ok", verifiedAt: T0.toISOString(), nextEligibleAt: null, provider: "deepseek", model: "x" },
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const preCallExitBudget = { canSample: () => true, recordSample: vi.fn() };
+    const neverCalled: DealVerifier = { verify: vi.fn() };
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate, verifier: neverCalled, preCallExitBudget, now: new Date(T0.getTime() + 1000) });
+
+    expect(logSpy).toHaveBeenCalledWith(
+      "[deal-verifier] pre-call-exit",
+      expect.objectContaining({ status: "skipped_unchanged", listingIdPresent: true, aiVerificationStatePresent: true, fingerprintChanged: false })
+    );
+
+    logSpy.mockRestore();
+  });
+
+  it("never logs when the budget is exhausted, and omitting the budget never throws", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const exhausted = { canSample: () => false, recordSample: vi.fn() };
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate({ listing: null }), verifier: fakeVerifier({ status: "not_configured" }), preCallExitBudget: exhausted });
+    expect(logSpy).not.toHaveBeenCalledWith("[deal-verifier] pre-call-exit", expect.anything());
+    expect(exhausted.recordSample).not.toHaveBeenCalled();
+
+    await expect(
+      createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate({ listing: null }), verifier: fakeVerifier({ status: "not_configured" }) })
+    ).resolves.toEqual({ status: "no_listing" });
+
+    logSpy.mockRestore();
+  });
+});
+
+describe("Production-diagnosis follow-up — manual_takeover still counts as a real AI call", () => {
+  it("calls the verifier (VERIFIED) but discards the result for a manually-managed deal", async () => {
+    findExistingDealMock.mockResolvedValue({ id: "deal-manual", status: "active", startsAt: "2026-01-01T00:00:00.000Z", managementSource: "manual" });
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
+
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ status: "manual_takeover" });
+    expect(saveListingAiVerificationMock).toHaveBeenCalledWith("listing-1", expect.objectContaining({ verdict: "VERIFIED" }));
+  });
+});

@@ -65,7 +65,7 @@ import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerpr
 import type { DebugSampleBudget } from "@/watcher/debug-sample-budget";
 import type { DealJudgeEventType } from "@/watcher/types";
 
-import { buildAiVerificationState, evaluateAiVerifierEligibility, type AiVerifierPersistedVerdict } from "./ai-verification-state";
+import { buildAiVerificationState, evaluateAiVerifierEligibility, type AiVerificationState, type AiVerifierPersistedVerdict } from "./ai-verification-state";
 import { DEAL_ALGORITHM_VERSION } from "./config";
 import { expireDeal, findExistingDeal, upsertQualifyingDeal } from "./repository";
 import { findListingForAiVerification, findListingIdByProductUrl, patchDealReason, refreshDealFacts, saveListingAiVerification } from "./website-repository";
@@ -85,8 +85,10 @@ export interface CreateVerifiedWebsiteDealCandidateInput {
   /** The card-local "-NN%" badge shown on the deal hub itself, when available — a retailer CLAIM, optional context only. */
   retailerDisplayedDiscountPercent: number | null;
   verifier: DealVerifier;
-  /** Bounded "[deal-verifier] decision"/"[deal-verifier] deferred" sample budget, shared across a whole tick (verifier-observability follow-up, Part 2) — at most a few real log lines per tick, never one per candidate. Optional: omitted means nothing is ever logged (existing tests/callers that never pass one keep identical behavior). */
+  /** Bounded "[deal-verifier] decision" sample budget, shared across a whole tick (verifier-observability follow-up, Part 2) — at most a few real log lines per tick, never one per candidate. Optional: omitted means nothing is ever logged (existing tests/callers that never pass one keep identical behavior). */
   verifierDecisionBudget?: DebugSampleBudget;
+  /** Bounded "[deal-verifier] pre-call-exit" sample budget (production-diagnosis follow-up, Part 4) — separate from verifierDecisionBudget: this one samples candidates that PASSED the cheap filter but never reached (or never needed) a real verify() call at all. Optional: omitted means nothing is ever logged. */
+  preCallExitBudget?: DebugSampleBudget;
   /** Injectable for deterministic cooldown tests; defaults to the real wall clock. */
   now?: Date;
 }
@@ -129,9 +131,35 @@ function logVerifierDecisionSample(
   });
 }
 
-/** Bounded, SAFE sample of one deferred (cooldown-blocked) decision — no raw state blob, just enough to see WHY nothing happened this tick. */
-function logVerifierDeferredSample(candidate: WatchProductCandidate, verdict: AiVerifierPersistedVerdict, nextEligibleAt: string): void {
-  console.log("[deal-verifier] deferred", { title: candidate.title, verdict, nextEligibleAt });
+/**
+ * Bounded, SAFE sample of one candidate that PASSED the cheap deterministic
+ * filter but never reached (or never needed) a real DealVerifier.verify()
+ * call this tick (production-diagnosis follow-up, Part 4) — covers every
+ * early-return status in this file EXCEPT manual_takeover (which happens
+ * AFTER a real verify() call already logged via logVerifierDecisionSample
+ * above, so it is not a "pre-call" exit at all). Bounded product facts
+ * only, never raw HTML/the full ai_verification JSON/secrets/cookies/
+ * headers.
+ */
+function logPreCallExitSample(
+  candidate: WatchProductCandidate,
+  status: string,
+  listingIdPresent: boolean,
+  priorState: AiVerificationState | null,
+  fingerprint: string | null,
+  nextEligibleAt: string | null
+): void {
+  console.log("[deal-verifier] pre-call-exit", {
+    title: candidate.title,
+    url: candidate.productUrl,
+    currentPrice: candidate.currentPrice,
+    referencePrice: candidate.referencePrice,
+    status,
+    listingIdPresent,
+    aiVerificationStatePresent: priorState !== null,
+    fingerprintChanged: priorState !== null && fingerprint !== null ? fingerprint !== priorState.fingerprint : null,
+    nextEligibleAt,
+  });
 }
 
 function deriveEventType(existingDealFound: boolean, previousObservedPrice: number | null): DealJudgeEventType {
@@ -149,6 +177,11 @@ export async function createVerifiedWebsiteDealCandidate(
   const now = input.now ?? new Date();
 
   if (!candidate.listing || candidate.currentPrice === null) {
+    if (input.preCallExitBudget?.canSample()) {
+      logPreCallExitSample(candidate, "no_listing", false, null, null, null);
+      input.preCallExitBudget.recordSample();
+    }
+
     return { status: "no_listing" };
   }
 
@@ -163,6 +196,11 @@ export async function createVerifiedWebsiteDealCandidate(
   const ingestionResult = await handOffDealWatchCandidates({ sourceSlug: input.context.sourceSlug }, [candidate.listing]);
 
   if (!ingestionResult || ingestionResult.processed === 0) {
+    if (input.preCallExitBudget?.canSample()) {
+      logPreCallExitSample(candidate, "ingestion_failed", false, null, null, null);
+      input.preCallExitBudget.recordSample();
+    }
+
     return { status: "ingestion_failed" };
   }
 
@@ -174,6 +212,11 @@ export async function createVerifiedWebsiteDealCandidate(
   const listing = await findListingForAiVerification(candidate.productUrl);
 
   if (!listing) {
+    if (input.preCallExitBudget?.canSample()) {
+      logPreCallExitSample(candidate, "listing_lookup_failed", false, null, null, null);
+      input.preCallExitBudget.recordSample();
+    }
+
     return { status: "listing_lookup_failed" };
   }
 
@@ -204,12 +247,17 @@ export async function createVerifiedWebsiteDealCandidate(
 
   if (!eligibility.eligible) {
     if (eligibility.reason === "skip_verified") {
+      if (input.preCallExitBudget?.canSample()) {
+        logPreCallExitSample(candidate, "skipped_unchanged", true, priorState, fingerprint, null);
+        input.preCallExitBudget.recordSample();
+      }
+
       return { status: "skipped_unchanged" };
     }
 
-    if (input.verifierDecisionBudget?.canSample() && priorState) {
-      logVerifierDeferredSample(candidate, priorState.verdict, eligibility.nextEligibleAt ?? "");
-      input.verifierDecisionBudget.recordSample();
+    if (input.preCallExitBudget?.canSample()) {
+      logPreCallExitSample(candidate, "retry_deferred", true, priorState, fingerprint, eligibility.nextEligibleAt);
+      input.preCallExitBudget.recordSample();
     }
 
     return { status: "retry_deferred", nextEligibleAt: eligibility.nextEligibleAt ?? now.toISOString() };

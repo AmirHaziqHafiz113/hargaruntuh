@@ -28,6 +28,11 @@ function outcome(overrides: Partial<DealWatchTargetOutcome> = {}): DealWatchTarg
     aiVerifierInvalid: 0,
     aiVerifierUnavailable: 0,
     aiVerifierSkippedUnchanged: 0,
+    aiVerifierRetryDeferred: 0,
+    noIngestibleListing: 0,
+    factualIngestionFailed: 0,
+    listingLookupFailed: 0,
+    manualTakeover: 0,
     dealCandidatesCreated: 1,
     dealsExpired: 0,
     durationMs: 734,
@@ -71,6 +76,11 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
     expect(line).toContain("aiVerifierInvalid=0");
     expect(line).toContain("aiVerifierUnavailable=0");
     expect(line).toContain("aiVerifierSkippedUnchanged=0");
+    expect(line).toContain("aiVerifierRetryDeferred=0");
+    expect(line).toContain("noIngestibleListing=0");
+    expect(line).toContain("factualIngestionFailed=0");
+    expect(line).toContain("listingLookupFailed=0");
+    expect(line).toContain("manualTakeover=0");
     expect(line).toContain("dealCandidatesCreated=1");
     expect(line).toContain("dealsExpired=0");
     expect(line).toContain("durationMs=734");
@@ -119,6 +129,21 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
 
     expect(line.includes("\n")).toBe(false);
   });
+
+  it("(production-diagnosis follow-up, Test 11) reports aiVerifierRetryDeferred — the field the real production tick summary was missing entirely", () => {
+    const line = formatDealWatchTargetLogLine(outcome({ aiVerifierCalls: 0, aiVerifierRetryDeferred: 1 }));
+
+    expect(line).toContain("aiVerifierRetryDeferred=1");
+  });
+
+  it("reports the post-filter visibility counters even when zero — no silent, uncounted early exit", () => {
+    const line = formatDealWatchTargetLogLine(outcome({ noIngestibleListing: 1, factualIngestionFailed: 1, listingLookupFailed: 1, manualTakeover: 1 }));
+
+    expect(line).toContain("noIngestibleListing=1");
+    expect(line).toContain("factualIngestionFailed=1");
+    expect(line).toContain("listingLookupFailed=1");
+    expect(line).toContain("manualTakeover=1");
+  });
 });
 
 describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () => {
@@ -151,6 +176,11 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
       aiVerifierInvalid: 0,
       aiVerifierUnavailable: 0,
       aiVerifierSkippedUnchanged: 0,
+      aiVerifierRetryDeferred: 1,
+      noIngestibleListing: 0,
+      factualIngestionFailed: 0,
+      listingLookupFailed: 0,
+      manualTakeover: 0,
       dealCandidatesCreated: 1,
       dealsExpired: 0,
       results: [],
@@ -166,6 +196,7 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
     expect(line).toContain("detailInspectionsDeferred=0");
     expect(line).toContain("workBudgetReached=false");
     expect(line).toContain("aiVerifierCalls=2");
+    expect(line).toContain("aiVerifierRetryDeferred=1");
     expect(line).toContain("dealCandidatesCreated=1");
     expect(line).toContain("dealsExpired=0");
   });

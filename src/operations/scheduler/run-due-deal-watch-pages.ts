@@ -90,6 +90,13 @@ export interface DealWatchTargetOutcome {
   aiVerifierUnavailable: number;
   /** Verifier-hardening follow-up Part 6/14 — see process-watch-target.ts's own doc. */
   aiVerifierSkippedUnchanged: number;
+  /** Verifier-hardening follow-up 2 — see process-watch-target.ts's own doc. */
+  aiVerifierRetryDeferred: number;
+  /** Production-diagnosis follow-up (post-filter visibility gap) — see process-watch-target.ts's ProcessWatchTargetResult for exactly what each counts. */
+  noIngestibleListing: number;
+  factualIngestionFailed: number;
+  listingLookupFailed: number;
+  manualTakeover: number;
   dealCandidatesCreated: number;
   /** Part 21/23/32: existing candidate/active deals expired this check because a fresh detail-page observation no longer supported them. */
   dealsExpired: number;
@@ -129,6 +136,13 @@ export interface DealWatchTickSummary {
   aiVerifierUnavailable: number;
   /** Verifier-hardening follow-up Part 6/14 — see process-watch-target.ts's own doc. */
   aiVerifierSkippedUnchanged: number;
+  /** Verifier-hardening follow-up 2 — see process-watch-target.ts's own doc. */
+  aiVerifierRetryDeferred: number;
+  /** Production-diagnosis follow-up (post-filter visibility gap) — see process-watch-target.ts's ProcessWatchTargetResult for exactly what each counts. */
+  noIngestibleListing: number;
+  factualIngestionFailed: number;
+  listingLookupFailed: number;
+  manualTakeover: number;
   dealCandidatesCreated: number;
   dealsExpired: number;
   results: DealWatchTargetOutcome[];
@@ -161,6 +175,11 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
     aiVerifierInvalid: 0,
     aiVerifierUnavailable: 0,
     aiVerifierSkippedUnchanged: 0,
+    aiVerifierRetryDeferred: 0,
+    noIngestibleListing: 0,
+    factualIngestionFailed: 0,
+    listingLookupFailed: 0,
+    manualTakeover: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
     durationMs,
@@ -173,7 +192,8 @@ async function processDueTarget(
   sampleBudget: DebugSampleBudget,
   noPriceSampleBudget: DebugSampleBudget,
   detailInspectionBudget: DetailInspectionBudget,
-  verifierDecisionBudget: DebugSampleBudget
+  verifierDecisionBudget: DebugSampleBudget,
+  preCallExitBudget: DebugSampleBudget
 ): Promise<DealWatchTargetOutcome> {
   console.log(formatDealWatchStartLogLine(due.context.sourceSlug, due.target.normalizedUrl));
 
@@ -189,7 +209,8 @@ async function processDueTarget(
     sampleBudget,
     noPriceSampleBudget,
     detailInspectionBudget,
-    verifierDecisionBudget
+    verifierDecisionBudget,
+    preCallExitBudget
   );
   const durationMs = Date.now() - startedAt;
 
@@ -219,6 +240,11 @@ async function processDueTarget(
       outcome.aiVerifierInvalid = result.aiVerifierInvalid;
       outcome.aiVerifierUnavailable = result.aiVerifierUnavailable;
       outcome.aiVerifierSkippedUnchanged = result.aiVerifierSkippedUnchanged;
+      outcome.aiVerifierRetryDeferred = result.aiVerifierRetryDeferred;
+      outcome.noIngestibleListing = result.noIngestibleListing;
+      outcome.factualIngestionFailed = result.factualIngestionFailed;
+      outcome.listingLookupFailed = result.listingLookupFailed;
+      outcome.manualTakeover = result.manualTakeover;
       outcome.dealCandidatesCreated = result.dealCandidatesCreated;
       outcome.dealsExpired = result.dealsExpired;
       break;
@@ -257,6 +283,11 @@ async function processDueTarget(
         aiVerifierInvalid: result.aiVerifierInvalid,
         aiVerifierUnavailable: result.aiVerifierUnavailable,
         aiVerifierSkippedUnchanged: result.aiVerifierSkippedUnchanged,
+        aiVerifierRetryDeferred: result.aiVerifierRetryDeferred,
+        noIngestibleListing: result.noIngestibleListing,
+        factualIngestionFailed: result.factualIngestionFailed,
+        listingLookupFailed: result.listingLookupFailed,
+        manualTakeover: result.manualTakeover,
         dealCandidatesCreated: result.dealCandidatesCreated,
         dealsExpired: result.dealsExpired,
         durationMs,
@@ -298,6 +329,11 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     aiVerifierInvalid: 0,
     aiVerifierUnavailable: 0,
     aiVerifierSkippedUnchanged: 0,
+    aiVerifierRetryDeferred: 0,
+    noIngestibleListing: 0,
+    factualIngestionFailed: 0,
+    listingLookupFailed: 0,
+    manualTakeover: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
     results,
@@ -342,6 +378,11 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.aiVerifierInvalid += result.aiVerifierInvalid;
     summary.aiVerifierUnavailable += result.aiVerifierUnavailable;
     summary.aiVerifierSkippedUnchanged += result.aiVerifierSkippedUnchanged;
+    summary.aiVerifierRetryDeferred += result.aiVerifierRetryDeferred;
+    summary.noIngestibleListing += result.noIngestibleListing;
+    summary.factualIngestionFailed += result.factualIngestionFailed;
+    summary.listingLookupFailed += result.listingLookupFailed;
+    summary.manualTakeover += result.manualTakeover;
     summary.dealCandidatesCreated += result.dealCandidatesCreated;
     summary.dealsExpired += result.dealsExpired;
   }
@@ -382,6 +423,10 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
   // posture as sampleBudget/noPriceSampleBudget above: at most a few real
   // verifier decisions logged per tick, never one per candidate.
   const verifierDecisionBudget = createDebugSampleBudget();
+  // Bounded "[deal-verifier] pre-call-exit" sample budget (production-
+  // diagnosis follow-up — post-filter visibility gap) — shared across every
+  // due target THIS TICK, same posture as the other budgets above.
+  const preCallExitBudget = createDebugSampleBudget();
 
   for (const due of dueTargets) {
     if (results.length >= MAX_WATCH_PAGES_PER_TICK || Date.now() - tickStartedAt >= WATCHER_WORK_BUDGET_MS) {
@@ -389,7 +434,9 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
     }
 
     try {
-      results.push(await processDueTarget(due, sampleBudget, noPriceSampleBudget, detailInspectionBudget, verifierDecisionBudget));
+      results.push(
+        await processDueTarget(due, sampleBudget, noPriceSampleBudget, detailInspectionBudget, verifierDecisionBudget, preCallExitBudget)
+      );
     } catch (error) {
       // processOneWatchTarget/checkDealWatchPage are documented to never
       // throw — defensive backstop only, mirroring the same defensive

@@ -59,6 +59,13 @@ export interface DealWatchCheckSummary {
   aiVerifierUnavailable: number;
   /** Verifier-hardening follow-up Part 6/14 — see process-watch-target.ts's own doc. */
   aiVerifierSkippedUnchanged: number;
+  /** Verifier-hardening follow-up 2 — see process-watch-target.ts's own doc. */
+  aiVerifierRetryDeferred: number;
+  /** Production-diagnosis follow-up (post-filter visibility gap) — see process-watch-target.ts's ProcessWatchTargetResult for exactly what each counts. */
+  noIngestibleListing: number;
+  factualIngestionFailed: number;
+  listingLookupFailed: number;
+  manualTakeover: number;
   /** Website deal candidates created/refreshed across every watch page this source has. */
   dealCandidatesCreated: number;
   /** Part 21/23/32: existing candidate/active deals expired across every watch page this source has, because a fresh detail-page observation no longer supported them. */
@@ -86,6 +93,11 @@ function emptySummary(): DealWatchCheckSummary {
     aiVerifierInvalid: 0,
     aiVerifierUnavailable: 0,
     aiVerifierSkippedUnchanged: 0,
+    aiVerifierRetryDeferred: 0,
+    noIngestibleListing: 0,
+    factualIngestionFailed: 0,
+    listingLookupFailed: 0,
+    manualTakeover: 0,
     dealCandidatesCreated: 0,
     dealsExpired: 0,
   };
@@ -128,6 +140,11 @@ export async function runDealWatchCheck(
     summary.aiVerifierInvalid += result.aiVerifierInvalid;
     summary.aiVerifierUnavailable += result.aiVerifierUnavailable;
     summary.aiVerifierSkippedUnchanged += result.aiVerifierSkippedUnchanged ?? 0;
+    summary.aiVerifierRetryDeferred += result.aiVerifierRetryDeferred ?? 0;
+    summary.noIngestibleListing += result.noIngestibleListing ?? 0;
+    summary.factualIngestionFailed += result.factualIngestionFailed ?? 0;
+    summary.listingLookupFailed += result.listingLookupFailed ?? 0;
+    summary.manualTakeover += result.manualTakeover ?? 0;
     summary.dealCandidatesCreated += result.dealCandidatesCreated;
     summary.dealsExpired += result.dealsExpired;
   }

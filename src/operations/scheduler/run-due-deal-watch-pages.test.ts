@@ -85,6 +85,7 @@ describe("runDueDealWatchPages — a fresh DeepSeek DealVerifier is used per tar
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      expect.anything(),
       expect.anything()
     );
   });
@@ -218,6 +219,49 @@ describe("runDueDealWatchPages — aggregates AI-verifier/candidate counters per
     expect(result.summary.candidatesInspected).toBe(5);
   });
 
+  it("(production-diagnosis follow-up) surfaces aiVerifierRetryDeferred and the post-filter visibility counters on a 'changed' outcome — the exact fields missing from the real production tick summary", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1", "senheng-my")]);
+    processOneWatchTargetMock.mockResolvedValue({
+      checkResult: {
+        status: "changed" as const,
+        watchUrl: "https://www.example.com/1",
+        productsSeen: 3,
+        newUrls: ["https://www.example.com/product/a", "https://www.example.com/product/b", "https://www.example.com/product/c"],
+        priceChangedUrls: [],
+        discountChangedUrls: [],
+        removedUrls: [],
+      },
+      candidatesInspected: 3,
+      candidatesFilteredOut: 0,
+      periodicRechecks: 0,
+      aiVerifierCalls: 0,
+      aiVerifierVerified: 0,
+      aiVerifierUncertain: 0,
+      aiVerifierInvalid: 0,
+      aiVerifierUnavailable: 0,
+      aiVerifierSkippedUnchanged: 0,
+      aiVerifierRetryDeferred: 3,
+      noIngestibleListing: 0,
+      factualIngestionFailed: 0,
+      listingLookupFailed: 0,
+      manualTakeover: 0,
+      dealCandidatesCreated: 0,
+    });
+
+    const result = await runDueDealWatchPages();
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    // This is the exact real production shape: candidatesInspected=3,
+    // filteredOut=0, every OTHER AI counter at 0 — but now
+    // aiVerifierRetryDeferred visibly accounts for all 3, instead of the
+    // pipeline silently dropping them with no counter anywhere.
+    expect(result.summary.candidatesInspected).toBe(3);
+    expect(result.summary.filteredOut).toBe(0);
+    expect(result.summary.aiVerifierCalls).toBe(0);
+    expect(result.summary.aiVerifierRetryDeferred).toBe(3);
+  });
+
   it("periodic recheck activity is still surfaced on an UNCHANGED outcome — the exact gap task item 4 exists to close", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
     processOneWatchTargetMock.mockResolvedValue({
@@ -330,6 +374,11 @@ describe("runDueDealWatchPages — never throws", () => {
         aiVerifierInvalid: 0,
         aiVerifierUnavailable: 0,
         aiVerifierSkippedUnchanged: 0,
+        aiVerifierRetryDeferred: 0,
+        noIngestibleListing: 0,
+        factualIngestionFailed: 0,
+        listingLookupFailed: 0,
+        manualTakeover: 0,
         dealCandidatesCreated: 0,
         dealsExpired: 0,
         results: [],
