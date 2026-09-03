@@ -38,21 +38,51 @@ describe("passesCheapDealFilter — fake/installment/reference noise rejected (t
   it("rejects when there is no reference price at all (e.g. an installment amount, never a was-price)", () => {
     const result = passesCheapDealFilter({ currentPrice: 1999, referencePrice: null });
 
-    expect(result).toEqual({ passes: false, discountPercent: null, savingsAmount: null, evidenceType: null });
+    expect(result).toEqual({
+      passes: false,
+      discountPercent: null,
+      savingsAmount: null,
+      evidenceType: null,
+      reason: "NO_REFERENCE_OR_PREVIOUS_PRICE",
+      facts: { currentPrice: 1999, referencePrice: null, previousObservedPrice: null },
+    });
   });
 
   it("rejects when current price is missing (unobservable)", () => {
-    expect(passesCheapDealFilter({ currentPrice: null, referencePrice: 129 }).passes).toBe(false);
+    const result = passesCheapDealFilter({ currentPrice: null, referencePrice: 129 });
+
+    expect(result.passes).toBe(false);
+    expect(result.reason).toBe("NO_CURRENT_PRICE");
   });
 
   it("rejects a reference price that is not actually higher than current (no real discount)", () => {
-    expect(passesCheapDealFilter({ currentPrice: 100, referencePrice: 100 }).passes).toBe(false);
-    expect(passesCheapDealFilter({ currentPrice: 120, referencePrice: 100 }).passes).toBe(false);
+    const equal = passesCheapDealFilter({ currentPrice: 100, referencePrice: 100 });
+    const inverted = passesCheapDealFilter({ currentPrice: 120, referencePrice: 100 });
+
+    expect(equal.passes).toBe(false);
+    expect(equal.reason).toBe("CURRENT_NOT_BELOW_REFERENCE");
+    expect(inverted.passes).toBe(false);
+    expect(inverted.reason).toBe("CURRENT_NOT_BELOW_REFERENCE");
   });
 
-  it("rejects a non-finite or non-positive reference price", () => {
-    expect(passesCheapDealFilter({ currentPrice: 50, referencePrice: 0 }).passes).toBe(false);
-    expect(passesCheapDealFilter({ currentPrice: 50, referencePrice: Number.NaN }).passes).toBe(false);
+  it("rejects a non-finite or non-positive reference price as if no reference existed at all", () => {
+    const zero = passesCheapDealFilter({ currentPrice: 50, referencePrice: 0 });
+    const nan = passesCheapDealFilter({ currentPrice: 50, referencePrice: Number.NaN });
+
+    expect(zero.passes).toBe(false);
+    expect(zero.reason).toBe("NO_REFERENCE_OR_PREVIOUS_PRICE");
+    expect(nan.passes).toBe(false);
+    expect(nan.reason).toBe("NO_REFERENCE_OR_PREVIOUS_PRICE");
+  });
+
+  it("rejects a genuine but below-both-thresholds drop as BELOW_THRESHOLD, and still reports the actual computed shortfall", () => {
+    // ~2% off, RM2 savings — clears neither dealQualification threshold.
+    const result = passesCheapDealFilter({ currentPrice: 98, referencePrice: 100 });
+
+    expect(result.passes).toBe(false);
+    expect(result.reason).toBe("BELOW_THRESHOLD");
+    expect(result.discountPercent).toBe(2);
+    expect(result.savingsAmount).toBe(2);
   });
 });
 
@@ -62,7 +92,7 @@ describe("passesCheapDealFilter — first retailer RRP observation does not acti
 
     expect(result).not.toHaveProperty("status");
     expect(result).not.toHaveProperty("activated");
-    expect(Object.keys(result).sort()).toEqual(["discountPercent", "evidenceType", "passes", "savingsAmount"]);
+    expect(Object.keys(result).sort()).toEqual(["discountPercent", "evidenceType", "facts", "passes", "reason", "savingsAmount"]);
   });
 });
 
@@ -102,5 +132,33 @@ describe("passesCheapDealFilter — Path A: Cheapskit's own observed price drop 
 
     expect(result.passes).toBe(false);
     expect(result.evidenceType).toBeNull();
+    expect(result.reason).toBe("BELOW_THRESHOLD");
+  });
+});
+
+describe("passesCheapDealFilter — rejection reason taxonomy (production-diagnosis follow-up)", () => {
+  it("NO_CURRENT_PRICE takes priority over everything else", () => {
+    const result = passesCheapDealFilter({ currentPrice: null, referencePrice: null, previousObservedPrice: null });
+
+    expect(result.reason).toBe("NO_CURRENT_PRICE");
+  });
+
+  it("NO_REFERENCE_OR_PREVIOUS_PRICE when both evidence sources are absent (the likely production cold-start cause)", () => {
+    const result = passesCheapDealFilter({ currentPrice: 3199, referencePrice: null, previousObservedPrice: null });
+
+    expect(result.reason).toBe("NO_REFERENCE_OR_PREVIOUS_PRICE");
+  });
+
+  it("CURRENT_NOT_BELOW_REFERENCE when a usable reference exists but current price is not genuinely lower", () => {
+    const result = passesCheapDealFilter({ currentPrice: 3199, referencePrice: 3199, previousObservedPrice: null });
+
+    expect(result.reason).toBe("CURRENT_NOT_BELOW_REFERENCE");
+  });
+
+  it("facts echoes the exact inputs verbatim, including on a passing result", () => {
+    const result = passesCheapDealFilter({ currentPrice: 89, referencePrice: 129, previousObservedPrice: 200 });
+
+    expect(result.facts).toEqual({ currentPrice: 89, referencePrice: 129, previousObservedPrice: 200 });
+    expect(result.reason).toBeNull();
   });
 });

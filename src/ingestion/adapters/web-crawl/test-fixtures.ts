@@ -163,6 +163,58 @@ export const DIFFERENT_CURRENCY_HTML = `<!doctype html><html><head>
 </script>
 </head><body></body></html>`;
 
+/** JSON-LD Product whose Offer carries a generic `compareAtPrice` field alongside `price` — the structured-evidence reference-price path (Step 0 follow-up Part 4/5), never the raw-HTML <del>/<s> fallback. */
+export const JSON_LD_OFFER_COMPARE_AT_PRICE_HTML = `<!doctype html><html><head>
+<title>Air Fryer</title>
+<script type="application/ld+json">
+{ "@type": "Product", "name": "Air Fryer", "sku": "AF-4004", "offers": { "@type": "Offer", "price": "319.90", "compareAtPrice": "499.90", "priceCurrency": "MYR" } }
+</script>
+</head><body></body></html>`;
+
+/** Generic embedded JSON product object carrying both `price` and `regular_price` — the SAME object, never a page-wide scan. */
+export const EMBEDDED_JSON_REGULAR_PRICE_HTML = `<!doctype html><html><head><title>Blender Pro</title></head><body>
+<script type="application/json" id="product-data">
+{ "title": "Blender Pro", "sku": "BP-5005", "price": "159.00", "regular_price": "249.00", "currency": "MYR" }
+</script>
+</body></html>`;
+
+/**
+ * A schema.org AggregateOffer highPrice/lowPrice pair (a price RANGE across
+ * variants, never a before/after discount) sitting alongside the actual
+ * Product's own single-price Offer — highPrice must NEVER be treated as a
+ * reference/original price (Step 0 follow-up Part 5: ambiguous evidence
+ * stays null, never invented).
+ */
+export const JSON_LD_AGGREGATE_OFFER_HIGH_PRICE_HTML = `<!doctype html><html><head>
+<title>Phone Case</title>
+<script type="application/ld+json">
+{
+  "@type": "Product",
+  "name": "Phone Case",
+  "sku": "PCS-6006",
+  "offers": { "@type": "AggregateOffer", "lowPrice": "19.90", "highPrice": "49.90", "price": "19.90", "priceCurrency": "MYR" }
+}
+</script>
+</head><body></body></html>`;
+
+/**
+ * TWO separate JSON-LD Product nodes on the same page — the primary
+ * product first, then a "you may also like" recommended product with its
+ * OWN, unrelated, higher price. Only the FIRST node's own evidence must
+ * ever be used for the primary product's referencePrice — a second
+ * product's price must never leak in as this product's "was" price (Step 0
+ * follow-up Part 11 fixture F).
+ */
+export const JSON_LD_RECOMMENDED_PRODUCT_ELSEWHERE_HTML = `<!doctype html><html><head>
+<title>Bluetooth Speaker</title>
+<script type="application/ld+json">
+[
+  { "@type": "Product", "name": "Bluetooth Speaker", "sku": "BS-7007", "offers": { "@type": "Offer", "price": "129.00", "priceCurrency": "MYR" } },
+  { "@type": "Product", "name": "Premium Soundbar", "sku": "SB-8008", "offers": { "@type": "Offer", "price": "899.00", "compareAtPrice": "1299.00", "priceCurrency": "MYR" } }
+]
+</script>
+</head><body></body></html>`;
+
 export const MICRODATA_ONLY_HTML = `<!doctype html><html><head><title>Fallback Page</title></head><body>
 <div itemscope itemtype="https://schema.org/Product">
   <span itemprop="name">Generic Fallback Widget</span>

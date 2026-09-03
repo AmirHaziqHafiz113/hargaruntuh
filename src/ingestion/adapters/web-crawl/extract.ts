@@ -228,6 +228,13 @@ const REFERENCE_PRICE_PATTERNS = [
   new RegExp(`<(span|div|p|small)\\b[^>]*class\\s*=\\s*["'][^"']*(?:${REFERENCE_PRICE_CLASS_TOKENS})[^"']*["'][^>]*>([\\s\\S]*?)<\\/\\1>`, "i"),
 ];
 
+/**
+ * Raw-HTML `<del>`/`<s>`/whitelisted-class scan — the LAST-resort fallback,
+ * tried only when the structured strategy above (extractStructuredReferencePrice)
+ * found nothing on the SAME node/object that supplied currentPrice. Scans the
+ * whole page, so it is inherently less product-scoped than the structured
+ * path; still conservative (same whitelist as before).
+ */
 function extractReferencePrice(html: string): number | null {
   for (const pattern of REFERENCE_PRICE_PATTERNS) {
     const match = html.match(pattern);
@@ -239,6 +246,79 @@ function extractReferencePrice(html: string): number | null {
       if (price !== null) {
         return price;
       }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Generic, retailer-agnostic field names real e-commerce platforms use for a
+ * product's own former/list/original price, distinct from its current
+ * selling price — Shopify's `compareAtPrice`, WooCommerce/Magento-style
+ * `regularPrice`/`regular_price`, and common retail-feed conventions
+ * (`msrp`, `rrp`, `listPrice`, `originalPrice`, `wasPrice`, `strikePrice`).
+ * Deliberately does NOT include `highPrice`/`lowPrice` — those are
+ * schema.org `AggregateOffer` fields describing a price RANGE across
+ * variants, not a before/after price for one specific offer; treating them
+ * as a reference price would risk a false "discount" for a product that
+ * simply has multiple variants at different prices (Step 0 follow-up Part
+ * 5's own "if ambiguous, leave null" rule). No retailer-specific name
+ * appears here — every key is a documented, cross-platform convention.
+ */
+const GENERIC_REFERENCE_PRICE_KEYS = [
+  "compareAtPrice",
+  "compare_at_price",
+  "listPrice",
+  "list_price",
+  "regularPrice",
+  "regular_price",
+  "originalPrice",
+  "original_price",
+  "wasPrice",
+  "was_price",
+  "strikePrice",
+  "strikethroughPrice",
+  "msrp",
+  "rrp",
+];
+
+/** Checks ONE object (an Offer, or a generic embedded-JSON product object) for any of GENERIC_REFERENCE_PRICE_KEYS — never a page-wide scan, so it is exactly as product-scoped as whatever field supplied currentPrice from the SAME object. */
+function extractGenericReferencePriceFromObject(obj: Record<string, unknown>): number | null {
+  for (const key of GENERIC_REFERENCE_PRICE_KEYS) {
+    if (key in obj) {
+      const parsed = parseMoneyAmount(obj[key]);
+
+      if (parsed !== null) {
+        return parsed;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Structured reference-price lookup for a JSON-LD Product node's `offers`
+ * (single object or array, same shape extractOfferFacts already tolerates)
+ * — checked BEFORE the node itself, since a price is more likely to be
+ * scoped correctly on the specific offer than restated at the product
+ * level. Returns the first offer that has ANY of the generic keys parse
+ * successfully; never invents a value when none is present (Part 5: "if
+ * ambiguous, leave null").
+ */
+function extractOfferReferencePrice(offersRaw: unknown): number | null {
+  const candidates = Array.isArray(offersRaw) ? offersRaw : [offersRaw];
+
+  for (const candidate of candidates) {
+    if (candidate === null || typeof candidate !== "object") {
+      continue;
+    }
+
+    const found = extractGenericReferencePriceFromObject(candidate as Record<string, unknown>);
+
+    if (found !== null) {
+      return found;
     }
   }
 
@@ -279,6 +359,16 @@ interface StrategyFacts {
   /** True when a price-shaped field existed but did not parse — see price.ts's "ambiguous" status. */
   priceFieldPresentButUnparseable: boolean;
   currency: string | null;
+  /**
+   * Structured former/list/original price, when the SAME node/object that
+   * supplied currentPrice also carried a generic reference-price field
+   * (GENERIC_REFERENCE_PRICE_KEYS, below) — null when it did not. Only the
+   * json-ld and embedded-json strategies ever populate this; microdata/
+   * meta/heuristic leave it null (no established generic field convention
+   * for those found in real usage) and rely entirely on the raw-HTML
+   * `<del>`/`<s>`/whitelisted-class fallback (extractReferencePrice) below.
+   */
+  referencePrice: number | null;
 }
 
 // -----------------------------------------------------------------------------
@@ -498,6 +588,11 @@ function gatherJsonLdFacts(nodes: Array<Record<string, unknown>>, html: string):
   const node = nodes[0];
   const offer = extractOfferFacts(node.offers);
   const sku = typeof node.sku === "string" && node.sku.trim().length > 0 ? node.sku.trim() : null;
+  // Offer-scoped first (most specific to the actual current price), then
+  // the Product node itself (some feeds restate list/original price at the
+  // product level rather than per-offer) — both are the SAME node this
+  // strategy already trusts for title/price, never a page-wide scan.
+  const referencePrice = extractOfferReferencePrice(node.offers) ?? extractGenericReferencePriceFromObject(node);
 
   return {
     title: typeof node.name === "string" && node.name.trim().length > 0 ? node.name.trim() : null,
@@ -510,6 +605,7 @@ function gatherJsonLdFacts(nodes: Array<Record<string, unknown>>, html: string):
     currentPrice: offer.price,
     priceFieldPresentButUnparseable: offer.priceFieldPresent && offer.price === null,
     currency: offer.priceCurrency,
+    referencePrice,
   };
 }
 
@@ -568,6 +664,7 @@ function gatherMicrodataFacts(html: string): StrategyFacts | null {
     currentPrice,
     priceFieldPresentButUnparseable: priceRaw !== null && currentPrice === null,
     currency: extractMicrodataContent(html, "priceCurrency"),
+    referencePrice: null,
   };
 }
 
@@ -608,6 +705,7 @@ function gatherMetaFacts(html: string): StrategyFacts | null {
     currentPrice,
     priceFieldPresentButUnparseable: priceRaw !== null && currentPrice === null,
     currency: currencyRaw,
+    referencePrice: null,
   };
 }
 
@@ -686,6 +784,9 @@ function gatherEmbeddedJsonFacts(html: string): StrategyFacts | null {
       currentPrice,
       priceFieldPresentButUnparseable: priceRaw !== undefined && currentPrice === null,
       currency: firstString(obj, ["currency", "price_currency", "priceCurrency"]),
+      // SAME object that supplied currentPrice above — never a second,
+      // less-scoped source.
+      referencePrice: extractGenericReferencePriceFromObject(obj),
     };
   }
 
@@ -729,6 +830,7 @@ function gatherHeuristicFacts(html: string): StrategyFacts | null {
     currentPrice,
     priceFieldPresentButUnparseable: priceRaw !== null && currentPrice === null,
     currency: extractMicrodataContent(html, "priceCurrency"),
+    referencePrice: null,
   };
 }
 
@@ -814,9 +916,17 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
 
   reasons.push(sku ? "Identity: retailer SKU" : structuredId ? "Identity: structured productID" : "Identity: normalized canonical URL fallback");
 
-  const referencePrice = extractReferencePrice(html);
+  // Structured evidence (the SAME node/object that supplied currentPrice)
+  // is preferred over a page-wide raw-HTML scan — see StrategyFacts.
+  // referencePrice's own doc. The raw-HTML fallback still runs when
+  // structured data had nothing, so a page relying purely on `<del>`/`<s>`/
+  // was-price markup keeps working exactly as before.
+  const structuredReferencePrice = winning?.referencePrice ?? null;
+  const referencePrice = structuredReferencePrice ?? extractReferencePrice(html);
 
-  if (referencePrice !== null) {
+  if (structuredReferencePrice !== null) {
+    reasons.push("Reference price found via structured product data (offer/embedded-JSON original-price field)");
+  } else if (referencePrice !== null) {
     reasons.push("Reference price found via <del>/<s>/explicit was-price marker");
   }
 

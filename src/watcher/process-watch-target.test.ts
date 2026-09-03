@@ -26,6 +26,7 @@ vi.mock("@/deals/website-candidate", () => ({
 vi.mock("./known-listing-prices", () => ({ loadKnownListingPrices: loadKnownListingPricesMock }));
 
 import { processOneWatchTarget } from "./process-watch-target";
+import { createDebugSampleBudget, MAX_FILTER_REJECTION_SAMPLES_PER_TICK } from "./debug-sample-budget";
 import type { DealVerifier } from "@/ai/deal-verifier/types";
 import type { DealWatchRetailerContext, WatchProductCandidate, WatchTarget } from "./types";
 
@@ -379,5 +380,177 @@ describe("processOneWatchTarget — never invokes the batch collector (structura
     const source = readFileSync(new URL("./process-watch-target.ts", import.meta.url), "utf8");
 
     expect(source).not.toMatch(/collectProductPreview|collectProductPageChunk|web-crawl\/collector/);
+  });
+});
+
+describe("processOneWatchTarget — rejection-reason tallying (production-diagnosis follow-up)", () => {
+  function changedResult(url: string) {
+    return {
+      status: "changed" as const,
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: [url],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    };
+  }
+
+  it("tallies filterNoReferenceOrPrevious for a cold-start candidate with no reference or previous price at all", async () => {
+    const url = "https://www.example.com/product/samsung-tv";
+    checkDealWatchPageMock.mockResolvedValue(changedResult(url));
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ currentPrice: 3199, referencePrice: null }));
+    loadKnownListingPricesMock.mockResolvedValue(new Map());
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.candidatesFilteredOut).toBe(1);
+    expect(result.filterNoReferenceOrPrevious).toBe(1);
+    expect(result.filterNoCurrentPrice).toBe(0);
+    expect(result.filterPriceNotLower).toBe(0);
+    expect(result.filterBelowThreshold).toBe(0);
+  });
+
+  it("tallies filterNoCurrentPrice when the detail page has no observable price at all", async () => {
+    const url = "https://www.example.com/product/samsung-tv";
+    checkDealWatchPageMock.mockResolvedValue(changedResult(url));
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ currentPrice: null, referencePrice: 1999, listing: null }));
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.filterNoCurrentPrice).toBe(1);
+  });
+
+  it("tallies filterPriceNotLower when a usable reference exists but the price never actually dropped", async () => {
+    const url = "https://www.example.com/product/samsung-tv";
+    checkDealWatchPageMock.mockResolvedValue(changedResult(url));
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ currentPrice: 1999, referencePrice: 1999 }));
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.filterPriceNotLower).toBe(1);
+  });
+
+  it("tallies filterBelowThreshold for a genuine but commercially trivial drop", async () => {
+    const url = "https://www.example.com/product/samsung-tv";
+    checkDealWatchPageMock.mockResolvedValue(changedResult(url));
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ currentPrice: 98, referencePrice: 100 }));
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.filterBelowThreshold).toBe(1);
+  });
+
+  it("never miscounts a fetch failure / non-product page as any filter rejection reason (Part 9 safety)", async () => {
+    const url = "https://www.example.com/product/samsung-tv";
+    checkDealWatchPageMock.mockResolvedValue(changedResult(url));
+    inspectCandidateProductPageMock.mockResolvedValue(null);
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.candidatesInspected).toBe(0);
+    expect(result.candidatesFilteredOut).toBe(0);
+    expect(result.filterNoCurrentPrice).toBe(0);
+    expect(result.filterNoReferenceOrPrevious).toBe(0);
+    expect(result.filterPriceNotLower).toBe(0);
+    expect(result.filterBelowThreshold).toBe(0);
+  });
+});
+
+describe("processOneWatchTarget — safe debug sample logging, bounded per invocation (production-diagnosis follow-up Part 3)", () => {
+  it("logs a bounded [deal-filter] rejected sample for a filtered-out candidate, with safe fields only", async () => {
+    const url = "https://www.example.com/product/samsung-tv";
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: [url],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    inspectCandidateProductPageMock.mockResolvedValue(
+      candidate({ title: "Samsung TV", productUrl: url, currentPrice: 3199, referencePrice: null, availability: "in_stock" })
+    );
+
+    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(debugSpy).toHaveBeenCalledWith(
+      "[deal-filter] rejected",
+      expect.objectContaining({
+        title: "Samsung TV",
+        url,
+        currentPrice: 3199,
+        referencePrice: null,
+        savings: null,
+        discountPercent: null,
+        availability: "in_stock",
+        reason: "NO_REFERENCE_OR_PREVIOUS_PRICE",
+      })
+    );
+
+    debugSpy.mockRestore();
+  });
+
+  it("caps sample logs at MAX_FILTER_REJECTION_SAMPLES_PER_TICK across a SHARED budget spanning multiple targets, never per target", async () => {
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 5,
+      newUrls: [
+        "https://www.example.com/product/1",
+        "https://www.example.com/product/2",
+        "https://www.example.com/product/3",
+        "https://www.example.com/product/4",
+        "https://www.example.com/product/5",
+      ],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ currentPrice: 3199, referencePrice: null }));
+
+    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    const sharedBudget = createDebugSampleBudget();
+
+    // Simulates two due targets in the SAME tick sharing one budget, the
+    // way runDueDealWatchPages() actually wires it — five filtered-out
+    // candidates in ONE call already exceeds the 3-sample cap on its own.
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, sharedBudget);
+
+    expect(debugSpy).toHaveBeenCalledTimes(MAX_FILTER_REJECTION_SAMPLES_PER_TICK);
+
+    debugSpy.mockRestore();
+  });
+});
+
+describe("processOneWatchTarget — full pre-AI pipeline reaches the DealVerifier (production-diagnosis follow-up Part 12)", () => {
+  it("a validated deal hub's candidate product with a genuine detail-page reference price reaches candidatesInspected=1 filteredOut=0 aiVerifierCalls=1, and a VERIFIED verdict creates a deal candidate", async () => {
+    const url = "https://www.example.com/product/samsung-65-tv";
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: [url],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ productUrl: url, currentPrice: 3199, referencePrice: 4999 }));
+    loadKnownListingPricesMock.mockResolvedValue(new Map());
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "candidate_upserted", dealId: "deal-1", eventType: "NEW_DEAL" });
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.candidatesInspected).toBe(1);
+    expect(result.candidatesFilteredOut).toBe(0);
+    expect(result.aiVerifierCalls).toBe(1);
+    expect(createVerifiedWebsiteDealCandidateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ discountPercent: 36.01, savingsAmount: 1800, evidenceType: "RETAILER_REFERENCE", verifier: FAKE_VERIFIER })
+    );
+    expect(result.dealCandidatesCreated).toBe(1);
+    expect(result.aiVerifierVerified).toBe(1);
   });
 });

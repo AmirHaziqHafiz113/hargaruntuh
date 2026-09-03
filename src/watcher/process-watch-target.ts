@@ -57,17 +57,27 @@ import type { DealVerifier } from "@/ai/deal-verifier/types";
 
 import { checkDealWatchPage } from "./check-deal-watch-page";
 import { MAX_DEAL_PRODUCT_RECHECKS_PER_TICK, MAX_NEW_PRODUCTS_PER_WATCH_CHECK } from "./config";
-import { passesCheapDealFilter } from "./deal-filter";
+import { createDebugSampleBudget, type DebugSampleBudget } from "./debug-sample-budget";
+import { passesCheapDealFilter, type DealFilterRejectionReason } from "./deal-filter";
 import { inspectCandidateProductPage } from "./inspect-candidate";
 import { loadKnownListingPrices } from "./known-listing-prices";
 import { loadDealHubProductRecheckCandidates } from "./periodic-recheck-repository";
 import { selectPeriodicRecheckCandidates } from "./periodic-recheck";
-import type { DealWatchRetailerContext, WatchPageCheckResult, WatchTarget } from "./types";
+import type { DealWatchRetailerContext, WatchPageCheckResult, WatchProductCandidate, WatchTarget } from "./types";
 
 export interface ProcessWatchTargetResult {
   checkResult: WatchPageCheckResult;
   candidatesInspected: number;
   candidatesFilteredOut: number;
+  /**
+   * Rejection-reason breakdown of candidatesFilteredOut (production-
+   * diagnosis follow-up) — see deal-filter.ts's DealFilterRejectionReason
+   * for exactly what each counts. Always sums to candidatesFilteredOut.
+   */
+  filterNoCurrentPrice: number;
+  filterNoReferenceOrPrevious: number;
+  filterPriceNotLower: number;
+  filterBelowThreshold: number;
   /** Of candidatesInspected, how many were selected via the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta — always <= MAX_DEAL_PRODUCT_RECHECKS_PER_TICK. */
   periodicRechecks: number;
   /** Step 1 Part 32 observability — DealVerifier calls and their outcomes. */
@@ -87,6 +97,10 @@ function emptyResult(checkResult: WatchPageCheckResult): ProcessWatchTargetResul
     checkResult,
     candidatesInspected: 0,
     candidatesFilteredOut: 0,
+    filterNoCurrentPrice: 0,
+    filterNoReferenceOrPrevious: 0,
+    filterPriceNotLower: 0,
+    filterBelowThreshold: 0,
     periodicRechecks: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
@@ -96,6 +110,49 @@ function emptyResult(checkResult: WatchPageCheckResult): ProcessWatchTargetResul
     dealCandidatesCreated: 0,
     dealsExpired: 0,
   };
+}
+
+/**
+ * Bounded, SAFE debug sample for one rejected candidate — bounded product
+ * facts only, never raw HTML/cookies/headers/credentials. Gated on the
+ * shared per-invocation DebugSampleBudget (at most
+ * MAX_FILTER_REJECTION_SAMPLES_PER_TICK per tick, across every target) so a
+ * noisy tick can never spam the log.
+ */
+function logFilterRejectionSample(candidate: WatchProductCandidate, filter: { discountPercent: number | null; savingsAmount: number | null; reason: DealFilterRejectionReason | null; facts: { currentPrice: number | null; referencePrice: number | null; previousObservedPrice: number | null } }): void {
+  console.debug("[deal-filter] rejected", {
+    title: candidate.title,
+    url: candidate.productUrl,
+    currentPrice: filter.facts.currentPrice,
+    referencePrice: filter.facts.referencePrice,
+    previousObservedPrice: filter.facts.previousObservedPrice,
+    savings: filter.savingsAmount,
+    discountPercent: filter.discountPercent,
+    availability: candidate.availability,
+    reason: filter.reason,
+  });
+}
+
+function tallyFilterRejection(result: ProcessWatchTargetResult, reason: DealFilterRejectionReason | null): void {
+  switch (reason) {
+    case "NO_CURRENT_PRICE":
+      result.filterNoCurrentPrice += 1;
+      break;
+    case "NO_REFERENCE_OR_PREVIOUS_PRICE":
+      result.filterNoReferenceOrPrevious += 1;
+      break;
+    case "CURRENT_NOT_BELOW_REFERENCE":
+      result.filterPriceNotLower += 1;
+      break;
+    case "BELOW_THRESHOLD":
+      result.filterBelowThreshold += 1;
+      break;
+    case null:
+      // Unreachable in practice — this is only ever called when
+      // filter.passes is false, which always sets a reason. No counter to
+      // bump for a defensive null.
+      break;
+  }
 }
 
 /**
@@ -114,7 +171,8 @@ async function inspectFilterVerifyAndCreate(
   watchUrl: string,
   verifier: DealVerifier,
   previousObservedPrice: number | null,
-  result: ProcessWatchTargetResult
+  result: ProcessWatchTargetResult,
+  sampleBudget: DebugSampleBudget
 ): Promise<void> {
   const candidate = await inspectCandidateProductPage(url, context, watchUrl);
 
@@ -132,6 +190,12 @@ async function inspectFilterVerifyAndCreate(
 
   if (!filter.passes) {
     result.candidatesFilteredOut += 1;
+    tallyFilterRejection(result, filter.reason);
+
+    if (sampleBudget.canSample()) {
+      logFilterRejectionSample(candidate, filter);
+      sampleBudget.recordSample();
+    }
 
     // Part 21/23: this is a GENUINE fresh detail-page observation (never a
     // fetch failure — inspectCandidateProductPage already returned a
@@ -204,7 +268,15 @@ async function inspectFilterVerifyAndCreate(
 export async function processOneWatchTarget(
   context: DealWatchRetailerContext,
   target: WatchTarget,
-  verifier: DealVerifier
+  verifier: DealVerifier,
+  /**
+   * Shared across an entire watcher invocation (one runDueDealWatchPages()
+   * tick, several targets) when the caller passes one explicitly — see
+   * that module's own use. Defaults to a fresh per-call budget so every
+   * OTHER existing caller (runDealWatchCheck's per-source loop, tests)
+   * keeps its current behavior unchanged.
+   */
+  sampleBudget: DebugSampleBudget = createDebugSampleBudget()
 ): Promise<ProcessWatchTargetResult> {
   const checkResult = await checkDealWatchPage(context, target);
   const result = emptyResult(checkResult);
@@ -248,7 +320,7 @@ export async function processOneWatchTarget(
 
   for (const url of boundedDeltaUrls) {
     deltaUrls.add(url);
-    await inspectFilterVerifyAndCreate(url, context, checkResult.watchUrl, verifier, previousPrices.get(url) ?? null, result);
+    await inspectFilterVerifyAndCreate(url, context, checkResult.watchUrl, verifier, previousPrices.get(url) ?? null, result, sampleBudget);
   }
 
   for (const candidate of periodicUrls) {
@@ -259,7 +331,8 @@ export async function processOneWatchTarget(
       checkResult.watchUrl,
       verifier,
       previousPrices.get(candidate.url) ?? null,
-      result
+      result,
+      sampleBudget
     );
   }
 

@@ -107,7 +107,7 @@ describe("deal safety — retailer reference price alone still cannot activate a
     expect(result).not.toHaveProperty("status");
     expect(result).not.toHaveProperty("active");
     expect(result).not.toHaveProperty("activated");
-    expect(Object.keys(result).sort()).toEqual(["discountPercent", "evidenceType", "passes", "savingsAmount"]);
+    expect(Object.keys(result).sort()).toEqual(["discountPercent", "evidenceType", "facts", "passes", "reason", "savingsAmount"]);
   });
 
   it("a qualifying candidate is only EVER handed to createVerifiedWebsiteDealCandidate — the watcher itself never writes to deals/listings/price_history directly", async () => {

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { extractProductFromHtml, parseMoneyAmount } from "./extract";
 import {
   DIFFERENT_CURRENCY_HTML,
+  EMBEDDED_JSON_REGULAR_PRICE_HTML,
   EXTERNAL_CANONICAL_HTML,
   GENERIC_ARTICLE_WITH_PRICES_HTML,
   GENERIC_CATEGORY_WITH_PRICES_HTML,
@@ -13,11 +14,14 @@ import {
   GENERIC_MICRODATA_PRODUCT_HTML,
   GENERIC_OPENGRAPH_PRODUCT_HTML,
   GENERIC_OUT_OF_STOCK_NO_PRICE_HTML,
+  JSON_LD_AGGREGATE_OFFER_HIGH_PRICE_HTML,
   JSON_LD_GRAPH_PRODUCT_HTML,
   JSON_LD_MISSING_PRICE_HTML,
   JSON_LD_NO_SKU_HTML,
+  JSON_LD_OFFER_COMPARE_AT_PRICE_HTML,
   JSON_LD_OFFERS_ARRAY_HTML,
   JSON_LD_PRODUCT_HTML,
+  JSON_LD_RECOMMENDED_PRODUCT_ELSEWHERE_HTML,
   MALFORMED_JSON_LD_THEN_VALID_HTML,
   NO_EVIDENCE_HTML,
   OLD_PRICE_CLASS_HTML,
@@ -218,6 +222,44 @@ describe("extractProductFromHtml — price safety", () => {
   it("leaves referencePrice null when no reference-price evidence exists at all, rather than guessing", () => {
     const result = extractProductFromHtml(JSON_LD_PRODUCT_HTML, PAGE_URL, CONTEXT);
 
+    expect(result.price.referencePrice).toBeNull();
+  });
+});
+
+describe("extractProductFromHtml — structured reference price (Step 0 follow-up Part 4/5)", () => {
+  it("extracts a reference price from the SAME JSON-LD Offer's generic compareAtPrice field — no raw-HTML markup needed", () => {
+    const result = extractProductFromHtml(JSON_LD_OFFER_COMPARE_AT_PRICE_HTML, "https://www.example.com/product/air-fryer", CONTEXT);
+
+    expect(result.price.currentPrice).toBe(319.9);
+    expect(result.price.referencePrice).toBe(499.9);
+  });
+
+  it("extracts a reference price from the SAME generic embedded-JSON object's regular_price field", () => {
+    const result = extractProductFromHtml(EMBEDDED_JSON_REGULAR_PRICE_HTML, "https://www.example.com/product/blender-pro", CONTEXT);
+
+    expect(result.price.currentPrice).toBe(159);
+    expect(result.price.referencePrice).toBe(249);
+  });
+
+  it("never treats an AggregateOffer's highPrice/lowPrice range as a reference price — that describes variant pricing, not a before/after discount", () => {
+    const result = extractProductFromHtml(JSON_LD_AGGREGATE_OFFER_HIGH_PRICE_HTML, "https://www.example.com/product/phone-case", CONTEXT);
+
+    expect(result.price.currentPrice).toBe(19.9);
+    expect(result.price.referencePrice).toBeNull();
+  });
+
+  it("never attaches a second, unrelated JSON-LD Product node's price as this product's reference price (Part 11 fixture F)", () => {
+    const result = extractProductFromHtml(
+      JSON_LD_RECOMMENDED_PRODUCT_ELSEWHERE_HTML,
+      "https://www.example.com/product/bluetooth-speaker",
+      CONTEXT
+    );
+
+    expect(result.item.title).toBe("Bluetooth Speaker");
+    expect(result.price.currentPrice).toBe(129);
+    // The recommended-product's own compareAtPrice (1299) must never leak
+    // in here — only the first (primary) Product node's own evidence is
+    // ever used.
     expect(result.price.referencePrice).toBeNull();
   });
 });

@@ -15,6 +15,10 @@ function outcome(overrides: Partial<DealWatchTargetOutcome> = {}): DealWatchTarg
     productsRemoved: 0,
     candidatesInspected: 3,
     filteredOut: 1,
+    filterNoCurrentPrice: 0,
+    filterNoReferenceOrPrevious: 1,
+    filterPriceNotLower: 0,
+    filterBelowThreshold: 0,
     periodicRechecks: 0,
     aiVerifierCalls: 2,
     aiVerifierVerified: 1,
@@ -52,6 +56,10 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
     expect(line).toContain("periodicRechecks=0");
     expect(line).toContain("candidatesInspected=3");
     expect(line).toContain("filteredOut=1");
+    expect(line).toContain("filterNoCurrentPrice=0");
+    expect(line).toContain("filterNoReferenceOrPrevious=1");
+    expect(line).toContain("filterPriceNotLower=0");
+    expect(line).toContain("filterBelowThreshold=0");
     expect(line).toContain("aiVerifierCalls=2");
     expect(line).toContain("aiVerifierVerified=1");
     expect(line).toContain("aiVerifierUncertain=1");
@@ -123,6 +131,10 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
       productsRemoved: 0,
       candidatesInspected: 3,
       filteredOut: 1,
+      filterNoCurrentPrice: 0,
+      filterNoReferenceOrPrevious: 1,
+      filterPriceNotLower: 0,
+      filterBelowThreshold: 0,
       periodicRechecks: 1,
       aiVerifierCalls: 2,
       aiVerifierVerified: 1,
@@ -140,6 +152,7 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
     expect(line).toContain("notWatchable=0");
     expect(line).toContain("discountsChanged=2");
     expect(line).toContain("periodicRechecks=1");
+    expect(line).toContain("filterNoReferenceOrPrevious=1");
     expect(line).toContain("aiVerifierCalls=2");
     expect(line).toContain("dealCandidatesCreated=1");
     expect(line).toContain("dealsExpired=0");

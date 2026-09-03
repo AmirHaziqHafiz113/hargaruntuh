@@ -40,6 +40,7 @@
 import "server-only";
 
 import { createDeepSeekDealVerifier } from "@/ai/deal-verifier/deepseek-verifier";
+import { createDebugSampleBudget, type DebugSampleBudget } from "@/watcher/debug-sample-budget";
 import { loadDueWatchTargets, type DueWatchTarget } from "@/watcher/due-watch-targets";
 import { processOneWatchTarget } from "@/watcher/process-watch-target";
 
@@ -66,6 +67,15 @@ export interface DealWatchTargetOutcome {
   productsRemoved: number;
   candidatesInspected: number;
   filteredOut: number;
+  /**
+   * Rejection-reason breakdown of filteredOut (production-diagnosis
+   * follow-up) — see src/watcher/deal-filter.ts's DealFilterRejectionReason
+   * for exactly what each counts. Always sums to filteredOut.
+   */
+  filterNoCurrentPrice: number;
+  filterNoReferenceOrPrevious: number;
+  filterPriceNotLower: number;
+  filterBelowThreshold: number;
   /** Of candidatesInspected, how many came from the BOUNDED PERIODIC RECHECK fallback (task item 4/6) rather than an explicit new/price/discount delta — always <= MAX_DEAL_PRODUCT_RECHECKS_PER_TICK. */
   periodicRechecks: number;
   /** Step 1 Part 32 observability. */
@@ -96,6 +106,10 @@ export interface DealWatchTickSummary {
   productsRemoved: number;
   candidatesInspected: number;
   filteredOut: number;
+  filterNoCurrentPrice: number;
+  filterNoReferenceOrPrevious: number;
+  filterPriceNotLower: number;
+  filterBelowThreshold: number;
   periodicRechecks: number;
   aiVerifierCalls: number;
   aiVerifierVerified: number;
@@ -121,6 +135,10 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
     productsRemoved: 0,
     candidatesInspected: 0,
     filteredOut: 0,
+    filterNoCurrentPrice: 0,
+    filterNoReferenceOrPrevious: 0,
+    filterPriceNotLower: 0,
+    filterBelowThreshold: 0,
     periodicRechecks: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
@@ -134,7 +152,7 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
   };
 }
 
-async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOutcome> {
+async function processDueTarget(due: DueWatchTarget, sampleBudget: DebugSampleBudget): Promise<DealWatchTargetOutcome> {
   console.log(formatDealWatchStartLogLine(due.context.sourceSlug, due.target.normalizedUrl));
 
   const startedAt = Date.now();
@@ -142,7 +160,7 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
   // (never crashes the scheduler) when DEEPSEEK_API_KEY is absent or the
   // call fails, exactly like the AI Retailer Scout it mirrors (Part 14).
   const verifier = createDeepSeekDealVerifier();
-  const result = await processOneWatchTarget(due.context, due.target, verifier);
+  const result = await processOneWatchTarget(due.context, due.target, verifier, sampleBudget);
   const durationMs = Date.now() - startedAt;
 
   const { checkResult } = result;
@@ -158,6 +176,10 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
       outcome.productsSeen = checkResult.productsSeen;
       outcome.candidatesInspected = result.candidatesInspected;
       outcome.filteredOut = result.candidatesFilteredOut;
+      outcome.filterNoCurrentPrice = result.filterNoCurrentPrice;
+      outcome.filterNoReferenceOrPrevious = result.filterNoReferenceOrPrevious;
+      outcome.filterPriceNotLower = result.filterPriceNotLower;
+      outcome.filterBelowThreshold = result.filterBelowThreshold;
       outcome.periodicRechecks = result.periodicRechecks;
       outcome.aiVerifierCalls = result.aiVerifierCalls;
       outcome.aiVerifierVerified = result.aiVerifierVerified;
@@ -189,6 +211,10 @@ async function processDueTarget(due: DueWatchTarget): Promise<DealWatchTargetOut
         productsRemoved: checkResult.removedUrls.length,
         candidatesInspected: result.candidatesInspected,
         filteredOut: result.candidatesFilteredOut,
+        filterNoCurrentPrice: result.filterNoCurrentPrice,
+        filterNoReferenceOrPrevious: result.filterNoReferenceOrPrevious,
+        filterPriceNotLower: result.filterPriceNotLower,
+        filterBelowThreshold: result.filterBelowThreshold,
         periodicRechecks: result.periodicRechecks,
         aiVerifierCalls: result.aiVerifierCalls,
         aiVerifierVerified: result.aiVerifierVerified,
@@ -222,6 +248,10 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     productsRemoved: 0,
     candidatesInspected: 0,
     filteredOut: 0,
+    filterNoCurrentPrice: 0,
+    filterNoReferenceOrPrevious: 0,
+    filterPriceNotLower: 0,
+    filterBelowThreshold: 0,
     periodicRechecks: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
@@ -259,6 +289,10 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.productsRemoved += result.productsRemoved;
     summary.candidatesInspected += result.candidatesInspected;
     summary.filteredOut += result.filteredOut;
+    summary.filterNoCurrentPrice += result.filterNoCurrentPrice;
+    summary.filterNoReferenceOrPrevious += result.filterNoReferenceOrPrevious;
+    summary.filterPriceNotLower += result.filterPriceNotLower;
+    summary.filterBelowThreshold += result.filterBelowThreshold;
     summary.periodicRechecks += result.periodicRechecks;
     summary.aiVerifierCalls += result.aiVerifierCalls;
     summary.aiVerifierVerified += result.aiVerifierVerified;
@@ -285,6 +319,10 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
   const dueTargets = await loadDueWatchTargets(now, MAX_WATCH_PAGES_PER_TICK);
   const results: DealWatchTargetOutcome[] = [];
   const tickStartedAt = Date.now();
+  // ONE sample budget shared across every due target THIS TICK (production-
+  // diagnosis follow-up, Part 3) — at most MAX_FILTER_REJECTION_SAMPLES_PER_TICK
+  // "[deal-filter] rejected" debug samples per invocation, never per target.
+  const sampleBudget = createDebugSampleBudget();
 
   for (const due of dueTargets) {
     if (results.length >= MAX_WATCH_PAGES_PER_TICK || Date.now() - tickStartedAt >= WATCHER_WORK_BUDGET_MS) {
@@ -292,7 +330,7 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
     }
 
     try {
-      results.push(await processDueTarget(due));
+      results.push(await processDueTarget(due, sampleBudget));
     } catch (error) {
       // processOneWatchTarget/checkDealWatchPage are documented to never
       // throw — defensive backstop only, mirroring the same defensive

@@ -50,6 +50,18 @@
  * all; that remains entirely the AI-gated website-candidate pipeline's
  * (src/deals/website-candidate.ts) and verify-website-candidate.ts's job,
  * downstream and untouched by this module.
+ *
+ * -----------------------------------------------------------------------------
+ * Rejection-reason observability (production-diagnosis follow-up)
+ * -----------------------------------------------------------------------------
+ * Production showed `candidatesInspected=8 filteredOut=8 aiVerifierCalls=0`
+ * with no way to tell WHY — every failure used to collapse into one
+ * identical `{ passes: false, ... }` shape. This now classifies exactly
+ * which condition rejected the candidate (DealFilterRejectionReason, below)
+ * and echoes the three price inputs back in `facts`, so a caller can log or
+ * count reasons without re-deriving them. This is diagnosis only — it does
+ * NOT change which candidates pass; every existing pass/fail decision below
+ * is untouched.
  */
 
 import { dealQualification } from "@/deals/config";
@@ -66,14 +78,62 @@ export interface CheapDealFilterInput {
 /** Step 1 Part 6/10's own vocabulary — which evidence path qualified this candidate. Null when `passes` is false. */
 export type DealEvidenceType = "OBSERVED_DROP" | "RETAILER_REFERENCE";
 
+/**
+ * Why a candidate was rejected — evaluated in this priority order (most
+ * fundamental gap first):
+ *
+ *   NO_CURRENT_PRICE            — the detail page itself had no observable
+ *                                 current price at all; nothing else can be
+ *                                 evaluated without it.
+ *   NO_REFERENCE_OR_PREVIOUS    — a current price exists, but NEITHER Path A
+ *                                 (Cheapskit's own previousObservedPrice)
+ *                                 NOR Path B (the detail page's own
+ *                                 referencePrice) had a usable (present,
+ *                                 finite, positive) value at all.
+ *   CURRENT_NOT_BELOW_REFERENCE — at least one usable reference existed, but
+ *                                 the current price was not genuinely lower
+ *                                 than it (equal, or the retailer's
+ *                                 "reference" was actually lower/invalid) —
+ *                                 no real drop to evaluate.
+ *   BELOW_THRESHOLD             — a genuine drop existed on at least one
+ *                                 path, but cleared NEITHER
+ *                                 dealQualification.minDiscountPercent NOR
+ *                                 minSavingsAmount. Reported as ONE reason
+ *                                 rather than split discount-too-low/
+ *                                 savings-too-low counters: the gate itself
+ *                                 is a single OR condition (either alone
+ *                                 would have passed), so a failure here
+ *                                 always means BOTH were insufficient
+ *                                 together — splitting it into two counters
+ *                                 would imply an AND relationship the code
+ *                                 does not have. The exact numbers are still
+ *                                 available via discountPercent/savingsAmount
+ *                                 (computed even when passes is false, see
+ *                                 below) for anyone who needs the specific
+ *                                 shortfall.
+ */
+export type DealFilterRejectionReason =
+  | "NO_CURRENT_PRICE"
+  | "NO_REFERENCE_OR_PREVIOUS_PRICE"
+  | "CURRENT_NOT_BELOW_REFERENCE"
+  | "BELOW_THRESHOLD";
+
 export interface CheapDealFilterResult {
   passes: boolean;
-  /** Rounded to 2dp, same convention as src/deals/score.ts. Null when `passes` is false because neither evidence path was trustworthy. */
+  /** Rounded to 2dp, same convention as src/deals/score.ts. On a BELOW_THRESHOLD rejection this is the actual (sub-threshold) computed value from whichever path came closest — the numeric evidence behind the rejection. Null for every other rejection reason, where no genuine drop was ever computed. */
   discountPercent: number | null;
-  /** Rounded to 2dp. Null under the same condition as discountPercent. */
+  /** Rounded to 2dp. Same "populated on BELOW_THRESHOLD only" rule as discountPercent. */
   savingsAmount: number | null;
   /** Which reference price this result was computed from. Null when `passes` is false. */
   evidenceType: DealEvidenceType | null;
+  /** Null when `passes` is true. See DealFilterRejectionReason's own doc for exactly what each value means. */
+  reason: DealFilterRejectionReason | null;
+  /** The three price inputs, echoed back verbatim — lets a caller (safe debug sample logging, aggregate counters) report/log the exact evidence a decision was based on without re-threading the original CheapDealFilterInput separately. */
+  facts: {
+    currentPrice: number | null;
+    referencePrice: number | null;
+    previousObservedPrice: number | null;
+  };
 }
 
 function round2(value: number): number {
@@ -91,31 +151,70 @@ function computeFrom(currentPrice: number, referencePrice: number): { discountPe
   };
 }
 
-const NOT_PASSING: CheapDealFilterResult = { passes: false, discountPercent: null, savingsAmount: null, evidenceType: null };
+/** Present, finite, and positive — the same "usable at all" bar hasTrustworthyDiscountSignal itself enforces, used here purely to CLASSIFY a rejection, never to decide pass/fail (that stays entirely hasTrustworthyDiscountSignal's job below, unchanged). */
+function isUsableReferencePrice(price: number | null): boolean {
+  return price !== null && Number.isFinite(price) && price > 0;
+}
 
 export function passesCheapDealFilter(input: CheapDealFilterInput): CheapDealFilterResult {
   const previousObservedPrice = input.previousObservedPrice ?? null;
+  const facts = { currentPrice: input.currentPrice, referencePrice: input.referencePrice, previousObservedPrice };
+
+  let bestBelowThreshold: { discountPercent: number; savingsAmount: number } | null = null;
+  let anyGenuineDrop = false;
 
   // Path A first — Cheapskit's own observation, tried before any retailer claim.
   if (
     previousObservedPrice !== null &&
     hasTrustworthyDiscountSignal({ currentPrice: input.currentPrice, referencePrice: previousObservedPrice })
   ) {
+    anyGenuineDrop = true;
+
     const result = computeFrom(input.currentPrice as number, previousObservedPrice);
 
     if (result.passes) {
-      return { passes: true, discountPercent: result.discountPercent, savingsAmount: result.savingsAmount, evidenceType: "OBSERVED_DROP" };
+      return { passes: true, discountPercent: result.discountPercent, savingsAmount: result.savingsAmount, evidenceType: "OBSERVED_DROP", reason: null, facts };
     }
+
+    bestBelowThreshold = result;
   }
 
   // Path B — the detail page's own reference/original price.
   if (hasTrustworthyDiscountSignal({ currentPrice: input.currentPrice, referencePrice: input.referencePrice })) {
+    anyGenuineDrop = true;
+
     const result = computeFrom(input.currentPrice as number, input.referencePrice as number);
 
     if (result.passes) {
-      return { passes: true, discountPercent: result.discountPercent, savingsAmount: result.savingsAmount, evidenceType: "RETAILER_REFERENCE" };
+      return { passes: true, discountPercent: result.discountPercent, savingsAmount: result.savingsAmount, evidenceType: "RETAILER_REFERENCE", reason: null, facts };
     }
+
+    bestBelowThreshold = bestBelowThreshold ?? result;
   }
 
-  return NOT_PASSING;
+  // Neither path passed — classify exactly why (diagnosis only; the
+  // pass/fail decision above is already final).
+  const hasUsablePrevious = isUsableReferencePrice(previousObservedPrice);
+  const hasUsableReference = isUsableReferencePrice(input.referencePrice);
+
+  let reason: DealFilterRejectionReason;
+
+  if (input.currentPrice === null) {
+    reason = "NO_CURRENT_PRICE";
+  } else if (!hasUsablePrevious && !hasUsableReference) {
+    reason = "NO_REFERENCE_OR_PREVIOUS_PRICE";
+  } else if (!anyGenuineDrop) {
+    reason = "CURRENT_NOT_BELOW_REFERENCE";
+  } else {
+    reason = "BELOW_THRESHOLD";
+  }
+
+  return {
+    passes: false,
+    discountPercent: bestBelowThreshold?.discountPercent ?? null,
+    savingsAmount: bestBelowThreshold?.savingsAmount ?? null,
+    evidenceType: null,
+    reason,
+    facts,
+  };
 }

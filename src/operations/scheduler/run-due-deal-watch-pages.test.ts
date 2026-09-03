@@ -78,7 +78,7 @@ describe("runDueDealWatchPages — a fresh DeepSeek DealVerifier is used per tar
 
     await runDueDealWatchPages();
 
-    expect(processOneWatchTargetMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), fakeVerifier);
+    expect(processOneWatchTargetMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), fakeVerifier, expect.anything());
   });
 });
 
@@ -250,6 +250,10 @@ describe("runDueDealWatchPages — never throws", () => {
         productsRemoved: 0,
         candidatesInspected: 0,
         filteredOut: 0,
+        filterNoCurrentPrice: 0,
+        filterNoReferenceOrPrevious: 0,
+        filterPriceNotLower: 0,
+        filterBelowThreshold: 0,
         periodicRechecks: 0,
         aiVerifierCalls: 0,
         aiVerifierVerified: 0,

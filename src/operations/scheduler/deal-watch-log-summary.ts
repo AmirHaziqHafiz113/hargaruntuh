@@ -28,7 +28,9 @@ export function formatDealWatchTargetLogLine(outcome: DealWatchTargetOutcome): s
     `productsSeen=${outcome.productsSeen} productsNew=${outcome.productsNew} pricesChanged=${outcome.pricesChanged} ` +
     `discountsChanged=${outcome.discountsChanged} productsRemoved=${outcome.productsRemoved} ` +
     `periodicRechecks=${outcome.periodicRechecks} candidatesInspected=${outcome.candidatesInspected} ` +
-    `filteredOut=${outcome.filteredOut} aiVerifierCalls=${outcome.aiVerifierCalls} ` +
+    `filteredOut=${outcome.filteredOut} filterNoCurrentPrice=${outcome.filterNoCurrentPrice} ` +
+    `filterNoReferenceOrPrevious=${outcome.filterNoReferenceOrPrevious} filterPriceNotLower=${outcome.filterPriceNotLower} ` +
+    `filterBelowThreshold=${outcome.filterBelowThreshold} aiVerifierCalls=${outcome.aiVerifierCalls} ` +
     `aiVerifierVerified=${outcome.aiVerifierVerified} aiVerifierUncertain=${outcome.aiVerifierUncertain} ` +
     `aiVerifierInvalid=${outcome.aiVerifierInvalid} aiVerifierUnavailable=${outcome.aiVerifierUnavailable} ` +
     `dealCandidatesCreated=${outcome.dealCandidatesCreated} dealsExpired=${outcome.dealsExpired} durationMs=${outcome.durationMs}`;
@@ -47,7 +49,9 @@ export function formatDealWatchTickSummaryLine(summary: DealWatchTickSummary): s
     `productsSeen=${summary.productsSeen} productsNew=${summary.productsNew} pricesChanged=${summary.pricesChanged} ` +
     `discountsChanged=${summary.discountsChanged} productsRemoved=${summary.productsRemoved} ` +
     `periodicRechecks=${summary.periodicRechecks} candidatesInspected=${summary.candidatesInspected} ` +
-    `filteredOut=${summary.filteredOut} aiVerifierCalls=${summary.aiVerifierCalls} ` +
+    `filteredOut=${summary.filteredOut} filterNoCurrentPrice=${summary.filterNoCurrentPrice} ` +
+    `filterNoReferenceOrPrevious=${summary.filterNoReferenceOrPrevious} filterPriceNotLower=${summary.filterPriceNotLower} ` +
+    `filterBelowThreshold=${summary.filterBelowThreshold} aiVerifierCalls=${summary.aiVerifierCalls} ` +
     `aiVerifierVerified=${summary.aiVerifierVerified} aiVerifierUncertain=${summary.aiVerifierUncertain} ` +
     `aiVerifierInvalid=${summary.aiVerifierInvalid} aiVerifierUnavailable=${summary.aiVerifierUnavailable} ` +
     `dealCandidatesCreated=${summary.dealCandidatesCreated} dealsExpired=${summary.dealsExpired}`
