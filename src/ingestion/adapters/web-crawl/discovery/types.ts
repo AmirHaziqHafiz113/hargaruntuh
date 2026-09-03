@@ -67,5 +67,23 @@ export interface DiscoverRetailerSiteResult {
   rootScopeUrlsSeen: number;
   rootScopeUrlsAccepted: number;
   rootScopeUrlsRejected: number;
+  /**
+   * Outbound HTTP requests this run actually issued (robots.txt + every
+   * sitemap file + every HTML fallback page) — `limits.maxRequestsPerRun`
+   * minus whatever remained of that budget when the run finished. Lets a
+   * caller sharing a larger budget across several stages (see
+   * src/operations/retailers/scan-budget.ts) book the real cost back
+   * against its own accounting instead of assuming the full ceiling was
+   * spent.
+   */
+  requestsUsed: number;
+  /**
+   * True when this run stopped because its OWN request budget
+   * (`limits.maxRequestsPerRun`) was exhausted, not merely because there
+   * was nothing left to discover — i.e. lower-priority sitemap/HTML-
+   * followup exploration was skipped and could find more on a future run.
+   * Never true for a run that finished naturally with budget to spare.
+   */
+  discoveryDeferred: boolean;
   errors: DiscoveryIssue[];
 }

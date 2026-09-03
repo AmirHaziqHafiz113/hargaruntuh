@@ -27,6 +27,7 @@ function baseInput(overrides: Partial<ScheduledSourceEligibilityInput> = {}): Sc
   return {
     isActive: true,
     slug: "fake-schedulable-source",
+    sourceType: "api",
     scheduleEnabled: true,
     scheduleIntervalMinutes: 60,
     nextRunAt: "2026-08-27T09:00:00.000Z",
@@ -73,6 +74,14 @@ describe("isSourceDueToRun", () => {
 
   it("an otherwise-eligible, schedulable source is due", () => {
     expect(isSourceDueToRun(baseInput(), NOW, ALWAYS_SCHEDULABLE)).toBe(true);
+  });
+
+  it("a web-crawl source is NEVER due through this path, even with schedule_enabled=true and an otherwise-eligible schedule — the AI Scout + deal watcher is its only automatic path", () => {
+    expect(isSourceDueToRun(baseInput({ sourceType: "web-crawl" }), NOW, ALWAYS_SCHEDULABLE)).toBe(false);
+  });
+
+  it("a web-crawl source is never due regardless of registry capability (the sourceType guard runs before the registry check)", () => {
+    expect(isSourceDueToRun(baseInput({ sourceType: "web-crawl" }), NOW, NEVER_SCHEDULABLE)).toBe(false);
   });
 
   // Real-registry checks below — no injected capability function, so these

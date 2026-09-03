@@ -54,6 +54,21 @@
  * as defense-in-depth, so a failure in any one can never prevent the
  * others' own results from being recorded/returned ("one subsystem
  * failure must not prevent the others from running").
+ *
+ * -----------------------------------------------------------------------------
+ * Website (web-crawl) retailers: exactly ONE automatic acquisition path
+ * -----------------------------------------------------------------------------
+ * runDueDealWatchPages() + runDueWebsiteDealVerifications() ARE that one
+ * automatic path for `source_type = 'web-crawl'` sources — driven entirely
+ * by `discovered_pages` rows a prior scanRetailerForDeals (AI Retailer
+ * Scout) run already registered as `page_type = 'sale'`. runDueSources(),
+ * below, deliberately EXCLUDES every web-crawl source from its own
+ * recurring catalogue-collector pass (see that module's own doc) — the old
+ * catalogue-wide collector it still drives for every other source type
+ * remains reachable for a website retailer ONLY through an explicit admin
+ * action (Advanced -> Manual Collect Products -> runQueuedManualCollections(),
+ * already awaited above), never automatically and never through this
+ * function's own runDueSources() call.
  */
 
 import "server-only";

@@ -58,6 +58,7 @@ describe("scanRetailerForDealsAction — success", () => {
       result: {
         discovery: DISCOVERY_RESULT,
         candidatesAnalyzed: 18,
+        candidatesDeferred: 0,
         dealPagesRegistered: 3,
         verdicts: [{ url: "https://x.com/hot-deals/", verdict: "WATCH", confidence: 90, reason: "ok" }],
         aiProvider: "deepseek",
@@ -72,6 +73,7 @@ describe("scanRetailerForDealsAction — success", () => {
       summary: {
         pagesDiscovered: 18,
         candidatesAnalyzed: 18,
+        candidatesDeferred: 0,
         dealPagesRegistered: 3,
         verdicts: [{ url: "https://x.com/hot-deals/", verdict: "WATCH", confidence: 90, reason: "ok" }],
         aiProvider: "deepseek",

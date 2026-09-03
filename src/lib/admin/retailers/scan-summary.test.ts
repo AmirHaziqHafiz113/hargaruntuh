@@ -7,6 +7,7 @@ function summary(overrides: Partial<ScanSummaryDisplay> = {}): ScanSummaryDispla
   return {
     pagesDiscovered: 18,
     candidatesAnalyzed: 18,
+    candidatesDeferred: 0,
     dealPagesRegistered: 0,
     verdicts: [],
     aiProvider: "deepseek",
@@ -64,11 +65,14 @@ describe("buildScanInlineSummary — zero deal pages is compact", () => {
 });
 
 describe("buildScanInlineSummary — passthrough counts", () => {
-  it("carries pagesDiscovered/candidatesAnalyzed/dealPagesRegistered verbatim", () => {
-    const result = buildScanInlineSummary(summary({ pagesDiscovered: 18, candidatesAnalyzed: 15, dealPagesRegistered: 3 }));
+  it("carries pagesDiscovered/candidatesAnalyzed/candidatesDeferred/dealPagesRegistered verbatim", () => {
+    const result = buildScanInlineSummary(
+      summary({ pagesDiscovered: 18, candidatesAnalyzed: 15, candidatesDeferred: 4, dealPagesRegistered: 3 })
+    );
 
     expect(result.pagesDiscovered).toBe(18);
     expect(result.candidatesAnalyzed).toBe(15);
+    expect(result.candidatesDeferred).toBe(4);
     expect(result.dealPagesRegistered).toBe(3);
   });
 });

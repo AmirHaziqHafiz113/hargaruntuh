@@ -9,6 +9,7 @@ vi.mock("./discovery-runner", () => ({ runRetailerDiscovery: runRetailerDiscover
 vi.mock("@/ai/retailer-scout/run-retailer-scout", () => ({ runRetailerScout: runRetailerScoutMock }));
 
 import { scanRetailerForDeals } from "./scan";
+import { MAX_RETAILER_SCAN_SUBREQUESTS, RESERVED_FOR_SCOUT_AND_PERSISTENCE } from "./scan-budget";
 
 const DISCOVERY_RESULT = {
   pagesDiscovered: 18,
@@ -21,6 +22,8 @@ const DISCOVERY_RESULT = {
   rootScopeUrlsSeen: 18,
   rootScopeUrlsAccepted: 18,
   rootScopeUrlsRejected: 0,
+  requestsUsed: 10,
+  discoveryDeferred: false,
   errors: [],
 };
 
@@ -35,28 +38,68 @@ describe("scanRetailerForDeals — composes discovery + Scout, never duplicates 
       status: "ok",
       result: {
         candidatesAnalyzed: 18,
+        candidatesDeferred: 2,
+        budgetLimited: false,
         verdicts: [{ url: "https://x.com/hot-deals/", verdict: "WATCH", confidence: 90, reason: "ok" }],
         registered: 3,
         failedFinalQualification: 0,
+        registrationFailed: 0,
         usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 1, outputTokens: 1, latencyMs: 1 },
       },
     });
 
     const result = await scanRetailerForDeals("source-1");
 
-    expect(runRetailerDiscoveryMock).toHaveBeenCalledWith("source-1");
-    expect(runRetailerScoutMock).toHaveBeenCalledWith("source-1");
+    // Discovery is given only its reserved share of the shared budget, not
+    // the full ceiling — see scan-budget.ts's own doc for the split.
+    expect(runRetailerDiscoveryMock).toHaveBeenCalledWith("source-1", {
+      maxRequestsPerRun: MAX_RETAILER_SCAN_SUBREQUESTS - RESERVED_FOR_SCOUT_AND_PERSISTENCE,
+    });
+    // Scout receives the SAME shared budget object discovery just spent
+    // from — not a bare sourceId call.
+    expect(runRetailerScoutMock).toHaveBeenCalledTimes(1);
+    const [scoutSourceId, sharedBudget] = runRetailerScoutMock.mock.calls[0];
+    expect(scoutSourceId).toBe("source-1");
+    expect(sharedBudget.used).toBe(DISCOVERY_RESULT.requestsUsed);
+    expect(sharedBudget.remaining).toBe(MAX_RETAILER_SCAN_SUBREQUESTS - DISCOVERY_RESULT.requestsUsed);
+
     expect(result).toEqual({
       status: "ok",
       result: {
         discovery: DISCOVERY_RESULT,
         candidatesAnalyzed: 18,
+        candidatesDeferred: 2,
         dealPagesRegistered: 3,
         verdicts: [{ url: "https://x.com/hot-deals/", verdict: "WATCH", confidence: 90, reason: "ok" }],
         aiProvider: "deepseek",
         aiModel: "deepseek-v4-flash",
+        budgetLimited: false,
       },
     });
+  });
+
+  it("marks the summary budgetLimited when discovery itself was deferred by the shared budget", async () => {
+    runRetailerDiscoveryMock.mockResolvedValue({ status: "ok", result: { ...DISCOVERY_RESULT, discoveryDeferred: true } });
+    runRetailerScoutMock.mockResolvedValue({
+      status: "ok",
+      result: {
+        candidatesAnalyzed: 5,
+        candidatesDeferred: 0,
+        budgetLimited: false,
+        verdicts: [],
+        registered: 0,
+        failedFinalQualification: 0,
+        registrationFailed: 0,
+        usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 1, outputTokens: 1, latencyMs: 1 },
+      },
+    });
+
+    const result = await scanRetailerForDeals("source-1");
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.result.budgetLimited).toBe(true);
+    }
   });
 
   it("never calls Scout when discovery itself fails", async () => {

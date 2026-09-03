@@ -15,6 +15,24 @@
  * heartbeat, cooperative cancellation, stale-run recovery, and deal
  * evaluation — none of that is reimplemented here.
  *
+ * WEBSITE (`source_type = 'web-crawl'`) RETAILERS ARE NEVER SELECTED HERE —
+ * this is the legacy catalogue-wide collector's recurring trigger, and it is
+ * deliberately excluded twice over: loadCandidateSources' own
+ * `.neq("source_type", "web-crawl")` filter, and isSourceDueToRun's explicit
+ * sourceType check (due.ts). A website retailer's ONLY automatic acquisition
+ * path is scanRetailerForDeals (AI Scout) -> registered deal-hub watch
+ * targets -> runDueDealWatchPages/runDueWebsiteDealVerifications
+ * (src/operations/scheduler/run-due-deal-watch-pages.ts and
+ * run-due-website-deal-verifications.ts), both already called BEFORE this
+ * function in the Cloudflare scheduled handler
+ * (cloudflare-scheduled-handler.ts). The old collector this function still
+ * drives remains reachable ONLY via an explicit admin action — "Advanced ->
+ * Manual Collect Products" -> a queued `import_runs` row ->
+ * runQueuedManualCollections() (run-queued-manual-collections.ts) — never
+ * automatically, and never through this recurring path, even for an
+ * existing production row that still has `schedule_enabled = true` left
+ * over from before this architecture change.
+ *
  * Ordering is the load-bearing part of this module: for each due source,
  * the schedule is claimed (next_run_at advanced) BEFORE runRegisteredSource()
  * is ever called. That means a busy, failed, or cancelled outcome can never
@@ -44,6 +62,7 @@
 import "server-only";
 
 import { runRegisteredSource } from "@/operations/imports/run-source";
+import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import { processWithAttemptCap } from "./attempt-cap";
@@ -58,6 +77,7 @@ interface CandidateSourceRow {
   id: string;
   slug: string;
   name: string;
+  source_type: string;
   is_active: boolean;
   schedule_enabled: boolean;
   schedule_interval_minutes: number | null;
@@ -76,14 +96,24 @@ interface CandidateSourceRow {
  * by supabase/migrations/0010_source_scheduling.sql). The actual per-run
  * execution cap is enforced separately, by processWithAttemptCap in
  * runDueSources below — NOT by this query's limit.
+ *
+ * The `.neq("source_type", WEB_CRAWL_SOURCE_TYPE)` filter is the FIRST of
+ * two independent web-crawl exclusions (the second is isSourceDueToRun's own
+ * explicit sourceType check, below) — website retailers' only automatic
+ * acquisition path is the AI Scout + deal watcher, never this recurring
+ * catalogue-wide collector, REGARDLESS of what `schedule_enabled` says on an
+ * existing row (see due.ts's module doc). Filtering here also means a
+ * web-crawl row never even occupies a slot in the bounded
+ * CANDIDATE_FETCH_LIMIT window in the first place.
  */
 async function loadCandidateSources(now: Date): Promise<CandidateSourceRow[] | null> {
   try {
     const { data, error } = await supabaseAdmin
       .from("data_sources")
-      .select("id, slug, name, is_active, schedule_enabled, schedule_interval_minutes, next_run_at")
+      .select("id, slug, name, source_type, is_active, schedule_enabled, schedule_interval_minutes, next_run_at")
       .eq("is_active", true)
       .eq("schedule_enabled", true)
+      .neq("source_type", WEB_CRAWL_SOURCE_TYPE)
       .lte("next_run_at", now.toISOString())
       .order("next_run_at", { ascending: true })
       .limit(CANDIDATE_FETCH_LIMIT);
@@ -109,6 +139,7 @@ async function processCandidate(source: CandidateSourceRow, now: Date): Promise<
     {
       isActive: source.is_active,
       slug: source.slug,
+      sourceType: source.source_type,
       scheduleEnabled: source.schedule_enabled,
       scheduleIntervalMinutes: source.schedule_interval_minutes,
       nextRunAt: source.next_run_at,

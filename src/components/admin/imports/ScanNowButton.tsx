@@ -65,6 +65,7 @@ export function ScanNowButton({ sourceId, sourceName }: ScanNowButtonProps) {
             <p className="font-semibold text-ink-700">Scan complete</p>
             <p>{inline.candidatesAnalyzed} pages analyzed</p>
             <p className="font-semibold text-save-700">{inline.dealPagesRegistered} deal pages registered</p>
+            {inline.candidatesDeferred > 0 ? <p>{inline.candidatesDeferred} candidates deferred to next Scan Now</p> : null}
 
             {inline.topWatch.length > 0 ? (
               <div className="space-y-0.5">

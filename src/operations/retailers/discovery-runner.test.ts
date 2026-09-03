@@ -100,6 +100,35 @@ describe("runRetailerDiscovery", () => {
     expect(result).toEqual({ status: "ok", result: EMPTY_SUCCESS_RESULT });
   });
 
+  it("passes a caller-supplied maxRequestsPerRun override through as a full limits object (Step 0 shared scan budget)", async () => {
+    mockSource({
+      id: "source-1",
+      source_type: "web-crawl",
+      configuration: { version: 1, rootUrl: "https://www.example.com/", hostname: "www.example.com" },
+    });
+    discoverRetailerSiteMock.mockResolvedValue(EMPTY_SUCCESS_RESULT);
+
+    await runRetailerDiscovery("source-1", { maxRequestsPerRun: 25 });
+
+    expect(discoverRetailerSiteMock).toHaveBeenCalledTimes(1);
+    const [, limits] = discoverRetailerSiteMock.mock.calls[0];
+    expect(limits).toMatchObject({ maxRequestsPerRun: 25 });
+  });
+
+  it("never passes a negative maxRequestsPerRun through, even if the caller computed a negative allowance", async () => {
+    mockSource({
+      id: "source-1",
+      source_type: "web-crawl",
+      configuration: { version: 1, rootUrl: "https://www.example.com/", hostname: "www.example.com" },
+    });
+    discoverRetailerSiteMock.mockResolvedValue(EMPTY_SUCCESS_RESULT);
+
+    await runRetailerDiscovery("source-1", { maxRequestsPerRun: -5 });
+
+    const [, limits] = discoverRetailerSiteMock.mock.calls[0];
+    expect(limits).toMatchObject({ maxRequestsPerRun: 0 });
+  });
+
   it("records one operational event on a run-level failure", async () => {
     mockSource({
       id: "source-1",

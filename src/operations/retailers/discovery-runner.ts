@@ -20,12 +20,27 @@
 
 import "server-only";
 
+import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
 import { discoverRetailerSite } from "@/ingestion/adapters/web-crawl/discovery/discover";
 import type { DiscoverRetailerSiteResult } from "@/ingestion/adapters/web-crawl/discovery/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { recordOperationalEvent } from "@/operations/monitoring/record-event";
 
 import { parseWebCrawlConfiguration, WEB_CRAWL_SOURCE_TYPE } from "./types";
+
+export interface RunRetailerDiscoveryOptions {
+  /**
+   * Caller-supplied ceiling on this run's own outbound HTTP requests,
+   * overriding DEFAULT_DISCOVERY_LIMITS.maxRequestsPerRun (40) — used by
+   * scanRetailerForDeals (scan.ts) to give discovery only its share of the
+   * shared RetailerScanBudget (scan-budget.ts), so discovery can never
+   * claim the entire shared budget and leave nothing for Scout + watch
+   * registration afterward. Omitted means the existing default behavior,
+   * unchanged for every other caller (e.g. a future standalone "Discover
+   * Site" action).
+   */
+  maxRequestsPerRun?: number;
+}
 
 export type RunRetailerDiscoveryResult =
   | { status: "ok"; result: DiscoverRetailerSiteResult }
@@ -81,7 +96,10 @@ function isRunLevelFailure(result: DiscoverRetailerSiteResult): boolean {
   );
 }
 
-export async function runRetailerDiscovery(sourceId: string): Promise<RunRetailerDiscoveryResult> {
+export async function runRetailerDiscovery(
+  sourceId: string,
+  options?: RunRetailerDiscoveryOptions
+): Promise<RunRetailerDiscoveryResult> {
   const source = await loadSource(sourceId);
 
   if (!source) {
@@ -98,11 +116,16 @@ export async function runRetailerDiscovery(sourceId: string): Promise<RunRetaile
     return { status: "invalid_configuration" };
   }
 
-  const result = await discoverRetailerSite({
-    dataSourceId: source.id,
-    rootUrl: configuration.rootUrl,
-    hostname: configuration.hostname,
-  });
+  const target = { dataSourceId: source.id, rootUrl: configuration.rootUrl, hostname: configuration.hostname };
+
+  // Only pass an explicit `limits` override when the caller actually gave
+  // one — preserves discoverRetailerSite's own default-parameter behavior
+  // (and every existing caller's expectations) when no shared budget is in
+  // play.
+  const result =
+    options?.maxRequestsPerRun !== undefined
+      ? await discoverRetailerSite(target, { ...DEFAULT_DISCOVERY_LIMITS, maxRequestsPerRun: Math.max(0, options.maxRequestsPerRun) })
+      : await discoverRetailerSite(target);
 
   if (isRunLevelFailure(result)) {
     await recordOperationalEvent({

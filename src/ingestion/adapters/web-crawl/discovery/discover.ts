@@ -38,7 +38,7 @@ export interface DiscoveryTarget {
   hostname: string;
 }
 
-function emptyResult(errors: DiscoveryIssue[]): DiscoverRetailerSiteResult {
+function emptyResult(errors: DiscoveryIssue[], requestsUsed = 0): DiscoverRetailerSiteResult {
   return {
     pagesDiscovered: 0,
     pagesInserted: 0,
@@ -50,6 +50,8 @@ function emptyResult(errors: DiscoveryIssue[]): DiscoverRetailerSiteResult {
     rootScopeUrlsSeen: 0,
     rootScopeUrlsAccepted: 0,
     rootScopeUrlsRejected: 0,
+    requestsUsed,
+    discoveryDeferred: false,
     errors: errors.slice(0, MAX_REPORTED_ISSUES),
   };
 }
@@ -179,7 +181,7 @@ export async function discoverRetailerSite(
       message: "robots.txt could not be confirmed — discovery stopped for this run (conservative policy)",
     });
 
-    return emptyResult(issues);
+    return emptyResult(issues, limits.maxRequestsPerRun - budget.remaining);
   }
 
   const isAllowed = robots.status === "allowed_all" ? () => true : robots.isAllowed;
@@ -356,6 +358,13 @@ export async function discoverRetailerSite(
     rootScopeUrlsSeen,
     rootScopeUrlsAccepted,
     rootScopeUrlsRejected,
+    // budget.remaining <= 0 means this run's OWN request ceiling
+    // (limits.maxRequestsPerRun — possibly a caller-reduced share of a
+    // larger shared budget, see scan-budget.ts) was the reason lower-
+    // priority sitemap/HTML-followup exploration stopped, not merely that
+    // there was nothing left to discover.
+    requestsUsed: limits.maxRequestsPerRun - budget.remaining,
+    discoveryDeferred: budget.remaining <= 0,
     errors: issues.slice(0, MAX_REPORTED_ISSUES),
   };
 }

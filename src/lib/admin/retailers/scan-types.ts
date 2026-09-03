@@ -12,6 +12,8 @@ import type { RetailerScoutCandidateVerdict } from "@/ai/retailer-scout/types";
 export interface ScanSummaryDisplay {
   pagesDiscovered: number;
   candidatesAnalyzed: number;
+  /** Lower-priority candidates deferred by the evidence-fetch budget this run (Step 0 Part 9/11/13) — reconsidered on a future Scan Now. */
+  candidatesDeferred: number;
   dealPagesRegistered: number;
   verdicts: RetailerScoutCandidateVerdict[];
   aiProvider: string;

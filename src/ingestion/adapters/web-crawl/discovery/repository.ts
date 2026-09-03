@@ -225,6 +225,151 @@ export async function upsertManualWatchUrl(input: {
 }
 
 // -----------------------------------------------------------------------------
+// Bulk registration (AI Retailer Scout — Part 5/7)
+// -----------------------------------------------------------------------------
+
+export interface VerifiedWatchTarget {
+  rawUrl: string;
+  normalizedUrl: string;
+}
+
+export interface UpsertVerifiedWatchTargetsResult {
+  created: number;
+  promoted: number;
+  /** Already page_type='sale' for this source — deliberately NOT written, see this function's own doc. */
+  unchanged: number;
+}
+
+export type UpsertVerifiedWatchTargetsOutcome =
+  | { status: "ok"; result: UpsertVerifiedWatchTargetsResult }
+  | { status: "error" };
+
+/**
+ * Bulk counterpart to upsertManualWatchUrl, for a batch of targets ALREADY
+ * verified in the SAME operation (the AI Retailer Scout's WATCH + confidence
+ * + assessDealWatchTarget pipeline, run-retailer-scout.ts) — this function
+ * does no fetching and no re-verification, only DB writes. It exists
+ * specifically to replace the one-SELECT-plus-one-upsert-per-target loop
+ * that production logs showed exhausting the Cloudflare Worker subrequest
+ * budget (repeated "manual watch-url existence check" / "manual watch-url
+ * upsert" pairs, one per DeepSeek WATCH verdict): this does AT MOST one
+ * chunked existence read plus one chunked bulk upsert for the ENTIRE batch,
+ * regardless of how many targets it contains.
+ *
+ * URLs are deduped by normalizedUrl first (last one wins — the Scout is not
+ * expected to ever emit the same URL twice, this is defensive). Only
+ * `created` (no prior row) and `promoted` (a prior row existed with
+ * page_type OTHER than 'sale') targets are actually written, and both get
+ * their watch_fingerprint/watch_last_changed_at reset to null so the next
+ * watcher check establishes a clean baseline — the same "new/promoted watch
+ * page resets its baseline" behavior upsertManualWatchUrl already has.
+ * `unchanged` targets (already a valid page_type='sale' watch target) are
+ * INTENTIONALLY skipped entirely — Part 19's own requirement: a repeated
+ * "Scan Now" registering the same already-valid deal hub again must never
+ * reset its fingerprint and force an unnecessary watcher re-baseline.
+ *
+ * Never touches products/deals/social tables, same scope as every other
+ * function in this module.
+ */
+export async function upsertVerifiedWatchTargets(
+  dataSourceId: string,
+  targets: VerifiedWatchTarget[]
+): Promise<UpsertVerifiedWatchTargetsOutcome> {
+  if (targets.length === 0) {
+    return { status: "ok", result: { created: 0, promoted: 0, unchanged: 0 } };
+  }
+
+  const byNormalizedUrl = new Map<string, VerifiedWatchTarget>();
+
+  for (const target of targets) {
+    byNormalizedUrl.set(target.normalizedUrl, target);
+  }
+
+  const deduped = Array.from(byNormalizedUrl.values());
+  const normalizedUrls = deduped.map((target) => target.normalizedUrl);
+
+  const existingPageTypes = new Map<string, PageType>();
+
+  try {
+    for (const batch of chunk(normalizedUrls, EXISTENCE_CHECK_CHUNK_SIZE)) {
+      const { data, error } = await supabaseAdmin
+        .from("discovered_pages")
+        .select("normalized_url, page_type")
+        .eq("data_source_id", dataSourceId)
+        .in("normalized_url", batch);
+
+      if (error) {
+        console.error("[discovery] verified watch-target existence lookup failed:", error.message);
+
+        return { status: "error" };
+      }
+
+      for (const row of (data ?? []) as Array<{ normalized_url: string; page_type: PageType }>) {
+        existingPageTypes.set(row.normalized_url, row.page_type);
+      }
+    }
+  } catch (error) {
+    console.error("[discovery] verified watch-target existence lookup threw:", toMessage(error));
+
+    return { status: "error" };
+  }
+
+  let created = 0;
+  let promoted = 0;
+  let unchanged = 0;
+  const nowIso = new Date().toISOString();
+  const rowsToWrite: Record<string, unknown>[] = [];
+
+  for (const target of deduped) {
+    const existingType = existingPageTypes.get(target.normalizedUrl);
+
+    if (existingType === undefined) {
+      created += 1;
+    } else if (existingType !== "sale") {
+      promoted += 1;
+    } else {
+      unchanged += 1;
+      continue;
+    }
+
+    rowsToWrite.push({
+      data_source_id: dataSourceId,
+      url: target.rawUrl,
+      normalized_url: target.normalizedUrl,
+      page_type: "sale",
+      page_type_confidence: 1,
+      page_type_reason: "Registered by the AI Retailer Scout and verified within the same scan operation.",
+      discovery_status: "discovered",
+      discovery_method: "manual",
+      discovered_from: null,
+      robots_allowed: null,
+      watch_fingerprint: null,
+      watch_last_changed_at: null,
+      last_discovered_at: nowIso,
+      updated_at: nowIso,
+    });
+  }
+
+  try {
+    for (const batch of chunk(rowsToWrite, EXISTENCE_CHECK_CHUNK_SIZE)) {
+      const { error } = await supabaseAdmin.from("discovered_pages").upsert(batch, { onConflict: "data_source_id,normalized_url" });
+
+      if (error) {
+        console.error("[discovery] verified watch-target bulk upsert failed:", error.message);
+
+        return { status: "error" };
+      }
+    }
+  } catch (error) {
+    console.error("[discovery] verified watch-target bulk upsert threw:", toMessage(error));
+
+    return { status: "error" };
+  }
+
+  return { status: "ok", result: { created, promoted, unchanged } };
+}
+
+// -----------------------------------------------------------------------------
 // Read
 // -----------------------------------------------------------------------------
 

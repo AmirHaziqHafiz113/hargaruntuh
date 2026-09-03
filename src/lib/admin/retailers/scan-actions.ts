@@ -80,6 +80,7 @@ export async function scanRetailerForDealsAction(
         summary: {
           pagesDiscovered: outcome.result.discovery.pagesDiscovered,
           candidatesAnalyzed: outcome.result.candidatesAnalyzed,
+          candidatesDeferred: outcome.result.candidatesDeferred,
           dealPagesRegistered: outcome.result.dealPagesRegistered,
           verdicts: outcome.result.verdicts,
           aiProvider: outcome.result.aiProvider,

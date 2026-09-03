@@ -31,7 +31,13 @@ const { fromSpy, store } = vi.hoisted(() => ({
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
-import { getDiscoveredPages, markDiscoveryChecked, upsertDiscoveredPages, upsertManualWatchUrl } from "./repository";
+import {
+  getDiscoveredPages,
+  markDiscoveryChecked,
+  upsertDiscoveredPages,
+  upsertManualWatchUrl,
+  upsertVerifiedWatchTargets,
+} from "./repository";
 
 type Filter = (row: FakeRow) => boolean;
 
@@ -428,6 +434,96 @@ describe("upsertManualWatchUrl — Add Watch URL registration/promotion (task it
       rawUrl: "https://www.example.com/hot-deals/",
       normalizedUrl: "https://www.example.com/hot-deals/",
     });
+
+    for (const call of fromSpy.mock.calls) {
+      expect(call[0]).toBe("discovered_pages");
+    }
+  });
+});
+
+describe("upsertVerifiedWatchTargets — bulk AI Scout registration (Step 0 Part 5/7): O(1) round trips regardless of batch size", () => {
+  it("returns zero counts and never queries the database for an empty target list", async () => {
+    const result = await upsertVerifiedWatchTargets("source-1", []);
+
+    expect(result).toEqual({ status: "ok", result: { created: 0, promoted: 0, unchanged: 0 } });
+    expect(fromSpy).not.toHaveBeenCalled();
+  });
+
+  it("registers several brand-new targets in exactly one existence read plus one bulk upsert — never one round trip per target", async () => {
+    const targets = [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+      { rawUrl: "https://www.example.com/clearance/", normalizedUrl: "https://www.example.com/clearance/" },
+      { rawUrl: "https://www.example.com/warehouse-sale/", normalizedUrl: "https://www.example.com/warehouse-sale/" },
+    ];
+
+    const result = await upsertVerifiedWatchTargets("source-1", targets);
+
+    expect(result).toEqual({ status: "ok", result: { created: 3, promoted: 0, unchanged: 0 } });
+    expect(store.rows).toHaveLength(3);
+    expect(store.rows.every((row) => row.page_type === "sale" && row.discovery_method === "manual" && row.watch_fingerprint === null)).toBe(true);
+    // Exactly one query for the existence check plus one for the upsert —
+    // the N+1 pattern this function replaces did one SELECT + one upsert
+    // PER target (6 calls for 3 targets), not 2 total.
+    expect(fromSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("promotes an existing non-sale row and reports it as promoted, not created", async () => {
+    await upsertDiscoveredPages("source-1", [
+      candidate({ normalizedUrl: "https://www.example.com/hot-deals/", classification: { pageType: "other", confidence: 0.4, reason: "x" } }),
+    ]);
+
+    const result = await upsertVerifiedWatchTargets("source-1", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+    ]);
+
+    expect(result).toEqual({ status: "ok", result: { created: 0, promoted: 1, unchanged: 0 } });
+    expect(store.rows).toHaveLength(1);
+    expect(store.rows[0].page_type).toBe("sale");
+  });
+
+  it("does NOT write to an already page_type='sale' row — reports it unchanged and preserves its existing watch_fingerprint (Part 19: repeated Scan Now must not force a watcher re-baseline)", async () => {
+    await upsertVerifiedWatchTargets("source-1", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+    ]);
+    store.rows[0].watch_fingerprint = "already-baselined-fingerprint";
+    store.rows[0].watch_last_changed_at = "2026-01-01T00:00:00.000Z";
+
+    const result = await upsertVerifiedWatchTargets("source-1", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+    ]);
+
+    expect(result).toEqual({ status: "ok", result: { created: 0, promoted: 0, unchanged: 1 } });
+    expect(store.rows).toHaveLength(1);
+    expect(store.rows[0].watch_fingerprint).toBe("already-baselined-fingerprint");
+    expect(store.rows[0].watch_last_changed_at).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  it("dedupes repeated normalizedUrl entries within the same call", async () => {
+    const result = await upsertVerifiedWatchTargets("source-1", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+    ]);
+
+    expect(result).toEqual({ status: "ok", result: { created: 1, promoted: 0, unchanged: 0 } });
+    expect(store.rows).toHaveLength(1);
+  });
+
+  it("keeps identity isolated per data source, same (data_source_id, normalized_url) uniqueness as upsertManualWatchUrl", async () => {
+    await upsertVerifiedWatchTargets("source-1", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+    ]);
+    await upsertVerifiedWatchTargets("source-2", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+    ]);
+
+    expect(store.rows).toHaveLength(2);
+    expect(new Set(store.rows.map((row) => row.data_source_id))).toEqual(new Set(["source-1", "source-2"]));
+  });
+
+  it("never writes to products/merchants/listings/price_history", async () => {
+    await upsertVerifiedWatchTargets("source-1", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
+    ]);
 
     for (const call of fromSpy.mock.calls) {
       expect(call[0]).toBe("discovered_pages");

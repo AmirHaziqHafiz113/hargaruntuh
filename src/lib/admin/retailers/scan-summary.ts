@@ -15,6 +15,8 @@ export const MAX_INLINE_WATCH_RESULTS = 3;
 export interface ScanInlineSummary {
   pagesDiscovered: number;
   candidatesAnalyzed: number;
+  /** Candidates deferred to a future Scan Now by the evidence-fetch budget (Part 9/11/13) — 0 for a normal scan that fit everything in budget. */
+  candidatesDeferred: number;
   dealPagesRegistered: number;
   /** Highest-confidence WATCH verdicts first, capped at MAX_INLINE_WATCH_RESULTS. IGNORE verdicts are never included here. */
   topWatch: RetailerScoutCandidateVerdict[];
@@ -31,6 +33,7 @@ export function buildScanInlineSummary(summary: ScanSummaryDisplay): ScanInlineS
   return {
     pagesDiscovered: summary.pagesDiscovered,
     candidatesAnalyzed: summary.candidatesAnalyzed,
+    candidatesDeferred: summary.candidatesDeferred,
     dealPagesRegistered: summary.dealPagesRegistered,
     topWatch,
     hasResults: summary.verdicts.length > 0,

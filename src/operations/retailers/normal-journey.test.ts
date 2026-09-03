@@ -72,6 +72,8 @@ const DISCOVERY_RESULT = {
   rootScopeUrlsSeen: 18,
   rootScopeUrlsAccepted: 18,
   rootScopeUrlsRejected: 0,
+  requestsUsed: 10,
+  discoveryDeferred: false,
   errors: [],
 };
 
@@ -196,31 +198,38 @@ describe("Step 0 Part 24 — the normal Admin journey needs ONLY Add Retailer", 
       status: "ok",
       result: {
         candidatesAnalyzed: 18,
+        candidatesDeferred: 0,
+        budgetLimited: false,
         verdicts: [{ url: "https://retailer.example/my/hot-deals/", verdict: "WATCH", confidence: 90, reason: "real deal hub" }],
         registered: 1,
         failedFinalQualification: 0,
+        registrationFailed: 0,
         usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 1, outputTokens: 1, latencyMs: 1 },
       },
     });
 
     const scanResult = await scanRetailerForDeals(onboardResult.dataSourceId);
 
-    expect(runRetailerDiscoveryMock).toHaveBeenCalledWith(onboardResult.dataSourceId);
-    expect(runRetailerScoutMock).toHaveBeenCalledWith(onboardResult.dataSourceId);
+    expect(runRetailerDiscoveryMock).toHaveBeenCalledTimes(1);
+    expect(runRetailerDiscoveryMock.mock.calls[0][0]).toBe(onboardResult.dataSourceId);
+    expect(runRetailerScoutMock).toHaveBeenCalledTimes(1);
+    expect(runRetailerScoutMock.mock.calls[0][0]).toBe(onboardResult.dataSourceId);
     expect(scanResult).toEqual({
       status: "ok",
       result: {
         discovery: DISCOVERY_RESULT,
         candidatesAnalyzed: 18,
+        candidatesDeferred: 0,
         dealPagesRegistered: 1,
         verdicts: [{ url: "https://retailer.example/my/hot-deals/", verdict: "WATCH", confidence: 90, reason: "real deal hub" }],
+        budgetLimited: false,
         aiProvider: "deepseek",
         aiModel: "deepseek-v4-flash",
       },
     });
 
     // "watching requires no further Admin action" — actual watch-target
-    // registration (upsertManualWatchUrl -> page_type='sale') is
+    // registration (upsertVerifiedWatchTargets -> page_type='sale') is
     // runRetailerScout's OWN, separately-tested responsibility
     // (run-retailer-scout.test.ts's "WATCH + high confidence + deterministic
     // pass -> registered" case) — nothing in this journey calls
