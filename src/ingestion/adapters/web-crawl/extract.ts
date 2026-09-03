@@ -220,6 +220,44 @@ function resolveCanonicalUrl(html: string, pageUrl: string, hostname: string): s
   return resolved.value.href;
 }
 
+/**
+ * Resolves a possibly relative or protocol-relative image URL against the
+ * page it was found on (production-diagnosis follow-up — post-filter
+ * visibility gap traced all the way to ingestion): `og:image`/JSON-LD
+ * `image` are frequently emitted as a root-relative (`/wp-content/...`) or
+ * protocol-relative (`//cdn.example.com/...`) path rather than a full
+ * absolute URL — a normal, common real-world HTML pattern (WordPress/
+ * WooCommerce templates in particular), never a sign of a broken adapter.
+ * validateListing()'s own `optionalUrl` (src/ingestion/validation.ts)
+ * requires every SUPPLIED imageUrl to already be a well-formed absolute
+ * http(s) URL and rejects the ENTIRE listing otherwise — reasonable for a
+ * marketplace adapter (a malformed URL there really does mean the adapter
+ * is wrong), but not for arbitrary retailer HTML, where this would cause
+ * genuinely-valid product-price evidence to be discarded over a cosmetic
+ * image path. Deliberately narrow: only resolves image URLs to their
+ * absolute form (same `new URL(href, base)` mechanism normalizeCandidateUrl
+ * already uses for productUrl) — never widens what counts as valid, never
+ * touches identity/price validation, and applies NO in-scope/hostname
+ * restriction (unlike resolveCanonicalUrl above): images are routinely
+ * served from a different CDN subdomain than the product page itself, and
+ * this pipeline never fetches/crawls an image URL, only stores it. Returns
+ * null (dropped, never a validation failure) for anything that still isn't
+ * a real http(s) URL once resolved.
+ */
+function resolveImageUrl(raw: string | null, pageUrl: string): string | null {
+  if (raw === null) {
+    return null;
+  }
+
+  try {
+    const resolved = new URL(raw, pageUrl);
+
+    return resolved.protocol === "http:" || resolved.protocol === "https:" ? resolved.href : null;
+  } catch {
+    return null;
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Reference/old price — conservative by construction: only whitelisted,
 // unambiguous "this is a former price" signals are ever checked.
@@ -1289,7 +1327,7 @@ export function extractProductFromHtml(html: string, pageUrl: string, context: E
     externalMerchantId: context.externalMerchantId,
     title,
     productUrl,
-    imageUrl: winning?.image ?? extractMetaContent(html, "og:image"),
+    imageUrl: resolveImageUrl(winning?.image ?? extractMetaContent(html, "og:image"), productUrl),
     sku,
     availability,
     brand: winning?.brand ?? null,

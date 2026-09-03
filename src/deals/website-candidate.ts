@@ -104,7 +104,14 @@ export type CreateVerifiedWebsiteDealCandidateResult =
   | { status: "retry_deferred"; nextEligibleAt: string }
   | { status: "no_listing" }
   | { status: "manual_takeover" }
-  | { status: "ingestion_failed" }
+  /**
+   * Production-diagnosis follow-up (ingestion visibility gap) — `code` is
+   * the same IngestionErrorCode the ingestion engine itself already records
+   * in `import_errors.error_code` (src/ingestion/types.ts); `reason` is its
+   * short, safe-to-log message (e.g. the exact validation issues). Never a
+   * raw Supabase error object, never the full listing payload.
+   */
+  | { status: "ingestion_failed"; code: string; reason: string }
   | { status: "listing_lookup_failed" };
 
 /**
@@ -132,14 +139,64 @@ function logVerifierDecisionSample(
 }
 
 /**
+ * Maps the ingestion engine's own IngestionErrorCode (src/ingestion/
+ * types.ts, already recorded verbatim in `import_errors.error_code`) to a
+ * short human-readable pipeline stage — never a new error taxonomy, just a
+ * coarser grouping of the SAME codes for a quick "where did this fail"
+ * read at a glance.
+ */
+function stageForIngestionErrorCode(code: string): string {
+  switch (code) {
+    case "normalize_failed":
+      return "normalize";
+    case "validation_failed":
+      return "validation";
+    case "unknown_marketplace":
+      return "marketplace";
+    case "persist_failed":
+      return "persist";
+    case "source_not_found":
+    case "source_inactive":
+    case "load_failed":
+    case "run_failed":
+      return "run";
+    default:
+      return "unknown";
+  }
+}
+
+/**
+ * Bounded, SAFE sample of one real ingestion failure (production-diagnosis
+ * follow-up, Part 2) — the narrow reason handOffDealWatchCandidates()/
+ * runIngestion() already computed (src/ingestion/ingest.ts's own
+ * IngestionIssue), never a raw Supabase error object, never the full
+ * listing payload, never raw HTML.
+ */
+function logWebsiteIngestionFailureSample(
+  candidate: WatchProductCandidate,
+  detail: { stage: string; code: string; reason: string }
+): void {
+  console.log("[website-ingestion] failed", {
+    title: candidate.title,
+    productUrl: candidate.productUrl,
+    currentPrice: candidate.currentPrice,
+    referencePrice: candidate.referencePrice,
+    stage: detail.stage,
+    code: detail.code,
+    reason: detail.reason,
+  });
+}
+
+/**
  * Bounded, SAFE sample of one candidate that PASSED the cheap deterministic
  * filter but never reached (or never needed) a real DealVerifier.verify()
  * call this tick (production-diagnosis follow-up, Part 4) — covers every
  * early-return status in this file EXCEPT manual_takeover (which happens
  * AFTER a real verify() call already logged via logVerifierDecisionSample
- * above, so it is not a "pre-call" exit at all). Bounded product facts
- * only, never raw HTML/the full ai_verification JSON/secrets/cookies/
- * headers.
+ * above, so it is not a "pre-call" exit at all) and ingestion_failed (which
+ * gets its own richer logWebsiteIngestionFailureSample above instead).
+ * Bounded product facts only, never raw HTML/the full ai_verification
+ * JSON/secrets/cookies/headers.
  */
 function logPreCallExitSample(
   candidate: WatchProductCandidate,
@@ -196,12 +253,24 @@ export async function createVerifiedWebsiteDealCandidate(
   const ingestionResult = await handOffDealWatchCandidates({ sourceSlug: input.context.sourceSlug }, [candidate.listing]);
 
   if (!ingestionResult || ingestionResult.processed === 0) {
+    // Production-diagnosis follow-up (Part 2): handOffDealWatchCandidates()
+    // -> runIngestion() already computes a narrow, typed reason for every
+    // rejected item (or a run-level failure) — surface THAT verbatim rather
+    // than the previous bare "ingestion_failed" with no further detail.
+    // `errors[0]` is the right (and only) one to read here: this call site
+    // always hands runIngestion exactly one item, so at most one item-level
+    // issue can exist, and a run-level failure (e.g. source_not_found)
+    // populates the same array the identical way.
+    const firstError = ingestionResult?.errors[0] ?? null;
+    const code = firstError?.code ?? "run_failed";
+    const reason = firstError?.message ?? (ingestionResult ? `ingestion run ended with status "${ingestionResult.status}"` : "handOffDealWatchCandidates returned no result");
+
     if (input.preCallExitBudget?.canSample()) {
-      logPreCallExitSample(candidate, "ingestion_failed", false, null, null, null);
+      logWebsiteIngestionFailureSample(candidate, { stage: stageForIngestionErrorCode(code), code, reason });
       input.preCallExitBudget.recordSample();
     }
 
-    return { status: "ingestion_failed" };
+    return { status: "ingestion_failed", code, reason };
   }
 
   // Verifier-hardening follow-up 2 — ONE read for both the listing id and

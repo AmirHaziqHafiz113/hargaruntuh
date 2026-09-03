@@ -477,3 +477,62 @@ describe("extractProductFromHtml — cross-retailer generic fixture sweep (task 
     expect(result.price.currentPrice).not.toBe(166.58);
   });
 });
+
+describe("extractProductFromHtml — imageUrl resolution (production-diagnosis follow-up: ingestion_failed root cause)", () => {
+  const PRODUCT_URL = "https://www.senheng.com.my/product/10kg-washer-dryer-hd100-a357s8/";
+
+  it("resolves a root-relative og:image against the page URL to a full absolute URL", () => {
+    const html = `
+      <html><head>
+        <meta property="og:title" content="10kg Heat Pump Dryer" />
+        <meta property="og:image" content="/wp-content/uploads/2024/dryer.jpg" />
+        <meta property="product:price:amount" content="2599" />
+      </head><body></body></html>
+    `;
+
+    const result = extractProductFromHtml(html, PRODUCT_URL, { hostname: "www.senheng.com.my", externalMerchantId: "senheng" });
+
+    expect(result.item.imageUrl).toBe("https://www.senheng.com.my/wp-content/uploads/2024/dryer.jpg");
+  });
+
+  it("resolves a protocol-relative og:image (a different CDN host) to a full absolute URL", () => {
+    const html = `
+      <html><head>
+        <meta property="og:title" content="10kg Heat Pump Dryer" />
+        <meta property="og:image" content="//cdn.senheng.com.my/img/dryer.jpg" />
+        <meta property="product:price:amount" content="2599" />
+      </head><body></body></html>
+    `;
+
+    const result = extractProductFromHtml(html, PRODUCT_URL, { hostname: "www.senheng.com.my", externalMerchantId: "senheng" });
+
+    expect(result.item.imageUrl).toBe("https://cdn.senheng.com.my/img/dryer.jpg");
+  });
+
+  it("is null (never crashes) when no image is found at all", () => {
+    const html = `
+      <html><head>
+        <meta property="og:title" content="10kg Heat Pump Dryer" />
+        <meta property="product:price:amount" content="2599" />
+      </head><body></body></html>
+    `;
+
+    const result = extractProductFromHtml(html, PRODUCT_URL, { hostname: "www.senheng.com.my", externalMerchantId: "senheng" });
+
+    expect(result.item.imageUrl).toBeNull();
+  });
+
+  it("leaves an already-absolute image URL untouched", () => {
+    const html = `
+      <html><head>
+        <meta property="og:title" content="10kg Heat Pump Dryer" />
+        <meta property="og:image" content="https://static.senheng.com.my/img/dryer.jpg" />
+        <meta property="product:price:amount" content="2599" />
+      </head><body></body></html>
+    `;
+
+    const result = extractProductFromHtml(html, PRODUCT_URL, { hostname: "www.senheng.com.my", externalMerchantId: "senheng" });
+
+    expect(result.item.imageUrl).toBe("https://static.senheng.com.my/img/dryer.jpg");
+  });
+});

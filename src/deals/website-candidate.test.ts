@@ -39,6 +39,9 @@ vi.mock("./website-repository", () => ({
 import { createVerifiedWebsiteDealCandidate, expireNonQualifyingWebsiteDeal } from "./website-candidate";
 import type { AiVerificationState } from "./ai-verification-state";
 import type { DealVerifier } from "@/ai/deal-verifier/types";
+import { extractProductFromHtml } from "@/ingestion/adapters/web-crawl/extract";
+import { normalizeRetailerCatalogItem } from "@/ingestion/adapters/web-crawl/normalize";
+import { validateListing } from "@/ingestion/validation";
 import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerprint";
 import type { DealWatchRetailerContext, WatchProductCandidate } from "@/watcher/types";
 
@@ -658,9 +661,29 @@ describe("createVerifiedWebsiteDealCandidate — ingestion/lookup failure handli
 
     const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
 
-    expect(result).toEqual({ status: "ingestion_failed" });
+    expect(result).toEqual({ status: "ingestion_failed", code: "run_failed", reason: 'ingestion run ended with status "failed"' });
     expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
     expect(verifier.verify).not.toHaveBeenCalled();
+  });
+
+  it("ingestion_failed surfaces the ingestion engine's OWN narrow error (production-diagnosis follow-up, Part 2) when an item-level issue exists", async () => {
+    handOffDealWatchCandidatesMock.mockResolvedValue({
+      runId: "run-1",
+      sourceSlug: "senheng-my",
+      status: "succeeded",
+      received: 1,
+      processed: 0,
+      created: 0,
+      updated: 0,
+      rejected: 1,
+      errorCount: 1,
+      errors: [{ index: 0, externalReference: "senheng:p-1:default", code: "validation_failed", message: "imageUrl:invalid_url" }],
+    });
+    const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
+
+    expect(result).toEqual({ status: "ingestion_failed", code: "validation_failed", reason: "imageUrl:invalid_url" });
   });
 
   it("listing_lookup_failed when the just-ingested listing cannot be found — the verifier is never even called", async () => {
@@ -736,14 +759,29 @@ describe("Production-diagnosis follow-up — bounded [deal-verifier] pre-call-ex
     logSpy.mockRestore();
   });
 
-  it("logs pre-call-exit for ingestion_failed", async () => {
-    handOffDealWatchCandidatesMock.mockResolvedValue({ runId: "run-1", sourceSlug: "senheng-my", status: "failed", received: 1, processed: 0, created: 0, updated: 0, rejected: 1, errorCount: 1, errors: [] });
+  it("logs [website-ingestion] failed with the narrow stage/code/reason for ingestion_failed", async () => {
+    handOffDealWatchCandidatesMock.mockResolvedValue({
+      runId: "run-1",
+      sourceSlug: "senheng-my",
+      status: "succeeded",
+      received: 1,
+      processed: 0,
+      created: 0,
+      updated: 0,
+      rejected: 1,
+      errorCount: 1,
+      errors: [{ index: 0, externalReference: "senheng:p-1:default", code: "validation_failed", message: "imageUrl:invalid_url" }],
+    });
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const preCallExitBudget = { canSample: () => true, recordSample: vi.fn() };
 
     await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier: fakeVerifier({ status: "not_configured" }), preCallExitBudget });
 
-    expect(logSpy).toHaveBeenCalledWith("[deal-verifier] pre-call-exit", expect.objectContaining({ status: "ingestion_failed", listingIdPresent: false }));
+    expect(logSpy).toHaveBeenCalledWith(
+      "[website-ingestion] failed",
+      expect.objectContaining({ title: "Samsung 65\" TV", stage: "validation", code: "validation_failed", reason: "imageUrl:invalid_url" })
+    );
+    expect(preCallExitBudget.recordSample).toHaveBeenCalledTimes(1);
 
     logSpy.mockRestore();
   });
@@ -812,5 +850,104 @@ describe("Production-diagnosis follow-up — manual_takeover still counts as a r
     expect(verifier.verify).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ status: "manual_takeover" });
     expect(saveListingAiVerificationMock).toHaveBeenCalledWith("listing-1", expect.objectContaining({ verdict: "VERIFIED" }));
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Part 13 acceptance test — real extraction through to DealVerifier
+// -----------------------------------------------------------------------------
+// The MOST important acceptance criterion of the ingestion-visibility
+// follow-up: a valid direct-retailer listing (Senheng, 10kg Heat Pump
+// Dryer, RM2599, list price RM4999, in stock, a REAL page with a
+// root-relative og:image — the exact production shape that used to fail
+// validation) must successfully persist its factual product/listing/price
+// observation and reach DealVerifier. Real extractProductFromHtml,
+// normalizeRetailerCatalogItem, and validateListing all run UNMOCKED here —
+// only the DB boundary (handOffDealWatchCandidates/repository/
+// website-repository, already mocked above) is faked.
+describe("Part 13 — end-to-end acceptance test: real extraction -> real normalize -> real validate -> DealVerifier", () => {
+  it("a production-shaped Senheng page (root-relative og:image, schema.org priceSpecification) reaches DealVerifier and creates a candidate", async () => {
+    const productUrl = "https://www.senheng.com.my/product/10kg-washer-dryer-hd100-a357s8/";
+    const html = `
+      <html><head>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "Product",
+          "name": "10kg Heat Pump Dryer",
+          "image": "/wp-content/uploads/2024/dryer.jpg",
+          "offers": {
+            "@type": "Offer",
+            "availability": "https://schema.org/InStock",
+            "priceSpecification": [
+              { "@type": "UnitPriceSpecification", "price": "2599.00", "priceCurrency": "MYR" },
+              { "@type": "UnitPriceSpecification", "price": "4999.00", "priceCurrency": "MYR", "priceType": "https://schema.org/ListPrice" }
+            ]
+          }
+        }
+        </script>
+      </head><body></body></html>
+    `;
+
+    const extraction = extractProductFromHtml(html, productUrl, { hostname: "www.senheng.com.my", externalMerchantId: "senheng" });
+
+    // Proves the imageUrl fix as part of the SAME real extraction this
+    // candidate is built from — a relative og:image no longer sinks the
+    // whole listing's validation.
+    expect(extraction.item.imageUrl).toBe("https://www.senheng.com.my/wp-content/uploads/2024/dryer.jpg");
+    expect(extraction.price.currentPrice).toBe(2599);
+    expect(extraction.price.referencePrice).toBe(4999);
+
+    const normalized = normalizeRetailerCatalogItem(extraction.item, extraction.price, {
+      marketplaceSlug: "senheng",
+      merchantName: "Senheng",
+    });
+
+    expect(normalized).not.toBeNull();
+
+    const validated = validateListing(normalized!);
+
+    expect(validated.ok).toBe(true);
+
+    const candidate: WatchProductCandidate = {
+      externalProductId: extraction.item.externalProductId,
+      title: extraction.item.title,
+      productUrl: extraction.item.productUrl,
+      currentPrice: extraction.price.currentPrice,
+      referencePrice: extraction.price.referencePrice,
+      currency: extraction.price.currency,
+      availability: extraction.item.availability,
+      imageUrl: extraction.item.imageUrl,
+      brand: extraction.item.brand,
+      provenanceWatchUrl: "https://www.senheng.com.my/hot-deals/",
+      listing: validated.ok ? validated.value : null,
+      currentPriceEvidence: extraction.price.currentPriceEvidence,
+      referencePriceEvidence: extraction.price.referencePriceEvidence,
+    };
+
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 95, reason: "Genuine, well-supported price drop" },
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiOperation: "deal_verifier", promptTokens: 10, completionTokens: 5, totalTokens: 15, latencyMs: 100 },
+    });
+
+    const result = await createVerifiedWebsiteDealCandidate({
+      candidate,
+      context: CONTEXT,
+      provenanceWatchUrl: "https://www.senheng.com.my/hot-deals/",
+      discountPercent: 48,
+      savingsAmount: 2400,
+      evidenceType: "RETAILER_REFERENCE",
+      previousObservedPrice: null,
+      retailerDisplayedDiscountPercent: null,
+      verifier,
+    });
+
+    // The acceptance criterion: factual ingestion succeeded (never
+    // ingestion_failed/listing_lookup_failed), DealVerifier was actually
+    // called, and — VERIFIED at 95 — a candidate was created.
+    expect(handOffDealWatchCandidatesMock).toHaveBeenCalledTimes(1);
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("candidate_upserted");
   });
 });
