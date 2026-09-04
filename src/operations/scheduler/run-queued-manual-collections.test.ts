@@ -12,6 +12,7 @@ vi.mock("@/operations/imports/run-source", () => ({ runRegisteredSource: runRegi
 
 import { runQueuedManualCollections } from "./run-queued-manual-collections";
 import { MAX_WEBSITE_CHUNKS_PER_TICK, WEBSITE_WORK_BUDGET_MS } from "./config";
+import { createScheduledInvocationBudget, MANUAL_COLLECTION_CHUNK_RESERVED_COST } from "./scheduled-invocation-budget";
 
 function mockQueuedRows(rows: Record<string, unknown>[]) {
   fromSpy.mockImplementation(() => ({
@@ -188,7 +189,10 @@ describe("runQueuedManualCollections — multi-chunk work loop (production speed
       .mockResolvedValueOnce(chunkResult({ moreChunksRemain: true }))
       .mockResolvedValueOnce(chunkResult({ moreChunksRemain: false }));
 
-    const result = await runQueuedManualCollections();
+    // This test exercises the LOCAL count/time-budget mechanism only — give
+    // the shared budget enough room for all 3 chunks so it never becomes
+    // the binding constraint here (that's covered by its own describe block).
+    const result = await runQueuedManualCollections(createScheduledInvocationBudget(3 * MANUAL_COLLECTION_CHUNK_RESERVED_COST));
 
     expect(runRegisteredSourceMock).toHaveBeenCalledTimes(3);
     expect(claimQueuedImportRunMock).toHaveBeenCalledTimes(3);
@@ -210,7 +214,7 @@ describe("runQueuedManualCollections — multi-chunk work loop (production speed
       .mockResolvedValueOnce(chunkResult({ moreChunksRemain: true }))
       .mockResolvedValueOnce(chunkResult({ moreChunksRemain: false }));
 
-    const result = await runQueuedManualCollections();
+    const result = await runQueuedManualCollections(createScheduledInvocationBudget(2 * MANUAL_COLLECTION_CHUNK_RESERVED_COST));
 
     expect(runRegisteredSourceMock).toHaveBeenCalledTimes(2);
     expect(result.status).toBe("ok");
@@ -224,7 +228,7 @@ describe("runQueuedManualCollections — multi-chunk work loop (production speed
     claimQueuedImportRunMock.mockResolvedValue(true);
     runRegisteredSourceMock.mockResolvedValue(chunkResult({ moreChunksRemain: true }));
 
-    const result = await runQueuedManualCollections();
+    const result = await runQueuedManualCollections(createScheduledInvocationBudget(MAX_WEBSITE_CHUNKS_PER_TICK * MANUAL_COLLECTION_CHUNK_RESERVED_COST));
 
     expect(runRegisteredSourceMock).toHaveBeenCalledTimes(MAX_WEBSITE_CHUNKS_PER_TICK);
     expect(result.status).toBe("ok");
@@ -278,7 +282,7 @@ describe("runQueuedManualCollections — multi-chunk work loop (production speed
       .mockResolvedValueOnce(chunkResult({ moreChunksRemain: false }))
       .mockResolvedValueOnce(chunkResult({ sourceId: "source-2", importRunId: "run-2", moreChunksRemain: false }));
 
-    const result = await runQueuedManualCollections();
+    const result = await runQueuedManualCollections(createScheduledInvocationBudget(2 * MANUAL_COLLECTION_CHUNK_RESERVED_COST));
 
     expect(claimQueuedImportRunMock).toHaveBeenNthCalledWith(1, "run-1");
     expect(claimQueuedImportRunMock).toHaveBeenNthCalledWith(2, "run-2");
@@ -293,7 +297,7 @@ describe("runQueuedManualCollections — multi-chunk work loop (production speed
     runRegisteredSourceMock.mockResolvedValue(chunkResult({ moreChunksRemain: true }));
 
     // Invocation 1 ("tick N"): hits the count cap with the row still unfinished.
-    const first = await runQueuedManualCollections();
+    const first = await runQueuedManualCollections(createScheduledInvocationBudget(MAX_WEBSITE_CHUNKS_PER_TICK * MANUAL_COLLECTION_CHUNK_RESERVED_COST));
 
     expect(runRegisteredSourceMock).toHaveBeenCalledTimes(MAX_WEBSITE_CHUNKS_PER_TICK);
     expect(first.status).toBe("ok");
@@ -314,5 +318,40 @@ describe("runQueuedManualCollections — multi-chunk work loop (production speed
     expect(second.status).toBe("ok");
     if (second.status !== "ok") return;
     expect(second.summary.results[0]).toMatchObject({ outcome: "succeeded" });
+  });
+});
+
+describe("runQueuedManualCollections — participates in the shared ScheduledInvocationBudget (subrequest-exhaustion hardening, whole-invocation follow-up)", () => {
+  it("processes zero chunks when the shared budget cannot afford even one — the row stays queued for the next tick", async () => {
+    mockQueuedRows([WEB_CRAWL_ROW]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock.mockResolvedValue(chunkResult({ moreChunksRemain: true }));
+    const scheduledBudget = createScheduledInvocationBudget(MANUAL_COLLECTION_CHUNK_RESERVED_COST - 1);
+
+    const result = await runQueuedManualCollections(scheduledBudget);
+
+    expect(claimQueuedImportRunMock).not.toHaveBeenCalled();
+    expect(runRegisteredSourceMock).not.toHaveBeenCalled();
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.checked).toBe(0);
+    expect(scheduledBudget.used).toBe(0);
+  });
+
+  it("stops starting new chunks once the shared budget is spent, even though MAX_WEBSITE_CHUNKS_PER_TICK and the time budget still have room", async () => {
+    mockQueuedRows([WEB_CRAWL_ROW]);
+    claimQueuedImportRunMock.mockResolvedValue(true);
+    runRegisteredSourceMock.mockResolvedValue(chunkResult({ moreChunksRemain: true }));
+    // Room for exactly ONE chunk, never MAX_WEBSITE_CHUNKS_PER_TICK (>1).
+    const scheduledBudget = createScheduledInvocationBudget(MANUAL_COLLECTION_CHUNK_RESERVED_COST);
+
+    const result = await runQueuedManualCollections(scheduledBudget);
+
+    expect(runRegisteredSourceMock).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.summary.checked).toBe(1);
+    expect(scheduledBudget.used).toBe(MANUAL_COLLECTION_CHUNK_RESERVED_COST);
+    expect(scheduledBudget.remaining).toBe(0);
   });
 });

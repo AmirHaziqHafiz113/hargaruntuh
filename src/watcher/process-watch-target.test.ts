@@ -351,6 +351,50 @@ describe("processOneWatchTarget — AI-verifier eligibility outcomes pass throug
   });
 });
 
+describe("processOneWatchTarget — dealEvaluationsDeferred (subrequest-exhaustion hardening follow-up)", () => {
+  it("tallies dealEvaluationsDeferred (zero aiVerifierCalls) when createVerifiedWebsiteDealCandidate reports deferred", async () => {
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/samsung-tv"],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "deferred" });
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(result.aiVerifierCalls).toBe(0);
+    expect(result.dealEvaluationsDeferred).toBe(1);
+    expect(result.dealCandidatesCreated).toBe(0);
+  });
+
+  it("shares ONE ExpensiveEvaluationBudget instance across every delta AND periodic candidate this target processes", async () => {
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 2,
+      newUrls: ["https://www.example.com/product/a", "https://www.example.com/product/b"],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "candidate_upserted", dealId: "deal-1", eventType: "NEW_DEAL" });
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(createVerifiedWebsiteDealCandidateMock).toHaveBeenCalledTimes(2);
+
+    const budgetArgA = createVerifiedWebsiteDealCandidateMock.mock.calls[0][0].expensiveWorkBudget;
+    const budgetArgB = createVerifiedWebsiteDealCandidateMock.mock.calls[1][0].expensiveWorkBudget;
+
+    expect(budgetArgA).toBeDefined();
+    expect(budgetArgA).toBe(budgetArgB);
+  });
+});
+
 describe("processOneWatchTarget — bounded periodic recheck (task item 4)", () => {
   it("runs on an UNCHANGED check — the exact gap a price-hidden hub's unchanging discount/fingerprint would otherwise hide forever", async () => {
     checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 24 });

@@ -28,6 +28,7 @@ export function formatDealWatchTargetLogLine(outcome: DealWatchTargetOutcome): s
     `productsSeen=${outcome.productsSeen} productsNew=${outcome.productsNew} pricesChanged=${outcome.pricesChanged} ` +
     `discountsChanged=${outcome.discountsChanged} productsRemoved=${outcome.productsRemoved} ` +
     `periodicRechecks=${outcome.periodicRechecks} detailInspectionsDeferred=${outcome.detailInspectionsDeferred} ` +
+    `dealEvaluationsDeferred=${outcome.dealEvaluationsDeferred} ` +
     `candidatesInspected=${outcome.candidatesInspected} ` +
     `filteredOut=${outcome.filteredOut} filterUnavailable=${outcome.filterUnavailable} ` +
     `filterNoCurrentPrice=${outcome.filterNoCurrentPrice} ` +
@@ -54,7 +55,8 @@ export function formatDealWatchTickSummaryLine(summary: DealWatchTickSummary): s
     `productsSeen=${summary.productsSeen} productsNew=${summary.productsNew} pricesChanged=${summary.pricesChanged} ` +
     `discountsChanged=${summary.discountsChanged} productsRemoved=${summary.productsRemoved} ` +
     `periodicRechecks=${summary.periodicRechecks} detailInspectionsDeferred=${summary.detailInspectionsDeferred} ` +
-    `workBudgetReached=${summary.workBudgetReached} candidatesInspected=${summary.candidatesInspected} ` +
+    `workBudgetReached=${summary.workBudgetReached} dealEvaluationsDeferred=${summary.dealEvaluationsDeferred} ` +
+    `scheduledWorkBudgetReached=${summary.scheduledWorkBudgetReached} candidatesInspected=${summary.candidatesInspected} ` +
     `filteredOut=${summary.filteredOut} filterUnavailable=${summary.filterUnavailable} ` +
     `filterNoCurrentPrice=${summary.filterNoCurrentPrice} ` +
     `filterNoReferenceOrPrevious=${summary.filterNoReferenceOrPrevious} filterPriceNotLower=${summary.filterPriceNotLower} ` +

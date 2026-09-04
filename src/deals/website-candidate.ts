@@ -75,6 +75,7 @@ import type { CurrentPriceEvidence, ReferencePriceEvidence } from "@/ingestion/a
 import { persistNormalizedListingObservation, type ListingObservationErrorCode } from "@/ingestion/observe-listing";
 import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerprint";
 import type { DebugSampleBudget } from "@/watcher/debug-sample-budget";
+import type { ExpensiveEvaluationBudget } from "@/watcher/expensive-evaluation-budget";
 import type { DealJudgeEventType } from "@/watcher/types";
 
 import { buildAiVerificationState, evaluateAiVerifierEligibility, type AiVerificationState, type AiVerifierPersistedVerdict } from "./ai-verification-state";
@@ -100,6 +101,20 @@ export interface CreateVerifiedWebsiteDealCandidateInput {
   verifierDecisionBudget?: DebugSampleBudget;
   /** Bounded "[deal-verifier] pre-call-exit" sample budget (production-diagnosis follow-up, Part 4) — separate from verifierDecisionBudget: this one samples candidates that PASSED the cheap filter but never reached (or never needed) a real verify() call at all. Optional: omitted means nothing is ever logged. */
   preCallExitBudget?: DebugSampleBudget;
+  /**
+   * Subrequest-exhaustion hardening follow-up — shared across a whole
+   * scheduled invocation (never per-candidate). Checked ONLY once this
+   * candidate is otherwise ELIGIBLE for a real AI call (factual persistence
+   * and the deterministic fingerprint/cooldown check above both already ran
+   * unconditionally — "CODE HANDLES FACTS" never waits on this budget).
+   * When exhausted, DealVerifier.verify() is never called at all and this
+   * candidate is deferred to a later tick rather than risking Cloudflare's
+   * own "Too many subrequests" failure mid-chain (which previously could
+   * strand a real DeepSeek verdict with no capacity left to persist it).
+   * Optional: omitted (every existing caller/test) means unlimited, exactly
+   * like the current behavior.
+   */
+  expensiveWorkBudget?: ExpensiveEvaluationBudget;
   /** Injectable for deterministic cooldown tests; defaults to the real wall clock. */
   now?: Date;
 }
@@ -115,6 +130,17 @@ export type CreateVerifiedWebsiteDealCandidateResult =
   | { status: "retry_deferred"; nextEligibleAt: string }
   | { status: "no_listing" }
   | { status: "manual_takeover" }
+  /**
+   * Subrequest-exhaustion hardening follow-up — this candidate IS eligible
+   * for a real AI call (unlike retry_deferred/skipped_unchanged, which are
+   * about the FACTS not having changed), but the shared per-invocation
+   * expensiveWorkBudget was already exhausted by earlier candidates this
+   * SAME tick. DealVerifier was never called, ai_verification was never
+   * touched (never AI_UNAVAILABLE — that status means AI WAS attempted and
+   * failed) — the factual observation persisted just above this decision is
+   * kept, and this exact candidate remains eligible again on a later tick.
+   */
+  | { status: "deferred" }
   /**
    * Production-diagnosis follow-up (ingestion visibility gap) — `code` is
    * persistNormalizedListingObservation()'s own ListingObservationErrorCode
@@ -329,6 +355,25 @@ export async function createVerifiedWebsiteDealCandidate(
 
     return { status: "retry_deferred", nextEligibleAt: eligibility.nextEligibleAt ?? now.toISOString() };
   }
+
+  // Subrequest-exhaustion hardening follow-up: this candidate WOULD call
+  // DeepSeek right now (facts persisted, eligibility confirmed) — but only
+  // if there is still reserved capacity in THIS invocation for the whole
+  // chain a real call commits to (verify() + saveListingAiVerification() +,
+  // when VERIFIED, the deal-row write below). Reserving BEFORE calling
+  // verify() — never after — is what prevents the exact production failure
+  // this follows up on: a DeepSeek call succeeding with nothing left to
+  // persist its own verdict.
+  if (input.expensiveWorkBudget && !input.expensiveWorkBudget.canEvaluate()) {
+    if (input.preCallExitBudget?.canSample()) {
+      logPreCallExitSample(candidate, "deferred", true, priorState, fingerprint, null);
+      input.preCallExitBudget.recordSample();
+    }
+
+    return { status: "deferred" };
+  }
+
+  input.expensiveWorkBudget?.recordEvaluation();
 
   const verifierInput: DealVerifierInput = {
     productTitle: candidate.title,

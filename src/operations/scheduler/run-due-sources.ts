@@ -71,6 +71,11 @@ import { CANDIDATE_FETCH_LIMIT, MAX_SOURCES_PER_INVOCATION } from "./config";
 import { isSourceDueToRun } from "./due";
 import { interpretRunResultForScheduler } from "./interpret-run-result";
 import { calculateNextRunAt } from "./next-run";
+import {
+  createScheduledInvocationBudget,
+  RUN_DUE_SOURCE_RESERVED_COST,
+  type ScheduledInvocationBudget,
+} from "./scheduled-invocation-budget";
 import type { RunDueSourcesResult, SchedulerSourceResult, SchedulerSummary } from "./types";
 
 interface CandidateSourceRow {
@@ -132,7 +137,7 @@ async function loadCandidateSources(now: Date): Promise<CandidateSourceRow[] | n
   }
 }
 
-async function processCandidate(source: CandidateSourceRow, now: Date): Promise<SchedulerSourceResult> {
+async function processCandidate(source: CandidateSourceRow, now: Date, scheduledBudget: ScheduledInvocationBudget): Promise<SchedulerSourceResult> {
   const base = { sourceId: source.id, sourceSlug: source.slug, sourceName: source.name };
 
   const eligible = isSourceDueToRun(
@@ -157,6 +162,25 @@ async function processCandidate(source: CandidateSourceRow, now: Date): Promise<
   if (!nextRun.ok) {
     return { ...base, outcome: "not_due", importRunId: null };
   }
+
+  // Whole-invocation subrequest budget (subrequest-exhaustion hardening,
+  // whole-invocation follow-up) — checked BEFORE claiming, deliberately: the
+  // schedule (next_run_at) is only ever advanced once a source's run
+  // actually starts, so a budget-caused skip here leaves this source's due
+  // status completely untouched — it stays due and is reconsidered on the
+  // very next tick, "defer safely using existing semantics" (reused as
+  // "not_due" rather than a new outcome — from the schedule's own point of
+  // view a budget-deferred source and a not-yet-due one are identical:
+  // examined, never started, next_run_at unchanged). runIngestion()'s own
+  // real fan-out (a marketplace catalog sync) is not further bounded here —
+  // out of scope, unchanged ingestion semantics — this only gates whether a
+  // NEW source run starts on a tick that clearly cannot afford even its
+  // minimum viable cost.
+  if (!scheduledBudget.canReserve(RUN_DUE_SOURCE_RESERVED_COST)) {
+    return { ...base, outcome: "not_due", importRunId: null };
+  }
+
+  scheduledBudget.reserve(RUN_DUE_SOURCE_RESERVED_COST);
 
   const claimOutcome = await claimSourceSchedule({
     sourceId: source.id,
@@ -275,7 +299,18 @@ function summarize(results: SchedulerSourceResult[], checked: number): Scheduler
  * stopping once MAX_SOURCES_PER_INVOCATION candidates have actually been
  * attempted (claimed, or a claim was tried) — see attempt-cap.ts.
  */
-export async function runDueSources(now: Date = new Date()): Promise<RunDueSourcesResult> {
+export async function runDueSources(
+  now: Date = new Date(),
+  /**
+   * Whole-invocation subrequest budget (subrequest-exhaustion hardening,
+   * whole-invocation follow-up) — shared with every OTHER scheduled-work
+   * subsystem this SAME cron invocation runs; see cloudflare-scheduled-
+   * handler.ts's own doc. Defaults to a fresh, unshared instance so every
+   * OTHER existing caller/test (including the dev-only manual-trigger
+   * route) keeps its current behavior unchanged.
+   */
+  scheduledBudget: ScheduledInvocationBudget = createScheduledInvocationBudget()
+): Promise<RunDueSourcesResult> {
   const candidates = await loadCandidateSources(now);
 
   if (candidates === null) {
@@ -284,7 +319,7 @@ export async function runDueSources(now: Date = new Date()): Promise<RunDueSourc
 
   const results = await processWithAttemptCap(
     candidates,
-    (source) => processCandidate(source, now),
+    (source) => processCandidate(source, now, scheduledBudget),
     (result) => result.outcome !== "not_due",
     MAX_SOURCES_PER_INVOCATION
   );

@@ -69,6 +69,71 @@
  * action (Advanced -> Manual Collect Products -> runQueuedManualCollections(),
  * already awaited above), never automatically and never through this
  * function's own runDueSources() call.
+ *
+ * -----------------------------------------------------------------------------
+ * Whole-invocation subrequest budget (subrequest-exhaustion hardening,
+ * whole-invocation follow-up)
+ * -----------------------------------------------------------------------------
+ * The prior follow-up gave the watcher (ExpensiveEvaluationBudget) and the
+ * website-deal-verification pass (MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK)
+ * their own INDEPENDENT per-tick caps. Auditing their own worst cases
+ * together (see scheduled-invocation-budget.ts's own doc) proved those two
+ * caps ALONE can already reach ~57-76 subrequests in one invocation — before
+ * hub checks, detail fetches, runDueSources, or manual/recovery activity are
+ * even counted. Independent per-stage limits reduce risk but do not, by
+ * themselves, keep the WHOLE invocation's admitted work under one shared
+ * ceiling.
+ *
+ * ONE ScheduledInvocationBudget (createScheduledInvocationBudget(), a
+ * request-scoped counter — created fresh right here, every invocation, NEVER
+ * module-level/global state) closes that gap. Its own `reserve()` refuses
+ * once `used + cost` would exceed its `limit` — by that invariant, the sum
+ * of every reservation any stage below is EVER able to make can never
+ * exceed SCHEDULED_SUBREQUEST_BUDGET_LIMIT, regardless of how many stages
+ * compete for it or in what order. This is a hard guarantee about the
+ * ACCOUNTING (the numbers this code tracks), not a live measurement of
+ * Cloudflare's own subrequest counter — the reservation COSTS themselves
+ * are conservative, audited estimates (see scheduled-invocation-budget.ts's
+ * own doc for how each was derived), not exact per-call counting. All
+ * currently active major scheduled work paths are admission-bounded with a
+ * conservative safety margin below the assumed platform ceiling; the
+ * scheduledSubrequestBudget* log line below is production telemetry and
+ * remains the authoritative signal for whether that margin holds up in
+ * practice.
+ *
+ * Two floors are reserved IMMEDIATELY, before any stage runs, and are never
+ * given back: RECOVERY_RESERVED_FLOOR (recoverStaleWebsiteRuns() itself
+ * stays UNGATED — a self-healing pass must not be starved by a busy tick —
+ * this only withholds its own small typical cost from everyone else) and
+ * MONITORING_AND_SOCIAL_RESERVED_FLOOR (recordSchedulerTick() and
+ * processDueSocialPosts() likewise stay UNGATED — tick-health telemetry
+ * must never itself fail from subrequest exhaustion — this withholds their
+ * own small audited cost). Every OTHER stage below (queued manual
+ * collections, the watcher's own hub-page checks/detail fetches/expensive
+ * evaluations, website deal verification, runDueSources) draws from what
+ * remains and MUST check `canReserve()` before starting a unit of work,
+ * deferring cleanly (dealEvaluationsDeferred++/detailInspectionsDeferred++,
+ * "not_due", a candidate left due for next tick — never AI_UNAVAILABLE/
+ * failed/invalid/expired) when it does not fit. See each pass's own module
+ * doc for exactly where its check lives.
+ *
+ * -----------------------------------------------------------------------------
+ * Starvation-arithmetic follow-up: at least one complete watcher path fits
+ * -----------------------------------------------------------------------------
+ * A prior LIMIT of 35 left only 20 units after the two floors — never
+ * enough for a full watch-page-check (9) + detail-fetch (4) + expensive-
+ * evaluation (15) = 28 in one tick, so the watcher could never actually
+ * reach DealVerifier: safe, but useless. SCHEDULED_SUBREQUEST_BUDGET_LIMIT
+ * is now sized (see its own doc) so RECOVERY_RESERVED_FLOOR +
+ * MONITORING_AND_SOCIAL_RESERVED_FLOOR + WATCH_PAGE_CHECK_RESERVATION +
+ * PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST
+ * always fits with a small margin left over — permanently guarded by an
+ * invariant test in scheduled-invocation-budget.test.ts. A second qualifying
+ * product in the SAME tick is expected to defer to the next one — the
+ * existing candidate >=60s independent-re-verification rule already makes
+ * "watcher reaches Verifier this tick, candidate reaches Judge next tick"
+ * the natural, accepted throughput shape; forcing both AI stages into one
+ * invocation was never a requirement.
  */
 
 import "server-only";
@@ -81,10 +146,23 @@ import { formatSchedulerSummaryLine } from "./log-summary";
 import { recoverStaleWebsiteRuns } from "./recover-stale-website-runs";
 import { runDueSources } from "./run-due-sources";
 import { runQueuedManualCollections } from "./run-queued-manual-collections";
+import {
+  createScheduledInvocationBudget,
+  MONITORING_AND_SOCIAL_RESERVED_FLOOR,
+  RECOVERY_RESERVED_FLOOR,
+} from "./scheduled-invocation-budget";
 import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-recorder";
 import { processDueSocialPosts } from "@/social/publishing/outbox-service";
 
 export async function handleCloudflareScheduledEvent(): Promise<void> {
+  // Whole-invocation subrequest budget — see this module's own doc above.
+  // Created fresh for THIS invocation only; the two floors are reserved
+  // before any stage below ever runs.
+  const scheduledBudget = createScheduledInvocationBudget();
+
+  scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+  scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
   try {
     const recoveryResult = await recoverStaleWebsiteRuns();
 
@@ -100,7 +178,7 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   }
 
   try {
-    const queuedResult = await runQueuedManualCollections();
+    const queuedResult = await runQueuedManualCollections(scheduledBudget);
 
     if (queuedResult.status === "ok" && queuedResult.summary.checked > 0) {
       console.log(
@@ -116,7 +194,7 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   }
 
   try {
-    const watchResult = await runDueDealWatchPages();
+    const watchResult = await runDueDealWatchPages(new Date(), scheduledBudget);
 
     if (watchResult.status === "ok" && watchResult.summary.checked > 0) {
       console.log(formatDealWatchTickSummaryLine(watchResult.summary));
@@ -128,7 +206,7 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   }
 
   try {
-    const verificationResult = await runDueWebsiteDealVerifications();
+    const verificationResult = await runDueWebsiteDealVerifications(scheduledBudget);
 
     if (verificationResult.status === "ok" && verificationResult.summary.checked > 0) {
       console.log(formatWebsiteDealVerificationTickSummaryLine(verificationResult.summary));
@@ -137,8 +215,11 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     console.error("[scheduler] website deal verification pass threw unexpectedly:", error);
   }
 
-  const result = await runDueSources();
+  const result = await runDueSources(new Date(), scheduledBudget);
 
+  // recordSchedulerTick/processDueSocialPosts are NEVER gated by
+  // scheduledBudget — their own small audited cost was already withheld
+  // from every earlier stage via MONITORING_AND_SOCIAL_RESERVED_FLOOR above.
   await recordSchedulerTick(result);
 
   try {
@@ -146,6 +227,12 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   } catch (error) {
     console.error("[scheduler] social publishing pass threw unexpectedly:", error);
   }
+
+  // One concise end-of-tick line — never per-stage, never per-item.
+  console.log(
+    `[scheduler] scheduledSubrequestBudgetLimit=${scheduledBudget.limit} scheduledSubrequestBudgetUsed=${scheduledBudget.used} ` +
+      `scheduledSubrequestBudgetRemaining=${scheduledBudget.remaining} scheduledSubrequestBudgetReached=${scheduledBudget.remaining === 0}`
+  );
 
   if (result.status === "error") {
     console.error("[scheduler] Cheapskit scheduler invocation failed to load candidate sources.");

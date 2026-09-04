@@ -62,6 +62,7 @@ import { MAX_DEAL_PRODUCT_RECHECKS_PER_TICK, MAX_NEW_PRODUCTS_PER_WATCH_CHECK } 
 import { createDebugSampleBudget, type DebugSampleBudget } from "./debug-sample-budget";
 import { createDetailInspectionBudget, type DetailInspectionBudget } from "./detail-inspection-budget";
 import { passesCheapDealFilter, type DealFilterRejectionReason } from "./deal-filter";
+import { createExpensiveEvaluationBudget, type ExpensiveEvaluationBudget } from "./expensive-evaluation-budget";
 import { inspectCandidateProductPage } from "./inspect-candidate";
 import { loadKnownListingPrices } from "./known-listing-prices";
 import { loadDealHubProductRecheckCandidates } from "./periodic-recheck-repository";
@@ -92,6 +93,16 @@ export interface ProcessWatchTargetResult {
    * hub's next due check or periodic rotation.
    */
   detailInspectionsDeferred: number;
+  /**
+   * Subrequest-exhaustion hardening follow-up — a candidate that WAS
+   * eligible for a real AI call (facts persisted, fingerprint/cooldown
+   * check passed) but the shared per-tick ExpensiveEvaluationBudget was
+   * already exhausted (`status: "deferred"`) — DealVerifier was never
+   * called. Deferred, never lost: eligible again on this hub's next due
+   * check. Distinct from detailInspectionsDeferred (CPU/fetch-only) and
+   * from aiVerifierRetryDeferred (a cooldown, not a local capacity limit).
+   */
+  dealEvaluationsDeferred: number;
   /** Step 1 Part 32 observability — DealVerifier calls and their outcomes. */
   aiVerifierCalls: number;
   aiVerifierVerified: number;
@@ -134,6 +145,7 @@ function emptyResult(checkResult: WatchPageCheckResult): ProcessWatchTargetResul
     filterBelowThreshold: 0,
     periodicRechecks: 0,
     detailInspectionsDeferred: 0,
+    dealEvaluationsDeferred: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
     aiVerifierUncertain: 0,
@@ -246,7 +258,8 @@ async function inspectFilterVerifyAndCreate(
   noPriceSampleBudget: DebugSampleBudget,
   detailInspectionBudget: DetailInspectionBudget,
   verifierDecisionBudget: DebugSampleBudget,
-  preCallExitBudget: DebugSampleBudget
+  preCallExitBudget: DebugSampleBudget,
+  expensiveWorkBudget: ExpensiveEvaluationBudget
 ): Promise<void> {
   if (!detailInspectionBudget.canInspect()) {
     result.detailInspectionsDeferred += 1;
@@ -334,6 +347,7 @@ async function inspectFilterVerifyAndCreate(
     verifier,
     verifierDecisionBudget,
     preCallExitBudget,
+    expensiveWorkBudget,
   });
 
   switch (outcome.status) {
@@ -391,6 +405,9 @@ async function inspectFilterVerifyAndCreate(
     case "ingestion_failed":
       result.factualIngestionFailed += 1;
       break;
+    case "deferred":
+      result.dealEvaluationsDeferred += 1;
+      break;
   }
 }
 
@@ -411,7 +428,9 @@ export async function processOneWatchTarget(
   /** Bounded "[deal-verifier] decision" sample budget (observability follow-up Part 2) — same "shared across a tick, defaults to a fresh per-call instance" posture as the other budgets above. */
   verifierDecisionBudget: DebugSampleBudget = createDebugSampleBudget(),
   /** Bounded "[deal-verifier] pre-call-exit" sample budget (production-diagnosis follow-up) — same posture as the other budgets above. */
-  preCallExitBudget: DebugSampleBudget = createDebugSampleBudget()
+  preCallExitBudget: DebugSampleBudget = createDebugSampleBudget(),
+  /** Subrequest-exhaustion hardening follow-up — same "shared across a tick, defaults to a fresh per-call instance" posture as the other budgets above; see expensive-evaluation-budget.ts's own doc for why this is a SEPARATE bound from detailInspectionBudget. */
+  expensiveWorkBudget: ExpensiveEvaluationBudget = createExpensiveEvaluationBudget()
 ): Promise<ProcessWatchTargetResult> {
   const checkResult = await checkDealWatchPage(context, target);
   const result = emptyResult(checkResult);
@@ -480,7 +499,8 @@ export async function processOneWatchTarget(
       noPriceSampleBudget,
       detailInspectionBudget,
       verifierDecisionBudget,
-      preCallExitBudget
+      preCallExitBudget,
+      expensiveWorkBudget
     );
   }
 
@@ -497,7 +517,8 @@ export async function processOneWatchTarget(
       noPriceSampleBudget,
       detailInspectionBudget,
       verifierDecisionBudget,
-      preCallExitBudget
+      preCallExitBudget,
+      expensiveWorkBudget
     );
   }
 

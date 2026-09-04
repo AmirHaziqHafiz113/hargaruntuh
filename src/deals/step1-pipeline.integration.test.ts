@@ -366,6 +366,7 @@ vi.mock("@/ingestion", () => ({
 import { createVerifiedWebsiteDealCandidate, expireNonQualifyingWebsiteDeal } from "./website-candidate";
 import { verifyWebsiteDealCandidate } from "./verify-website-candidate";
 import { passesCheapDealFilter } from "@/watcher/deal-filter";
+import { createExpensiveEvaluationBudget } from "@/watcher/expensive-evaluation-budget";
 import type { DealJudge, DealJudgeVerdict } from "@/watcher/types";
 import type { DealVerifier, DealVerifierOutcome } from "@/ai/deal-verifier/types";
 import type { WatchProductCandidate } from "@/watcher/types";
@@ -1059,5 +1060,102 @@ describe("Scenario 9 — multiple qualifying products for the SAME source in one
     expect(fakes.store.listings).toHaveLength(3);
     expect(new Set(fakes.store.listings.map((l) => l.id)).size).toBe(3);
     expect(fakes.store.deals).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 10 (subrequest-exhaustion hardening follow-up) — a shared
+// ExpensiveEvaluationBudget across a whole production-shaped tick
+// ---------------------------------------------------------------------------
+// The task's own real production price pairs (A-E). Proves: (1) factual
+// persistence NEVER waits on the budget — all 5 listings persist regardless;
+// (2) only MAX_EXPENSIVE_DEAL_EVALUATIONS_PER_TICK candidates ever reach a
+// real DeepSeek call in one tick; (3) the rest defer cleanly (never
+// "invalid"/"filtered"/"unavailable"/lost); (4) zero thrown errors; (5) a
+// VERIFIED outcome still completes its full candidate persistence, and an
+// UNCERTAIN outcome still completes its ai_verification state persistence,
+// exactly as before this budget existed.
+describe("Scenario 10 (subrequest-exhaustion hardening follow-up) — production-shape 5-product tick shares ONE expensiveWorkBudget", () => {
+  it("A/B/C/D/E: only 2 reach DealVerifier, the rest defer without loss, and both a VERIFIED and an UNCERTAIN outcome each complete their own persistence", async () => {
+    const verifier: DealVerifier = {
+      verify: vi
+        .fn()
+        .mockResolvedValueOnce(verifiedOutcome(95))
+        .mockResolvedValueOnce({
+          status: "ok",
+          verdict: { verdict: "UNCERTAIN", confidence: 60, reason: "schema.org ListPrice is retailer-supplied and lacks historical corroboration" },
+          usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiOperation: "deal_verifier", promptTokens: 10, completionTokens: 5, totalTokens: 15, latencyMs: 100 },
+        }),
+    };
+    const expensiveWorkBudget = createExpensiveEvaluationBudget();
+    const products = [
+      { key: "A", url: "https://www.senheng.com.my/product/a/", externalProductId: "prod-a", title: "Product A", currentPrice: 3809, referencePrice: 4599 },
+      { key: "B", url: "https://www.senheng.com.my/product/b/", externalProductId: "prod-b", title: "Product B", currentPrice: 2599, referencePrice: 4999 },
+      { key: "C", url: "https://www.senheng.com.my/product/c/", externalProductId: "prod-c", title: "Product C", currentPrice: 909, referencePrice: 1369 },
+      { key: "D", url: "https://www.senheng.com.my/product/d/", externalProductId: "prod-d", title: "Product D", currentPrice: 129, referencePrice: 236 },
+      { key: "E", url: "https://www.senheng.com.my/product/e/", externalProductId: "prod-e", title: "Product E", currentPrice: 3199, referencePrice: 4999 },
+    ];
+
+    const results: Record<string, Awaited<ReturnType<typeof createVerifiedWebsiteDealCandidate>>> = {};
+
+    for (const product of products) {
+      const candidate = makeCandidate({
+        externalProductId: product.externalProductId,
+        title: product.title,
+        productUrl: product.url,
+        currentPrice: product.currentPrice,
+        referencePrice: product.referencePrice,
+        listing: {
+          marketplaceSlug: "senheng",
+          externalProductId: product.externalProductId,
+          externalMerchantId: "senheng",
+          title: product.title,
+          merchantName: "Senheng",
+          currentPrice: product.currentPrice,
+          currency: "MYR",
+          productUrl: product.url,
+        },
+      });
+
+      results[product.key] = await createVerifiedWebsiteDealCandidate({
+        candidate,
+        context: CONTEXT,
+        provenanceWatchUrl: HUB_URL,
+        discountPercent: 20,
+        savingsAmount: 50,
+        evidenceType: "RETAILER_REFERENCE",
+        previousObservedPrice: null,
+        retailerDisplayedDiscountPercent: null,
+        verifier,
+        expensiveWorkBudget,
+      });
+    }
+
+    // A: allowed, VERIFIED -> full candidate persistence completed.
+    expect(results.A.status).toBe("candidate_upserted");
+    // B: allowed, UNCERTAIN -> ai_verification state persisted, no deal row.
+    expect(results.B.status).toBe("not_verified");
+    // C/D/E: budget exhausted after A+B -> deferred, never invalid/filtered/lost.
+    expect(results.C).toEqual({ status: "deferred" });
+    expect(results.D).toEqual({ status: "deferred" });
+    expect(results.E).toEqual({ status: "deferred" });
+
+    // Exactly MAX_EXPENSIVE_DEAL_EVALUATIONS_PER_TICK real DeepSeek calls
+    // this whole tick — C/D/E's verifier.verify was never even attempted.
+    expect(verifier.verify).toHaveBeenCalledTimes(2);
+
+    // No candidate lost at the FACTUAL layer: all 5 listings persisted
+    // regardless of whether their AI evaluation ran this tick.
+    expect(fakes.store.listings).toHaveLength(5);
+
+    // Exactly one deal row (A, the only VERIFIED one) — B's UNCERTAIN
+    // verdict never creates one.
+    expect(fakes.store.deals).toHaveLength(1);
+
+    // B's ai_verification state was genuinely written despite never
+    // becoming a deal.
+    const listingB = fakes.store.listings.find((l) => l.productUrl === products[1].url)!;
+
+    expect(listingB.aiVerification).toMatchObject({ verdict: "UNCERTAIN", confidence: 60 });
   });
 });

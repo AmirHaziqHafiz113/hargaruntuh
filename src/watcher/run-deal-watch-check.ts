@@ -52,6 +52,8 @@ export interface DealWatchCheckSummary {
   periodicRechecks: number;
   /** CPU-limit hardening follow-up — candidates selected but never fetched because processOneWatchTarget's own (per-call, default) DetailInspectionBudget was exhausted for that watch page. */
   detailInspectionsDeferred: number;
+  /** Subrequest-exhaustion hardening follow-up — see process-watch-target.ts's ProcessWatchTargetResult for exactly what this counts. */
+  dealEvaluationsDeferred: number;
   aiVerifierCalls: number;
   aiVerifierVerified: number;
   aiVerifierUncertain: number;
@@ -86,6 +88,7 @@ function emptySummary(): DealWatchCheckSummary {
     filterBelowThreshold: 0,
     periodicRechecks: 0,
     detailInspectionsDeferred: 0,
+    dealEvaluationsDeferred: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
     aiVerifierUncertain: 0,
@@ -132,6 +135,7 @@ export async function runDealWatchCheck(
     summary.filterBelowThreshold += result.filterBelowThreshold;
     summary.periodicRechecks += result.periodicRechecks;
     summary.detailInspectionsDeferred += result.detailInspectionsDeferred;
+    summary.dealEvaluationsDeferred += result.dealEvaluationsDeferred ?? 0;
     summary.aiVerifierCalls += result.aiVerifierCalls;
     summary.aiVerifierVerified += result.aiVerifierVerified;
     summary.aiVerifierUncertain += result.aiVerifierUncertain;

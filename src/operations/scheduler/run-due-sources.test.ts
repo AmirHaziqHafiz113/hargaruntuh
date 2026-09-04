@@ -17,6 +17,7 @@ vi.mock("@/operations/imports/run-source", () => ({ runRegisteredSource: runRegi
 vi.mock("@/ingestion/registry", () => ({ getSourceSchedulingCapability: () => ({ schedulable: true }) }));
 
 import { runDueSources } from "./run-due-sources";
+import { createScheduledInvocationBudget, RUN_DUE_SOURCE_RESERVED_COST } from "./scheduled-invocation-budget";
 
 interface QueryBuilder {
   select: ReturnType<typeof vi.fn>;
@@ -124,6 +125,62 @@ describe("runDueSources — web-crawl exclusivity (Part 17): the AI Scout + deal
     if (result.status === "ok") {
       expect(result.summary.succeeded).toBe(1);
     }
+  });
+});
+
+describe("runDueSources — participates in the shared ScheduledInvocationBudget (subrequest-exhaustion hardening, whole-invocation follow-up)", () => {
+  it("a due source is never claimed when the shared budget cannot afford RUN_DUE_SOURCE_RESERVED_COST — deferred as 'not_due', schedule left untouched", async () => {
+    mockCandidateRows([API_ROW]);
+    const scheduledBudget = createScheduledInvocationBudget(RUN_DUE_SOURCE_RESERVED_COST - 1);
+
+    const result = await runDueSources(NOW, scheduledBudget);
+
+    expect(claimSourceScheduleMock).not.toHaveBeenCalled();
+    expect(runRegisteredSourceMock).not.toHaveBeenCalled();
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.summary.due).toBe(0);
+    }
+    // Never spent — the reservation was refused, not partially taken.
+    expect(scheduledBudget.used).toBe(0);
+  });
+
+  it("a second due source is deferred once the shared budget is exhausted by the first, even though both are otherwise due and claimable", async () => {
+    const secondRow = { ...API_ROW, id: "source-api-2", slug: "lazada-affiliate-feed", name: "Lazada" };
+
+    mockCandidateRows([API_ROW, secondRow]);
+    claimSourceScheduleMock.mockResolvedValue("claimed");
+    runRegisteredSourceMock.mockResolvedValue({
+      status: "ok",
+      sourceId: "source-api-1",
+      sourceSlug: "shopee-affiliate-feed",
+      sourceName: "Shopee",
+      importRunId: "run-1",
+      importStatus: "succeeded",
+      received: 1,
+      processed: 1,
+      created: 1,
+      updated: 0,
+      rejected: 0,
+      errorCount: 0,
+      dealEvaluation: { status: "skipped" },
+      moreChunksRemain: false,
+    });
+    // Room for exactly ONE source's reservation, never two.
+    const scheduledBudget = createScheduledInvocationBudget(RUN_DUE_SOURCE_RESERVED_COST);
+
+    const result = await runDueSources(NOW, scheduledBudget);
+
+    expect(claimSourceScheduleMock).toHaveBeenCalledTimes(1);
+    expect(runRegisteredSourceMock).toHaveBeenCalledTimes(1);
+    expect(runRegisteredSourceMock).toHaveBeenCalledWith("source-api-1");
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.summary.succeeded).toBe(1);
+      expect(result.summary.due).toBe(1);
+    }
+    expect(scheduledBudget.used).toBe(RUN_DUE_SOURCE_RESERVED_COST);
+    expect(scheduledBudget.remaining).toBe(0);
   });
 });
 

@@ -38,6 +38,18 @@
  * detection): once a page is disqualified (`not_watchable`), due-watch-targets.ts's
  * own `page_type = 'sale'` query naturally stops selecting it on every
  * later tick — this pass does not need to remember/skip anything itself.
+ *
+ * Subrequest-exhaustion hardening follow-up: this pass shares its OWN
+ * ExpensiveEvaluationBudget (expensive-evaluation-budget.ts) across every
+ * due target this tick, separate from detailInspectionBudget — Cloudflare's
+ * "Too many subrequests" limit is about EXTERNAL calls (Supabase + DeepSeek),
+ * not CPU, and a filter-passing candidate's persist+AI+save+deal-write chain
+ * costs far more of those than its own detail-page fetch does. This pass
+ * still runs BEFORE runDueWebsiteDealVerifications()/runDueSources()/
+ * monitoring/social in the same scheduled invocation (cloudflare-scheduled-
+ * handler.ts) — a small, fixed reservation here is what keeps this pass
+ * from ever exhausting the WHOLE invocation's shared subrequest capacity
+ * before those later passes get their own turn.
  */
 
 import "server-only";
@@ -46,10 +58,79 @@ import { createDeepSeekDealVerifier } from "@/ai/deal-verifier/deepseek-verifier
 import { createDebugSampleBudget, type DebugSampleBudget } from "@/watcher/debug-sample-budget";
 import { createDetailInspectionBudget, type DetailInspectionBudget } from "@/watcher/detail-inspection-budget";
 import { loadDueWatchTargets, type DueWatchTarget } from "@/watcher/due-watch-targets";
+import { createExpensiveEvaluationBudget, type ExpensiveEvaluationBudget } from "@/watcher/expensive-evaluation-budget";
 import { processOneWatchTarget } from "@/watcher/process-watch-target";
 
 import { MAX_WATCH_PAGES_PER_TICK, WATCHER_WORK_BUDGET_MS } from "./config";
 import { formatDealWatchStartLogLine, formatDealWatchTargetLogLine } from "./deal-watch-log-summary";
+import {
+  createScheduledInvocationBudget,
+  PRODUCT_DETAIL_FETCH_RESERVATION,
+  WATCH_PAGE_CHECK_RESERVATION,
+  WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST,
+  type ScheduledInvocationBudget,
+} from "./scheduled-invocation-budget";
+
+/**
+ * Composes the LOCAL, per-tick ExpensiveEvaluationBudget (watcher.ts's own
+ * count cap) with the SHARED, whole-invocation ScheduledInvocationBudget
+ * (subrequest-exhaustion hardening, whole-invocation follow-up) into ONE
+ * object satisfying the exact SAME ExpensiveEvaluationBudget contract —
+ * website-candidate.ts and process-watch-target.ts need ZERO changes to
+ * respect the shared budget, since from their point of view this is just
+ * "the" expensiveWorkBudget: an evaluation is only ever admitted when BOTH
+ * the local per-tick count AND the shared cross-stage subrequest capacity
+ * allow it, and recordEvaluation() spends from both simultaneously.
+ */
+function withScheduledReservation(
+  local: ExpensiveEvaluationBudget,
+  scheduledBudget: ScheduledInvocationBudget
+): ExpensiveEvaluationBudget {
+  return {
+    get used() {
+      return local.used;
+    },
+    get remaining() {
+      return local.remaining;
+    },
+    canEvaluate: () => local.canEvaluate() && scheduledBudget.canReserve(WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST),
+    recordEvaluation: () => {
+      local.recordEvaluation();
+      scheduledBudget.reserve(WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+    },
+  };
+}
+
+/**
+ * Whole-invocation accounting-gap follow-up: the SAME composition pattern as
+ * withScheduledReservation above, applied to DetailInspectionBudget instead
+ * — a detail-page fetch is only ever admitted when BOTH the local per-tick
+ * CPU/fetch-count cap (DetailInspectionBudget=6, unchanged) AND the shared
+ * cross-stage subrequest capacity allow it (PRODUCT_DETAIL_FETCH_RESERVATION).
+ * process-watch-target.ts needs ZERO changes: it already calls
+ * canInspect()/recordInspection() at the exact right chokepoint (before
+ * inspectCandidateProductPage()) and already increments
+ * detailInspectionsDeferred when canInspect() returns false, regardless of
+ * WHICH of the two composed budgets caused the refusal.
+ */
+function withScheduledDetailReservation(
+  local: DetailInspectionBudget,
+  scheduledBudget: ScheduledInvocationBudget
+): DetailInspectionBudget {
+  return {
+    get used() {
+      return local.used;
+    },
+    get remaining() {
+      return local.remaining;
+    },
+    canInspect: () => local.canInspect() && scheduledBudget.canReserve(PRODUCT_DETAIL_FETCH_RESERVATION),
+    recordInspection: () => {
+      local.recordInspection();
+      scheduledBudget.reserve(PRODUCT_DETAIL_FETCH_RESERVATION);
+    },
+  };
+}
 
 export type DealWatchTargetStatus = "unchanged" | "baseline" | "changed" | "not_watchable" | "error";
 
@@ -85,6 +166,8 @@ export interface DealWatchTargetOutcome {
   periodicRechecks: number;
   /** CPU-limit hardening follow-up (Part 13/15) — candidates selected but never fetched because the shared per-tick DetailInspectionBudget was exhausted. Deferred, never lost. */
   detailInspectionsDeferred: number;
+  /** Subrequest-exhaustion hardening follow-up — see process-watch-target.ts's ProcessWatchTargetResult for exactly what this counts; distinct from detailInspectionsDeferred (CPU/fetch-only). */
+  dealEvaluationsDeferred: number;
   /** Step 1 Part 32 observability. */
   aiVerifierCalls: number;
   aiVerifierVerified: number;
@@ -129,8 +212,12 @@ export interface DealWatchTickSummary {
   periodicRechecks: number;
   /** CPU-limit hardening follow-up (Part 13/15) — sum of every target's detailInspectionsDeferred this tick. */
   detailInspectionsDeferred: number;
-  /** True when the shared per-tick DetailInspectionBudget was exhausted at any point this tick (detailInspectionsDeferred > 0) — the tick still finished cleanly and returns "ok"; this is informational only, never a failure. */
+  /** True when the shared per-tick DetailInspectionBudget was exhausted at any point this tick (detailInspectionsDeferred > 0) — the tick still finished cleanly and returns "ok"; this is informational only, never a failure. CPU/fetch-only — see scheduledWorkBudgetReached for the separate subrequest-facing bound. */
   workBudgetReached: boolean;
+  /** Subrequest-exhaustion hardening follow-up — sum of every target's dealEvaluationsDeferred this tick. */
+  dealEvaluationsDeferred: number;
+  /** True when the shared per-tick ExpensiveEvaluationBudget was exhausted at any point this tick (dealEvaluationsDeferred > 0) — informational only, never a failure. Distinct from workBudgetReached: this one is about EXTERNAL SUBREQUEST capacity (Supabase + DeepSeek calls), not CPU/detail-fetch capacity — see expensive-evaluation-budget.ts's own doc. */
+  scheduledWorkBudgetReached: boolean;
   aiVerifierCalls: number;
   aiVerifierVerified: number;
   aiVerifierUncertain: number;
@@ -170,6 +257,7 @@ function emptyOutcome(due: DueWatchTarget, status: DealWatchTargetStatus, durati
     filterBelowThreshold: 0,
     periodicRechecks: 0,
     detailInspectionsDeferred: 0,
+    dealEvaluationsDeferred: 0,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
     aiVerifierUncertain: 0,
@@ -193,7 +281,8 @@ async function processDueTarget(
   noPriceSampleBudget: DebugSampleBudget,
   detailInspectionBudget: DetailInspectionBudget,
   verifierDecisionBudget: DebugSampleBudget,
-  preCallExitBudget: DebugSampleBudget
+  preCallExitBudget: DebugSampleBudget,
+  expensiveWorkBudget: ExpensiveEvaluationBudget
 ): Promise<DealWatchTargetOutcome> {
   console.log(formatDealWatchStartLogLine(due.context.sourceSlug, due.target.normalizedUrl));
 
@@ -210,7 +299,8 @@ async function processDueTarget(
     noPriceSampleBudget,
     detailInspectionBudget,
     verifierDecisionBudget,
-    preCallExitBudget
+    preCallExitBudget,
+    expensiveWorkBudget
   );
   const durationMs = Date.now() - startedAt;
 
@@ -234,6 +324,7 @@ async function processDueTarget(
       outcome.filterBelowThreshold = result.filterBelowThreshold;
       outcome.periodicRechecks = result.periodicRechecks;
       outcome.detailInspectionsDeferred = result.detailInspectionsDeferred;
+      outcome.dealEvaluationsDeferred = result.dealEvaluationsDeferred;
       outcome.aiVerifierCalls = result.aiVerifierCalls;
       outcome.aiVerifierVerified = result.aiVerifierVerified;
       outcome.aiVerifierUncertain = result.aiVerifierUncertain;
@@ -276,6 +367,7 @@ async function processDueTarget(
         filterBelowThreshold: result.filterBelowThreshold,
         periodicRechecks: result.periodicRechecks,
         detailInspectionsDeferred: result.detailInspectionsDeferred,
+        dealEvaluationsDeferred: result.dealEvaluationsDeferred,
         aiVerifierCalls: result.aiVerifierCalls,
         aiVerifierVerified: result.aiVerifierVerified,
         aiVerifierUncertain: result.aiVerifierUncertain,
@@ -321,6 +413,8 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     periodicRechecks: 0,
     detailInspectionsDeferred: 0,
     workBudgetReached: false,
+    dealEvaluationsDeferred: 0,
+    scheduledWorkBudgetReached: false,
     aiVerifierCalls: 0,
     aiVerifierVerified: 0,
     aiVerifierUncertain: 0,
@@ -369,6 +463,7 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
     summary.filterBelowThreshold += result.filterBelowThreshold;
     summary.periodicRechecks += result.periodicRechecks;
     summary.detailInspectionsDeferred += result.detailInspectionsDeferred;
+    summary.dealEvaluationsDeferred += result.dealEvaluationsDeferred;
     summary.aiVerifierCalls += result.aiVerifierCalls;
     summary.aiVerifierVerified += result.aiVerifierVerified;
     summary.aiVerifierUncertain += result.aiVerifierUncertain;
@@ -384,6 +479,7 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
   }
 
   summary.workBudgetReached = summary.detailInspectionsDeferred > 0;
+  summary.scheduledWorkBudgetReached = summary.dealEvaluationsDeferred > 0;
 
   return summary;
 }
@@ -397,7 +493,17 @@ function summarize(results: DealWatchTargetOutcome[]): DealWatchTickSummary {
  * checkDealWatchPage never throw) never stops the loop over the remaining
  * due targets.
  */
-export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunDueDealWatchPagesResult> {
+export async function runDueDealWatchPages(
+  now: Date = new Date(),
+  /**
+   * Whole-invocation subrequest budget (subrequest-exhaustion hardening,
+   * whole-invocation follow-up) — shared with every OTHER scheduled-work
+   * subsystem this SAME cron invocation runs; see cloudflare-scheduled-
+   * handler.ts's own doc. Defaults to a fresh, unshared instance so every
+   * OTHER existing caller/test keeps its current behavior unchanged.
+   */
+  scheduledBudget: ScheduledInvocationBudget = createScheduledInvocationBudget()
+): Promise<RunDueDealWatchPagesResult> {
   const dueTargets = await loadDueWatchTargets(now, MAX_WATCH_PAGES_PER_TICK);
   const results: DealWatchTargetOutcome[] = [];
   const tickStartedAt = Date.now();
@@ -413,7 +519,11 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
   // fetch+extract regardless of which target or which selection path
   // (delta vs. periodic) it came from — see detail-inspection-budget.ts's
   // own doc for why this is the primary fix for "Exceeded CPU Limit".
-  const detailInspectionBudget = createDetailInspectionBudget();
+  // Composed with the SHARED ScheduledInvocationBudget (whole-invocation
+  // accounting-gap follow-up) so a detail fetch is only ever admitted when
+  // BOTH this pass's own local CPU/fetch-count cap AND the shared
+  // cross-stage subrequest capacity allow it.
+  const detailInspectionBudget = withScheduledDetailReservation(createDetailInspectionBudget(), scheduledBudget);
   // Bounded "[deal-verifier] decision" sample budget (observability
   // follow-up Part 2) — shared across every due target THIS TICK, same
   // posture as sampleBudget/noPriceSampleBudget above: at most a few real
@@ -423,15 +533,52 @@ export async function runDueDealWatchPages(now: Date = new Date()): Promise<RunD
   // diagnosis follow-up — post-filter visibility gap) — shared across every
   // due target THIS TICK, same posture as the other budgets above.
   const preCallExitBudget = createDebugSampleBudget();
+  // Subrequest-exhaustion hardening follow-up: ONE expensive-evaluation
+  // budget shared across every due target THIS TICK, checked right before
+  // any real DealVerifier (DeepSeek) call — a SEPARATE bound from
+  // detailInspectionBudget above (that one is CPU/fetch-only; this one
+  // covers the external-subrequest-heavy persist+AI+save+deal-write chain
+  // that follows a fetch). See expensive-evaluation-budget.ts's own doc for
+  // why this exists and how MAX_EXPENSIVE_DEAL_EVALUATIONS_PER_TICK was
+  // sized. Composed with the SHARED, whole-invocation ScheduledInvocationBudget
+  // (subrequest-exhaustion hardening, whole-invocation follow-up) so an
+  // evaluation is only ever admitted when BOTH this pass's own local count
+  // cap AND the shared cross-stage subrequest capacity allow it.
+  const expensiveWorkBudget = withScheduledReservation(createExpensiveEvaluationBudget(), scheduledBudget);
 
   for (const due of dueTargets) {
-    if (results.length >= MAX_WATCH_PAGES_PER_TICK || Date.now() - tickStartedAt >= WATCHER_WORK_BUDGET_MS) {
+    // Whole-invocation accounting-gap follow-up: checkDealWatchPage()'s own
+    // hub-page fetch + its normal per-target Supabase bookkeeping happens
+    // regardless of whether this check turns out unchanged/baseline/changed/
+    // not_watchable/error — so this reservation is made BEFORE that work
+    // ever starts, for every attempted target, not conditionally per
+    // outcome. A refusal here simply stops the loop for this tick (same
+    // "break", never "continue" — a partially-checked remainder would be
+    // meaningless) — every remaining due target stays exactly as due as it
+    // was, picked up again next tick; never marked failed/error because of
+    // it (see scheduled-invocation-budget.ts's own WATCH_PAGE_CHECK_RESERVATION
+    // doc for the exact cost breakdown).
+    if (
+      results.length >= MAX_WATCH_PAGES_PER_TICK ||
+      Date.now() - tickStartedAt >= WATCHER_WORK_BUDGET_MS ||
+      !scheduledBudget.canReserve(WATCH_PAGE_CHECK_RESERVATION)
+    ) {
       break;
     }
 
+    scheduledBudget.reserve(WATCH_PAGE_CHECK_RESERVATION);
+
     try {
       results.push(
-        await processDueTarget(due, sampleBudget, noPriceSampleBudget, detailInspectionBudget, verifierDecisionBudget, preCallExitBudget)
+        await processDueTarget(
+          due,
+          sampleBudget,
+          noPriceSampleBudget,
+          detailInspectionBudget,
+          verifierDecisionBudget,
+          preCallExitBudget,
+          expensiveWorkBudget
+        )
       );
     } catch (error) {
       // processOneWatchTarget/checkDealWatchPage are documented to never

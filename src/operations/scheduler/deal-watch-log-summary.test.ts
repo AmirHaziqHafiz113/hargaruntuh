@@ -22,6 +22,7 @@ function outcome(overrides: Partial<DealWatchTargetOutcome> = {}): DealWatchTarg
     filterBelowThreshold: 0,
     periodicRechecks: 0,
     detailInspectionsDeferred: 0,
+    dealEvaluationsDeferred: 0,
     aiVerifierCalls: 2,
     aiVerifierVerified: 1,
     aiVerifierUncertain: 1,
@@ -141,6 +142,13 @@ describe("formatDealWatchTargetLogLine — replaces the old ambiguous log (task 
     expect(line).toContain("factualIngestionFailed=1");
     expect(line).toContain("manualTakeover=1");
   });
+
+  it("(subrequest-exhaustion hardening follow-up) reports dealEvaluationsDeferred — distinct from detailInspectionsDeferred", () => {
+    const line = formatDealWatchTargetLogLine(outcome({ detailInspectionsDeferred: 0, dealEvaluationsDeferred: 2 }));
+
+    expect(line).toContain("detailInspectionsDeferred=0");
+    expect(line).toContain("dealEvaluationsDeferred=2");
+  });
 });
 
 describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () => {
@@ -167,6 +175,8 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
       periodicRechecks: 1,
       detailInspectionsDeferred: 0,
       workBudgetReached: false,
+      dealEvaluationsDeferred: 0,
+      scheduledWorkBudgetReached: false,
       aiVerifierCalls: 2,
       aiVerifierVerified: 1,
       aiVerifierUncertain: 1,
@@ -191,6 +201,8 @@ describe("formatDealWatchTickSummaryLine — one aggregate line per tick", () =>
     expect(line).toContain("filterNoReferenceOrPrevious=1");
     expect(line).toContain("detailInspectionsDeferred=0");
     expect(line).toContain("workBudgetReached=false");
+    expect(line).toContain("dealEvaluationsDeferred=0");
+    expect(line).toContain("scheduledWorkBudgetReached=false");
     expect(line).toContain("aiVerifierCalls=2");
     expect(line).toContain("aiVerifierRetryDeferred=1");
     expect(line).toContain("dealCandidatesCreated=1");

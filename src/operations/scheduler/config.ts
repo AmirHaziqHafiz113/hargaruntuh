@@ -139,13 +139,26 @@ export const WATCHER_WORK_BUDGET_MS = 40_000;
  * candidate — src/operations/scheduler/run-due-website-deal-verifications.ts.
  * Upper bound on how many due candidates one scheduler invocation
  * re-verifies, across every retailer combined — same worst-case-bounding
- * reasoning as MAX_WATCH_PAGES_PER_TICK. Each verification is at most one
- * product-page re-fetch plus one AI Deal Judge call
- * (src/deals/verify-website-candidate.ts), so this stays small enough to
- * never meaningfully compete with the watcher's or runDueSources' own
- * share of the same 1-minute tick.
+ * reasoning as MAX_WATCH_PAGES_PER_TICK. Each verification is one product-
+ * page re-fetch plus a full persist (resolveMerchantId/persistListing/
+ * insertPriceHistory) plus one AI Deal Judge call plus deal-row writes
+ * (refreshDealFacts/promoteVerifiedCandidateToActive-or-reject/
+ * patchDealReason, possibly social-queue writes on promotion) —
+ * src/deals/verify-website-candidate.ts — audited at roughly the same
+ * ~14-subrequest worst case per candidate as the watcher's own expensive
+ * evaluations (see src/watcher/expensive-evaluation-budget.ts's own doc).
+ *
+ * Subrequest-exhaustion hardening follow-up: reduced from 3 to 2. This pass
+ * runs immediately AFTER runDueDealWatchPages() in the SAME scheduled
+ * invocation (cloudflare-scheduled-handler.ts) — production hit
+ * Cloudflare's "Too many subrequests" limit from the watcher pass ALONE, so
+ * this pass' own worst case must be small enough to still leave headroom
+ * for runDueSources()/monitoring/social afterward, on top of whatever the
+ * watcher pass already spent. 2 candidates x ~14 subrequests (~28) is a
+ * deliberate, audited reduction, not a guess — see this task's own
+ * subrequest-cost table for the full breakdown.
  */
-export const MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK = 3;
+export const MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK = 2;
 
 /**
  * Conservative wall-clock work BUDGET (ms) for the website deal

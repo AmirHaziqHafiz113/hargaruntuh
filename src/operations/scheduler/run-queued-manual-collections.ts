@@ -78,6 +78,11 @@ import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 
 import { MAX_SOURCES_PER_INVOCATION, MAX_WEBSITE_CHUNKS_PER_TICK, WEBSITE_WORK_BUDGET_MS } from "./config";
 import { interpretRunResultForScheduler } from "./interpret-run-result";
+import {
+  createScheduledInvocationBudget,
+  MANUAL_COLLECTION_CHUNK_RESERVED_COST,
+  type ScheduledInvocationBudget,
+} from "./scheduled-invocation-budget";
 import type { SchedulerSourceOutcome, SchedulerSourceResult } from "./types";
 
 interface QueuedRequestRow {
@@ -234,7 +239,20 @@ function summarize(results: SchedulerSourceResult[]): QueuedManualCollectionsSum
  * current row) simply stay `queued` for the next scheduler tick, exactly
  * like today when only one chunk was ever attempted.
  */
-export async function runQueuedManualCollections(): Promise<RunQueuedManualCollectionsResult> {
+export async function runQueuedManualCollections(
+  /**
+   * Whole-invocation subrequest budget (subrequest-exhaustion hardening,
+   * whole-invocation follow-up) — shared with every OTHER scheduled-work
+   * subsystem this SAME cron invocation runs; see cloudflare-scheduled-
+   * handler.ts's own doc. Defaults to a fresh, unshared instance so every
+   * OTHER existing caller/test keeps its current behavior unchanged. This
+   * pass's own claim/run/terminal semantics are NEVER changed by it — a
+   * chunk simply is not STARTED when the shared budget cannot afford it,
+   * leaving the row `queued` for a later tick exactly like hitting
+   * MAX_WEBSITE_CHUNKS_PER_TICK/WEBSITE_WORK_BUDGET_MS already does today.
+   */
+  scheduledBudget: ScheduledInvocationBudget = createScheduledInvocationBudget()
+): Promise<RunQueuedManualCollectionsResult> {
   const requests = await loadQueuedRequests();
 
   if (requests === null) {
@@ -252,9 +270,15 @@ export async function runQueuedManualCollections(): Promise<RunQueuedManualColle
     // SAME row's next chunk while it still needs one and the shared
     // per-tick budget allows, before ever moving on to the next queued row.
     for (;;) {
-      if (chunksProcessed >= MAX_WEBSITE_CHUNKS_PER_TICK || Date.now() - tickStartedAt >= WEBSITE_WORK_BUDGET_MS) {
+      if (
+        chunksProcessed >= MAX_WEBSITE_CHUNKS_PER_TICK ||
+        Date.now() - tickStartedAt >= WEBSITE_WORK_BUDGET_MS ||
+        !scheduledBudget.canReserve(MANUAL_COLLECTION_CHUNK_RESERVED_COST)
+      ) {
         break rows;
       }
+
+      scheduledBudget.reserve(MANUAL_COLLECTION_CHUNK_RESERVED_COST);
 
       const { result, moreChunksRemain } = await processQueuedRequest(request);
 

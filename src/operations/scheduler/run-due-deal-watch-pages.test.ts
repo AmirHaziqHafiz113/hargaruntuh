@@ -12,6 +12,11 @@ vi.mock("@/ai/deal-verifier/deepseek-verifier", () => ({ createDeepSeekDealVerif
 
 import { runDueDealWatchPages } from "./run-due-deal-watch-pages";
 import { MAX_WATCH_PAGES_PER_TICK, WATCHER_WORK_BUDGET_MS } from "./config";
+import {
+  createScheduledInvocationBudget,
+  WATCH_PAGE_CHECK_RESERVATION,
+  WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST,
+} from "./scheduled-invocation-budget";
 
 function dueTarget(id: string, sourceSlug = "senheng-my") {
   return {
@@ -82,6 +87,7 @@ describe("runDueDealWatchPages — a fresh DeepSeek DealVerifier is used per tar
       expect.anything(),
       expect.anything(),
       fakeVerifier,
+      expect.anything(),
       expect.anything(),
       expect.anything(),
       expect.anything(),
@@ -367,6 +373,8 @@ describe("runDueDealWatchPages — never throws", () => {
         periodicRechecks: 0,
         detailInspectionsDeferred: 0,
         workBudgetReached: false,
+        dealEvaluationsDeferred: 0,
+        scheduledWorkBudgetReached: false,
         aiVerifierCalls: 0,
         aiVerifierVerified: 0,
         aiVerifierUncertain: 0,
@@ -382,5 +390,65 @@ describe("runDueDealWatchPages — never throws", () => {
         results: [],
       },
     });
+  });
+});
+
+describe("runDueDealWatchPages — expensiveWorkBudget is composed with the shared ScheduledInvocationBudget (subrequest-exhaustion hardening, whole-invocation follow-up)", () => {
+  it("an evaluation admitted by processOneWatchTarget spends from BOTH the local and the shared budget, and the shared budget's own limit still gates admission once exhausted", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    // Room for exactly this ONE target's own watch-page-check reservation
+    // PLUS one watcher evaluation's reservation — nothing more.
+    const scheduledBudget = createScheduledInvocationBudget(WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+
+    let capturedBudget: { canEvaluate(): boolean; recordEvaluation(): void } | undefined;
+
+    processOneWatchTargetMock.mockImplementation(
+      async (_context, _target, _verifier, _sample, _noPrice, _detail, _verifierDecision, _preCallExit, expensiveWorkBudget) => {
+        capturedBudget = expensiveWorkBudget;
+
+        // Mirrors what process-watch-target.ts itself does: check, then
+        // record, one real evaluation.
+        expect(expensiveWorkBudget.canEvaluate()).toBe(true);
+        expensiveWorkBudget.recordEvaluation();
+
+        return unchangedResult();
+      }
+    );
+
+    await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(scheduledBudget.used).toBe(WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+    expect(scheduledBudget.remaining).toBe(0);
+    // The SAME composed budget instance, now reflecting the spend, would
+    // refuse a second evaluation — proving the shared ceiling, not just the
+    // local per-tick count, is what's actually enforced.
+    expect(capturedBudget?.canEvaluate()).toBe(false);
+  });
+
+  it("a target's evaluation is refused (never admitted) once the shared budget was already exhausted by an EARLIER target this tick", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2")]);
+    // Room for both targets' own watch-page-check reservations, PLUS the
+    // first target's evaluation — but not a second evaluation.
+    const scheduledBudget = createScheduledInvocationBudget(2 * WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+
+    let secondTargetSawExhaustedBudget = false;
+
+    processOneWatchTargetMock
+      .mockImplementationOnce(async (_context, _target, _verifier, _sample, _noPrice, _detail, _verifierDecision, _preCallExit, expensiveWorkBudget) => {
+        expensiveWorkBudget.recordEvaluation();
+
+        return unchangedResult();
+      })
+      .mockImplementationOnce(async (_context, _target, _verifier, _sample, _noPrice, _detail, _verifierDecision, _preCallExit, expensiveWorkBudget) => {
+        secondTargetSawExhaustedBudget = !expensiveWorkBudget.canEvaluate();
+
+        return unchangedResult();
+      });
+
+    await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(processOneWatchTargetMock).toHaveBeenCalledTimes(2);
+    expect(secondTargetSawExhaustedBudget).toBe(true);
+    expect(scheduledBudget.used).toBe(2 * WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
   });
 });

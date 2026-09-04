@@ -27,6 +27,15 @@ vi.mock("@/operations/monitoring/scheduler-tick-recorder", () => ({ recordSchedu
 vi.mock("@/social/publishing/outbox-service", () => ({ processDueSocialPosts: processDueSocialPostsMock }));
 
 import { handleCloudflareScheduledEvent } from "./cloudflare-scheduled-handler";
+import {
+  MANUAL_COLLECTION_CHUNK_RESERVED_COST,
+  MONITORING_AND_SOCIAL_RESERVED_FLOOR,
+  RECOVERY_RESERVED_FLOOR,
+  RUN_DUE_SOURCE_RESERVED_COST,
+  SCHEDULED_SUBREQUEST_BUDGET_LIMIT,
+  WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST,
+  WEBSITE_DEAL_VERIFICATION_RESERVED_COST,
+} from "./scheduled-invocation-budget";
 
 const OK_RESULT = {
   status: "ok" as const,
@@ -260,5 +269,151 @@ describe("handleCloudflareScheduledEvent — stale website run recovery (product
     expect(runQueuedManualCollectionsMock).toHaveBeenCalledTimes(1);
 
     consoleErrorSpy.mockRestore();
+  });
+});
+
+describe("handleCloudflareScheduledEvent — Part 12: downstream passes survive the watcher's own internal budget exhaustion (subrequest-exhaustion hardening follow-up)", () => {
+  it("still runs website deal verification, recurring source processing, monitoring, and social publishing exactly once when the watcher pass reports its expensive-work budget was fully spent", async () => {
+    runDueDealWatchPagesMock.mockResolvedValue({
+      status: "ok",
+      summary: {
+        ...OK_WATCH_RESULT.summary,
+        checked: 3,
+        changed: 3,
+        dealEvaluationsDeferred: 4,
+        scheduledWorkBudgetReached: true,
+      },
+    });
+
+    await handleCloudflareScheduledEvent();
+
+    expect(runDueDealWatchPagesMock).toHaveBeenCalledTimes(1);
+    expect(runDueWebsiteDealVerificationsMock).toHaveBeenCalledTimes(1);
+    expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
+    expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
+    expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("handleCloudflareScheduledEvent — whole-invocation subrequest budget wiring (subrequest-exhaustion hardening, whole-invocation follow-up)", () => {
+  it("creates ONE shared ScheduledInvocationBudget and passes the SAME instance to every gated stage", async () => {
+    const capturedBudgets: unknown[] = [];
+
+    runQueuedManualCollectionsMock.mockImplementation(async (budget: unknown) => {
+      capturedBudgets.push(budget);
+
+      return OK_QUEUED_RESULT;
+    });
+    runDueDealWatchPagesMock.mockImplementation(async (_now: Date, budget: unknown) => {
+      capturedBudgets.push(budget);
+
+      return OK_WATCH_RESULT;
+    });
+    runDueWebsiteDealVerificationsMock.mockImplementation(async (budget: unknown) => {
+      capturedBudgets.push(budget);
+
+      return OK_VERIFICATION_RESULT;
+    });
+    runDueSourcesMock.mockImplementation(async (_now: Date, budget: unknown) => {
+      capturedBudgets.push(budget);
+
+      return OK_RESULT;
+    });
+
+    await handleCloudflareScheduledEvent();
+
+    expect(capturedBudgets).toHaveLength(4);
+    expect(new Set(capturedBudgets).size).toBe(1);
+  });
+
+  it("reserves the recovery and monitoring/social floors BEFORE any gated stage ever runs", async () => {
+    let usedWhenManualCollectionsRan: number | null = null;
+
+    runQueuedManualCollectionsMock.mockImplementation(async (budget: { used: number }) => {
+      usedWhenManualCollectionsRan = budget.used;
+
+      return OK_QUEUED_RESULT;
+    });
+
+    await handleCloudflareScheduledEvent();
+
+    expect(usedWhenManualCollectionsRan).toBe(RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+  });
+});
+
+describe("handleCloudflareScheduledEvent — Part 13/14: the worst normal shape never exceeds the shared ScheduledInvocationBudget", () => {
+  it("admits work only while the shared budget permits — NOT everything a busy tick could request — and recordSchedulerTick/processDueSocialPosts still execute", async () => {
+    let manualChunksAdmitted = 0;
+    let watcherEvaluationsAdmitted = 0;
+    let verificationsAdmitted = 0;
+    let sourcesAdmitted = 0;
+
+    // The task's own "worst normal shape": up to 3 manual-collection chunks,
+    // 3 watch pages / 6 detail inspections producing up to 2 qualifying
+    // watcher evaluations, 2 due website candidates, and 1 due recurring
+    // source, ALL competing for the SAME shared budget this one tick.
+    runQueuedManualCollectionsMock.mockImplementation(async (budget: { canReserve(cost: number): boolean; reserve(cost: number): boolean }) => {
+      for (let i = 0; i < 3; i += 1) {
+        if (!budget.canReserve(MANUAL_COLLECTION_CHUNK_RESERVED_COST)) break;
+        budget.reserve(MANUAL_COLLECTION_CHUNK_RESERVED_COST);
+        manualChunksAdmitted += 1;
+      }
+
+      return OK_QUEUED_RESULT;
+    });
+    runDueDealWatchPagesMock.mockImplementation(async (_now: Date, budget: { canReserve(cost: number): boolean; reserve(cost: number): boolean }) => {
+      for (let i = 0; i < 2; i += 1) {
+        if (!budget.canReserve(WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST)) break;
+        budget.reserve(WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+        watcherEvaluationsAdmitted += 1;
+      }
+
+      return OK_WATCH_RESULT;
+    });
+    runDueWebsiteDealVerificationsMock.mockImplementation(async (budget: { canReserve(cost: number): boolean; reserve(cost: number): boolean }) => {
+      for (let i = 0; i < 2; i += 1) {
+        if (!budget.canReserve(WEBSITE_DEAL_VERIFICATION_RESERVED_COST)) break;
+        budget.reserve(WEBSITE_DEAL_VERIFICATION_RESERVED_COST);
+        verificationsAdmitted += 1;
+      }
+
+      return OK_VERIFICATION_RESULT;
+    });
+    let finalBudgetSnapshot: { limit: number; used: number; remaining: number } | undefined;
+
+    runDueSourcesMock.mockImplementation(async (_now: Date, budget: { canReserve(cost: number): boolean; reserve(cost: number): boolean; limit: number; used: number; remaining: number }) => {
+      if (budget.canReserve(RUN_DUE_SOURCE_RESERVED_COST)) {
+        budget.reserve(RUN_DUE_SOURCE_RESERVED_COST);
+        sourcesAdmitted += 1;
+      }
+
+      finalBudgetSnapshot = { limit: budget.limit, used: budget.used, remaining: budget.remaining };
+
+      return OK_RESULT;
+    });
+
+    await handleCloudflareScheduledEvent();
+
+    // The full requested demand (3 manual chunks + 2 watcher evaluations +
+    // 2 verifications + 1 source) would cost far more than the shared
+    // limit — the system did NOT simply execute all of it.
+    const totalRequested = 3 + 2 + 2 + 1;
+    const totalAdmitted = manualChunksAdmitted + watcherEvaluationsAdmitted + verificationsAdmitted + sourcesAdmitted;
+
+    expect(totalAdmitted).toBeLessThan(totalRequested);
+    expect(totalAdmitted).toBeGreaterThan(0);
+
+    // The mathematical guarantee: total used, across EVERY admitted
+    // operation from EVERY stage combined, can never exceed the configured
+    // shared limit — by construction of ScheduledInvocationBudget.reserve()
+    // itself, not by summing independently-chosen per-stage caps.
+    expect(finalBudgetSnapshot?.limit).toBe(SCHEDULED_SUBREQUEST_BUDGET_LIMIT);
+    expect(finalBudgetSnapshot?.used).toBeLessThanOrEqual(SCHEDULED_SUBREQUEST_BUDGET_LIMIT);
+    expect(finalBudgetSnapshot?.remaining).toBeGreaterThanOrEqual(0);
+
+    // Never gated: monitoring/social still ran exactly once, regardless of
+    // how busy the earlier, gated stages made this tick.
+    expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
+    expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
   });
 });

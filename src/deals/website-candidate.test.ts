@@ -43,6 +43,7 @@ import { extractProductFromHtml } from "@/ingestion/adapters/web-crawl/extract";
 import { normalizeRetailerCatalogItem } from "@/ingestion/adapters/web-crawl/normalize";
 import { validateListing } from "@/ingestion/validation";
 import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerprint";
+import { createExpensiveEvaluationBudget } from "@/watcher/expensive-evaluation-budget";
 import type { DealWatchRetailerContext, WatchProductCandidate } from "@/watcher/types";
 
 const CONTEXT: DealWatchRetailerContext = {
@@ -1007,5 +1008,62 @@ describe("Part 18 — end-to-end acceptance test: 17kg Front Load Washer with Ec
     expect(verifier.verify).toHaveBeenCalledTimes(1);
     // dealCandidatesCreated=1 equivalent.
     expect(result.status).toBe("candidate_upserted");
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Part 21 — subrequest-exhaustion hardening: AI reservation before DeepSeek
+// -----------------------------------------------------------------------------
+// Production hit Cloudflare's "Too many subrequests" limit mid-chain: a real
+// DeepSeek call succeeded, then saveListingAiVerification itself failed with
+// no capacity left. The fix reserves capacity for the WHOLE chain (verify +
+// save + possible deal-write) as ONE atomic unit, checked BEFORE verify() is
+// ever called — these tests prove that reservation, not just its effect.
+describe("createVerifiedWebsiteDealCandidate — Part 21: expensiveWorkBudget exhaustion defers BEFORE any DeepSeek call", () => {
+  it("with zero remaining budget, never calls verify(), never persists ai_verification, and returns 'deferred' — not aiVerifierCalls, not AI_UNAVAILABLE", async () => {
+    const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
+    const expensiveWorkBudget = createExpensiveEvaluationBudget(0);
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier, expensiveWorkBudget });
+
+    expect(result).toEqual({ status: "deferred" });
+    expect(verifier.verify).not.toHaveBeenCalled();
+    expect(saveListingAiVerificationMock).not.toHaveBeenCalled();
+    expect(upsertQualifyingDealMock).not.toHaveBeenCalled();
+    // Factual persistence still happened — CODE HANDLES FACTS never waits on
+    // this budget, only the AI/deal-write chain after it does.
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a shared budget exhausted by an EARLIER call defers a LATER eligible candidate in the same tick", async () => {
+    const expensiveWorkBudget = createExpensiveEvaluationBudget(1);
+    const verifierA = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
+    const candidateA = makeCandidate({ externalProductId: "p-a", productUrl: "https://www.senheng.com.my/product/a", listing: { ...LISTING, externalProductId: "p-a", productUrl: "https://www.senheng.com.my/product/a" } });
+
+    const resultA = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: candidateA, verifier: verifierA, expensiveWorkBudget });
+
+    expect(resultA.status).toBe("candidate_upserted");
+    expect(verifierA.verify).toHaveBeenCalledTimes(1);
+    expect(expensiveWorkBudget.remaining).toBe(0);
+
+    const verifierB: DealVerifier = { verify: vi.fn() };
+    const candidateB = makeCandidate({ externalProductId: "p-b", productUrl: "https://www.senheng.com.my/product/b", listing: { ...LISTING, externalProductId: "p-b", productUrl: "https://www.senheng.com.my/product/b" } });
+
+    const resultB = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: candidateB, verifier: verifierB, expensiveWorkBudget });
+
+    expect(resultB).toEqual({ status: "deferred" });
+    expect(verifierB.verify).not.toHaveBeenCalled();
+    // B's own factual observation still persisted — never lost, just its AI
+    // evaluation waits for a later tick.
+    expect(persistNormalizedListingObservationMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("omitting expensiveWorkBudget entirely preserves prior unlimited behavior (every existing caller/test)", async () => {
+    const verifier = fakeVerifier({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } });
+
+    const result = await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, candidate: makeCandidate(), verifier });
+
+    expect(result.status).toBe("candidate_upserted");
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
   });
 });

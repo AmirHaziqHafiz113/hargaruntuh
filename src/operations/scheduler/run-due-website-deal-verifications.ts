@@ -31,6 +31,11 @@ import { loadDueWebsiteDealCandidates } from "@/deals/website-repository";
 import type { DealJudgeVerdictLabel } from "@/watcher/types";
 
 import { MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK, WEBSITE_DEAL_VERIFICATION_WORK_BUDGET_MS } from "./config";
+import {
+  createScheduledInvocationBudget,
+  WEBSITE_DEAL_VERIFICATION_RESERVED_COST,
+  type ScheduledInvocationBudget,
+} from "./scheduled-invocation-budget";
 import { formatWebsiteDealVerificationLogLine } from "./website-deal-verification-log-summary";
 
 export type WebsiteDealVerificationStatus = VerificationOutcome | "not_eligible" | "error";
@@ -168,15 +173,34 @@ function summarize(results: WebsiteDealVerificationOutcome[]): WebsiteDealVerifi
  * WATCHER_WORK_BUDGET_MS's own doc in config.ts). One candidate's failure
  * never stops the loop over the remaining due candidates.
  */
-export async function runDueWebsiteDealVerifications(): Promise<RunDueWebsiteDealVerificationsResult> {
+export async function runDueWebsiteDealVerifications(
+  /**
+   * Whole-invocation subrequest budget (subrequest-exhaustion hardening,
+   * whole-invocation follow-up) — shared with every OTHER scheduled-work
+   * subsystem this SAME cron invocation runs; see cloudflare-scheduled-
+   * handler.ts's own doc. Defaults to a fresh, unshared instance so every
+   * OTHER existing caller/test keeps its current behavior unchanged. A
+   * candidate this budget cannot afford is simply never verified this
+   * tick — loadDueWebsiteDealCandidates' own age-ordered query means it
+   * stays due and is picked up again on a later tick; never marked
+   * failed/expired/inconclusive because of it.
+   */
+  scheduledBudget: ScheduledInvocationBudget = createScheduledInvocationBudget()
+): Promise<RunDueWebsiteDealVerificationsResult> {
   const due = await loadDueWebsiteDealCandidates(WEBSITE_DEAL_MIN_VERIFICATION_AGE_SECONDS, MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK);
   const results: WebsiteDealVerificationOutcome[] = [];
   const tickStartedAt = Date.now();
 
   for (const candidate of due) {
-    if (results.length >= MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK || Date.now() - tickStartedAt >= WEBSITE_DEAL_VERIFICATION_WORK_BUDGET_MS) {
+    if (
+      results.length >= MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK ||
+      Date.now() - tickStartedAt >= WEBSITE_DEAL_VERIFICATION_WORK_BUDGET_MS ||
+      !scheduledBudget.canReserve(WEBSITE_DEAL_VERIFICATION_RESERVED_COST)
+    ) {
       break;
     }
+
+    scheduledBudget.reserve(WEBSITE_DEAL_VERIFICATION_RESERVED_COST);
 
     const outcome = await processDueCandidate(candidate.dealId);
 
