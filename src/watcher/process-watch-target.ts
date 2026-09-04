@@ -65,7 +65,7 @@ import { passesCheapDealFilter, type DealFilterRejectionReason } from "./deal-fi
 import { createExpensiveEvaluationBudget, type ExpensiveEvaluationBudget } from "./expensive-evaluation-budget";
 import { inspectCandidateProductPage } from "./inspect-candidate";
 import { loadKnownListingPrices } from "./known-listing-prices";
-import { loadDealHubProductRecheckCandidates } from "./periodic-recheck-repository";
+import { loadDealHubProductRecheckCandidates, markProductPageObserved } from "./periodic-recheck-repository";
 import { selectPeriodicRecheckCandidates } from "./periodic-recheck";
 import type { DealWatchRetailerContext, WatchPageCheckResult, WatchProductCandidate, WatchTarget } from "./types";
 
@@ -292,6 +292,15 @@ async function inspectFilterVerifyAndCreate(
   if (!candidate) {
     return;
   }
+
+  // Periodic-rotation follow-up (periodic-recheck-repository.ts's own
+  // top-of-file doc): a successful fetch IS an observation of THIS product
+  // page regardless of what AI/deal-write outcome follows below
+  // (retry_deferred/skipped_unchanged included) — stamped by the ORIGINAL
+  // `url` (the discovered/normalized URL this candidate was selected by),
+  // never `candidate.productUrl` (which can diverge via the page's own
+  // canonical URL tag).
+  await markProductPageObserved(context.dataSourceId, url);
 
   result.candidatesInspected += 1;
 

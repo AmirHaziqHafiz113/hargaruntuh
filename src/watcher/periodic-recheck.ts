@@ -27,7 +27,7 @@ export interface DealHubProductRecheckCandidate {
   discountPercent: number | null;
   /** True when this product currently has a 'candidate' or 'active' deals row — the TOP safety priority (see this module's own doc — never itself deal truth, never read/written by anything other than periodic-recheck-repository.ts's own read-only lookup). */
   hasPriorityDealStatus: boolean;
-  /** Cheapskit's own last observed timestamp for this listing (listings.last_seen_at), ISO string — a tiebreak signal. Null (never ingested at all) sorts as the OLDEST possible observation, so a genuinely never-seen product is always at least as due for a recheck as a stale one. */
+  /** Cheapskit's own last observed timestamp for THIS product page (discovered_pages.last_checked_at, stamped by markProductPageObserved() — see periodic-recheck-repository.ts's own top-of-file doc for why this replaced listings.last_seen_at), ISO string — a tiebreak signal. Null (never fetched at all) sorts as the OLDEST possible observation, so a genuinely never-seen product is always at least as due for a recheck as a stale one. */
   lastObservedAt: string | null;
   /**
    * Scheduled-capacity prioritization follow-up ("do not spend the one

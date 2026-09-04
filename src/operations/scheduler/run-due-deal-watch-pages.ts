@@ -577,10 +577,27 @@ export async function runDueDealWatchPages(
     // was, picked up again next tick; never marked failed/error because of
     // it (see scheduled-invocation-budget.ts's own WATCH_PAGE_CHECK_RESERVATION
     // doc for the exact cost breakdown).
+    //
+    // Useless-second-hub follow-up: the admission check below is
+    // NON-MUTATING and requires headroom for the hub check itself PLUS one
+    // full product-detail-and-evaluation path
+    // (WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION +
+    // WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST = 9 + 4 + 15 = 28) — never
+    // just the 9-unit hub-check cost alone. Starting a new hub's watch-page
+    // check when fewer than 28 units remain would let this pass spend 9
+    // units confirming a hub changed, only to immediately defer every one of
+    // its own product details afterward (no headroom left to fetch or
+    // evaluate even one), which both wastes that hub's own budget AND can
+    // starve later scheduler stages (website-deal verification, DealJudge)
+    // that still need their own reservation out of the SAME shared budget
+    // this same invocation. The actual per-stage reservations below are
+    // UNCHANGED (still 9 here, still 4/15 inside processDueTarget's own
+    // detail/expensive-evaluation budgets) — this is an ADMISSION check only,
+    // never an upfront 28-unit reservation.
     if (
       results.length >= MAX_WATCH_PAGES_PER_TICK ||
       Date.now() - tickStartedAt >= WATCHER_WORK_BUDGET_MS ||
-      !scheduledBudget.canReserve(WATCH_PAGE_CHECK_RESERVATION)
+      !scheduledBudget.canReserve(WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST)
     ) {
       break;
     }

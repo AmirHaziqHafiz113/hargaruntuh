@@ -19,6 +19,7 @@ const {
   checkDealWatchPageMock,
   inspectCandidateProductPageMock,
   loadDealHubProductRecheckCandidatesMock,
+  markProductPageObservedMock,
   loadKnownListingPricesMock,
   persistNormalizedListingObservationMock,
   findExistingDealMock,
@@ -29,12 +30,15 @@ const {
   saveListingAiVerificationMock,
   patchDealReasonMock,
   refreshDealFactsMock,
+  loadDueWebsiteDealCandidatesMock,
+  verifyWebsiteDealCandidateMock,
 } = vi.hoisted(() => ({
   loadDueWatchTargetsMock: vi.fn(),
   createDeepSeekDealVerifierMock: vi.fn(),
   checkDealWatchPageMock: vi.fn(),
   inspectCandidateProductPageMock: vi.fn(),
   loadDealHubProductRecheckCandidatesMock: vi.fn(),
+  markProductPageObservedMock: vi.fn(),
   loadKnownListingPricesMock: vi.fn(),
   persistNormalizedListingObservationMock: vi.fn(),
   findExistingDealMock: vi.fn(),
@@ -45,13 +49,18 @@ const {
   saveListingAiVerificationMock: vi.fn(),
   patchDealReasonMock: vi.fn(),
   refreshDealFactsMock: vi.fn(),
+  loadDueWebsiteDealCandidatesMock: vi.fn(),
+  verifyWebsiteDealCandidateMock: vi.fn(),
 }));
 
 vi.mock("@/watcher/due-watch-targets", () => ({ loadDueWatchTargets: loadDueWatchTargetsMock }));
 vi.mock("@/ai/deal-verifier/deepseek-verifier", () => ({ createDeepSeekDealVerifier: createDeepSeekDealVerifierMock }));
 vi.mock("@/watcher/check-deal-watch-page", () => ({ checkDealWatchPage: checkDealWatchPageMock }));
 vi.mock("@/watcher/inspect-candidate", () => ({ inspectCandidateProductPage: inspectCandidateProductPageMock }));
-vi.mock("@/watcher/periodic-recheck-repository", () => ({ loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock }));
+vi.mock("@/watcher/periodic-recheck-repository", () => ({
+  loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock,
+  markProductPageObserved: markProductPageObservedMock,
+}));
 vi.mock("@/watcher/known-listing-prices", () => ({ loadKnownListingPrices: loadKnownListingPricesMock }));
 vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation: persistNormalizedListingObservationMock }));
 vi.mock("@/deals/repository", () => ({
@@ -65,16 +74,21 @@ vi.mock("@/deals/website-repository", () => ({
   saveListingAiVerification: saveListingAiVerificationMock,
   patchDealReason: patchDealReasonMock,
   refreshDealFacts: refreshDealFactsMock,
+  loadDueWebsiteDealCandidates: loadDueWebsiteDealCandidatesMock,
 }));
+vi.mock("@/deals/verify-website-candidate", () => ({ verifyWebsiteDealCandidate: verifyWebsiteDealCandidateMock }));
 
 import { runDueDealWatchPages } from "./run-due-deal-watch-pages";
+import { runDueWebsiteDealVerifications } from "./run-due-website-deal-verifications";
 import {
   createScheduledInvocationBudget,
   MONITORING_AND_SOCIAL_RESERVED_FLOOR,
   PRODUCT_DETAIL_FETCH_RESERVATION,
   RECOVERY_RESERVED_FLOOR,
+  SCHEDULED_SUBREQUEST_BUDGET_LIMIT,
   WATCH_PAGE_CHECK_RESERVATION,
   WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST,
+  WEBSITE_DEAL_VERIFICATION_RESERVED_COST,
 } from "./scheduled-invocation-budget";
 import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerprint";
 import type { WatchProductCandidate } from "@/watcher/types";
@@ -123,6 +137,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   createDeepSeekDealVerifierMock.mockReturnValue({ verify: vi.fn().mockResolvedValue({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } }) });
   loadDealHubProductRecheckCandidatesMock.mockResolvedValue([]);
+  markProductPageObservedMock.mockResolvedValue(undefined);
   loadKnownListingPricesMock.mockResolvedValue(new Map());
   inspectCandidateProductPageMock.mockImplementation(async (url: string) => candidateFor(url));
   persistNormalizedListingObservationMock.mockResolvedValue({ ok: true, listingId: "listing-1", created: true, priceChanged: true });
@@ -132,6 +147,8 @@ beforeEach(() => {
   saveListingAiVerificationMock.mockResolvedValue(undefined);
   patchDealReasonMock.mockResolvedValue(undefined);
   refreshDealFactsMock.mockResolvedValue(undefined);
+  loadDueWebsiteDealCandidatesMock.mockResolvedValue([]);
+  verifyWebsiteDealCandidateMock.mockResolvedValue({ status: "not_eligible", reason: "not_due" });
 });
 
 describe("runDueDealWatchPages — whole-invocation reservation chain, real end to end (whole-invocation accounting-gap follow-up)", () => {
@@ -210,10 +227,12 @@ describe("runDueDealWatchPages — whole-invocation reservation chain, real end 
     expect(result.summary.noIngestibleListing).toBe(0);
   });
 
-  it("a shared budget with room for only ONE watch-page check defers the rest without ever attempting them, and never marks them failed", async () => {
+  it("a shared budget with room for only ONE full watch-page admission (useless-second-hub follow-up: 9+4+15=28) defers the rest without ever attempting them, and never marks them failed", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2"), dueTarget("3")]);
     checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 0 });
-    const scheduledBudget = createScheduledInvocationBudget(WATCH_PAGE_CHECK_RESERVATION);
+    const scheduledBudget = createScheduledInvocationBudget(
+      WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST
+    );
 
     const result = await runDueDealWatchPages(new Date(), scheduledBudget);
 
@@ -222,7 +241,22 @@ describe("runDueDealWatchPages — whole-invocation reservation chain, real end 
     expect(checkDealWatchPageMock).toHaveBeenCalledTimes(1);
     expect(result.summary.checked).toBe(1);
     expect(scheduledBudget.used).toBe(WATCH_PAGE_CHECK_RESERVATION);
-    expect(scheduledBudget.remaining).toBe(0);
+    expect(scheduledBudget.remaining).toBe(PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+  });
+
+  it("a shared budget with room for the hub-check cost alone (9, short of the 28 the useless-second-hub follow-up now requires) admits NO hub at all — every due target stays due, never checked, never marked failed", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2"), dueTarget("3")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 0 });
+    const scheduledBudget = createScheduledInvocationBudget(WATCH_PAGE_CHECK_RESERVATION);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(checkDealWatchPageMock).not.toHaveBeenCalled();
+    expect(result.summary.checked).toBe(0);
+    expect(scheduledBudget.used).toBe(0);
+    expect(scheduledBudget.remaining).toBe(WATCH_PAGE_CHECK_RESERVATION);
   });
 });
 
@@ -502,7 +536,38 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
 
   it("production-diagnosis follow-up (detail-admission headroom): a KNOWN future-cooldown candidate is deferred, NEVER fetched, when only detail-only (4-unit) headroom remains — a pre-fetch cooldown state cannot rule out a changed-fingerprint AI call, so it must NEVER settle for the looser check", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
-    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 1 });
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 2 });
+
+    const firstUrl = "https://www.example.com/hub-1/first";
+    // Matches EXACTLY the fingerprint the real chain recomputes for
+    // candidateFor(firstUrl) — a genuine "already up to date" detail-only
+    // refresh that spends only the 4-unit fetch cost, never the 15-unit
+    // evaluation reservation, so the SECOND candidate below is left with
+    // exactly 15 units of headroom (useless-second-hub follow-up's own
+    // 28-unit admission minimum guarantees a freshly-admitted hub always
+    // starts with >=19 remaining for its OWN first candidate — this
+    // headroom-shortfall scenario can only arise for a LATER candidate
+    // within the same hub, once earlier ones have already spent some of it).
+    const firstMatchingFingerprint = computeDealEvidenceFingerprint({
+      identity: firstUrl,
+      currentPrice: 100,
+      referencePrice: 200,
+      previousObservedPrice: null,
+      availability: "in_stock",
+      currentPriceEvidence: null,
+      referencePriceEvidence: null,
+    });
+    const firstState = {
+      version: 1,
+      fingerprint: firstMatchingFingerprint,
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      provider: "deepseek",
+      model: "x",
+    };
 
     const url = "https://www.example.com/hub-1/cooldown";
     const futureCooldown = {
@@ -518,27 +583,34 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     };
 
     loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      { url: firstUrl, discountPercent: 30, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: firstState },
       { url, discountPercent: 10, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: futureCooldown },
     ]);
+    loadListingAiVerificationByIdMock.mockImplementation(async () => firstState);
 
-    // Room for the watch page + this ONE candidate's own detail-only cost
-    // (4) — deliberately NOT enough for the full 19-unit actionable
-    // headroom. The fetch must NOT be started at all: a pre-fetch cooldown
-    // classification is never sufficient grounds to settle for less
-    // headroom, since the fetch itself could reveal a changed fingerprint.
-    const scheduledBudget = createScheduledInvocationBudget();
-
-    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
-    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
-    scheduledBudget.reserve(scheduledBudget.remaining - WATCH_PAGE_CHECK_RESERVATION - PRODUCT_DETAIL_FETCH_RESERVATION);
+    // The minimum admission the useless-second-hub follow-up allows (exactly
+    // 28) — enough for the hub check itself and the FIRST candidate's own
+    // full 19-unit headroom, but nothing more once that first candidate has
+    // spent its 4-unit detail-only cost (19-4=15, short of the 19 the second
+    // candidate's own headroom check requires).
+    const scheduledBudget = createScheduledInvocationBudget(
+      WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST
+    );
 
     const result = await runDueDealWatchPages(new Date(), scheduledBudget);
 
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
-    expect(inspectCandidateProductPageMock).not.toHaveBeenCalled();
+    // The first candidate WAS fetched (same fingerprint -> retry_deferred,
+    // detail-only cost) — the second, future-cooldown candidate must NEVER
+    // be fetched at all: a pre-fetch cooldown classification is never
+    // sufficient grounds to settle for less than the full actionable
+    // headroom, since the fetch itself could reveal a changed fingerprint.
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(firstUrl, expect.anything(), expect.anything());
     expect(result.summary.detailInspectionsDeferred).toBe(1);
     expect(result.summary.aiVerifierCalls).toBe(0);
+    expect(scheduledBudget.remaining).toBe(15);
   });
 
   it("a known future-cooldown candidate IS still fetched once the full 19-unit headroom is available — truth refresh is never permanently excluded, just correctly gated on the SAME strict check as every other candidate", async () => {
@@ -742,5 +814,173 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(bUrl, expect.anything(), expect.anything());
     expect(tick2.summary.aiVerifierCalls).toBe(1);
     expect(tick2.summary.dealCandidatesCreated).toBe(1);
+  });
+});
+
+describe("runDueDealWatchPages — useless-second-hub follow-up: a due hub is never even started once fewer than 28 units (9 + 4 + 15) remain", () => {
+  it("first hub is admitted (9 spent), its one candidate is a real skipped_unchanged detail fetch (4 spent), leaving 17 of the required 28 — the SECOND due hub's own watch-page check is never attempted at all, never marked failed, and stays due for the next tick", async () => {
+    const hub1Url = "https://www.example.com/hub-1";
+    const productUrl = "https://www.example.com/hub-1/a";
+
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2")]);
+    checkDealWatchPageMock.mockImplementation(async (_context, target: { normalizedUrl: string }) => ({
+      status: "unchanged" as const,
+      watchUrl: target.normalizedUrl,
+      productsSeen: 1,
+    }));
+
+    const matchingFingerprint = computeDealEvidenceFingerprint({
+      identity: productUrl,
+      currentPrice: 100,
+      referencePrice: 200,
+      previousObservedPrice: null,
+      availability: "in_stock",
+      currentPriceEvidence: null,
+      referencePriceEvidence: null,
+    });
+    // VERIFIED + matching fingerprint + no cooldown timer -> a real
+    // skipped_unchanged outcome (zero AI calls), so ONLY the 4-unit detail
+    // cost is spent on top of the 9-unit hub check — exactly the task's own
+    // "45 - 15 floors - 9 first hub - 4 unchanged detail = 17 remaining"
+    // arithmetic.
+    const verifiedUnchanged = {
+      version: 1,
+      fingerprint: matchingFingerprint,
+      verdict: "VERIFIED",
+      confidence: 95,
+      reason: "ok",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: null,
+      provider: "deepseek",
+      model: "x",
+    };
+
+    loadDealHubProductRecheckCandidatesMock.mockImplementation(async (_dataSourceId: string, watchUrl: string) =>
+      watchUrl === hub1Url ? [{ url: productUrl, discountPercent: 10, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: verifiedUnchanged }] : []
+    );
+    loadListingAiVerificationByIdMock.mockResolvedValue(verifiedUnchanged);
+    findListingIdByProductUrlMock.mockResolvedValue("listing-1");
+
+    // Mirrors handleCloudflareScheduledEvent()'s own upfront reservations.
+    const scheduledBudget = createScheduledInvocationBudget();
+
+    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+
+    // Only the first hub was ever checked — the second was never even
+    // attempted (never appears in results at all: not "error", not
+    // "not_watchable", simply absent, exactly like every other
+    // budget-exhausted deferral in this file).
+    expect(checkDealWatchPageMock).toHaveBeenCalledTimes(1);
+    expect(result.summary.checked).toBe(1);
+    expect(result.summary.results[0].watchUrl).toBe(hub1Url);
+
+    // The one candidate was fetched (4 spent) but never reached DealVerifier
+    // (skipped_unchanged — same fingerprint, already VERIFIED).
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(result.summary.aiVerifierCalls).toBe(0);
+    expect(result.summary.aiVerifierSkippedUnchanged).toBe(1);
+
+    // Exact arithmetic: floors(15) + hub(9) + detail(4) = 28 spent, 17 left —
+    // short of the 28 a second hub's own admission now requires.
+    expect(scheduledBudget.used).toBe(RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR + WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION);
+    expect(scheduledBudget.remaining).toBe(17);
+    expect(scheduledBudget.canReserve(WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST)).toBe(false);
+  });
+
+  it("a second hub IS started once the full 28-unit admission requirement is affordable", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 0 });
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([]);
+
+    // Room for both hub checks plus a full 28-unit-equivalent margin —
+    // deliberately generous, since this test only cares that the SECOND
+    // hub's own check is attempted at all when headroom clearly allows it.
+    const scheduledBudget = createScheduledInvocationBudget(SCHEDULED_SUBREQUEST_BUDGET_LIMIT);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(checkDealWatchPageMock).toHaveBeenCalledTimes(2);
+    expect(result.summary.checked).toBe(2);
+  });
+});
+
+describe("runDueDealWatchPages + runDueWebsiteDealVerifications — downstream-stage-fits follow-up: after the watcher pass completes under the corrected admission rule, the SAME shared budget still affords the website-deal-verification/DealJudge stage in the SAME invocation", () => {
+  it("with floors(15) + one hub(9) + one skipped_unchanged detail(4) = 28 spent (17 remaining), runDueWebsiteDealVerifications() — run immediately after, sharing the SAME ScheduledInvocationBudget, exactly mirroring cloudflare-scheduled-handler.ts's own sequential ordering — still admits and verifies its one due candidate (needs 15, 17 available)", async () => {
+    const hub1Url = "https://www.example.com/hub-1";
+    const productUrl = "https://www.example.com/hub-1/a";
+
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: hub1Url, productsSeen: 1 });
+
+    const matchingFingerprint = computeDealEvidenceFingerprint({
+      identity: productUrl,
+      currentPrice: 100,
+      referencePrice: 200,
+      previousObservedPrice: null,
+      availability: "in_stock",
+      currentPriceEvidence: null,
+      referencePriceEvidence: null,
+    });
+    const verifiedUnchanged = {
+      version: 1,
+      fingerprint: matchingFingerprint,
+      verdict: "VERIFIED",
+      confidence: 95,
+      reason: "ok",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: null,
+      provider: "deepseek",
+      model: "x",
+    };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      { url: productUrl, discountPercent: 10, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: verifiedUnchanged },
+    ]);
+    loadListingAiVerificationByIdMock.mockResolvedValue(verifiedUnchanged);
+    findListingIdByProductUrlMock.mockResolvedValue("listing-1");
+
+    // Same shared budget, same sequential order the real scheduled handler
+    // uses: recovery + monitoring/social floors reserved up front, then
+    // runDueDealWatchPages(), then runDueWebsiteDealVerifications() — never
+    // reordered, never a separate budget instance for the later stage.
+    const scheduledBudget = createScheduledInvocationBudget();
+
+    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
+    const watcherResult = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(watcherResult.status).toBe("ok");
+    expect(scheduledBudget.used).toBe(RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR + WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION);
+    expect(scheduledBudget.remaining).toBe(17);
+    expect(scheduledBudget.remaining).toBeGreaterThanOrEqual(WEBSITE_DEAL_VERIFICATION_RESERVED_COST);
+
+    loadDueWebsiteDealCandidatesMock.mockResolvedValue([{ dealId: "deal-1" }]);
+    verifyWebsiteDealCandidateMock.mockResolvedValue({
+      status: "verified",
+      result: { outcome: "activated", facts: { judgeVerdict: "STRONG_DEAL", judgeScore: 90 }, reason: "ok" },
+    });
+
+    const verificationResult = await runDueWebsiteDealVerifications(scheduledBudget);
+
+    expect(verificationResult.status).toBe("ok");
+    expect(verifyWebsiteDealCandidateMock).toHaveBeenCalledTimes(1);
+    expect(verificationResult.summary.checked).toBe(1);
+    expect(verificationResult.summary.dealsActivated).toBe(1);
+    expect(verificationResult.summary.errors).toBe(0);
+    expect(verificationResult.summary.notEligible).toBe(0);
+
+    expect(scheduledBudget.used).toBe(
+      RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR + WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION + WEBSITE_DEAL_VERIFICATION_RESERVED_COST
+    );
+    expect(scheduledBudget.remaining).toBe(2);
   });
 });

@@ -14,9 +14,13 @@ import { runDueDealWatchPages } from "./run-due-deal-watch-pages";
 import { MAX_WATCH_PAGES_PER_TICK, WATCHER_WORK_BUDGET_MS } from "./config";
 import {
   createScheduledInvocationBudget,
+  PRODUCT_DETAIL_FETCH_RESERVATION,
   WATCH_PAGE_CHECK_RESERVATION,
   WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST,
 } from "./scheduled-invocation-budget";
+
+/** useless-second-hub follow-up: the minimum a fresh hub-page admission now requires (9 + 4 + 15). Every test in this file that expects MULTIPLE hub checks to run must supply enough budget for that many full admissions, not just their own actual (mocked, lower) spend. */
+const FULL_HUB_ADMISSION_COST = WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST;
 
 function dueTarget(id: string, sourceSlug = "senheng-my") {
   return {
@@ -57,8 +61,12 @@ describe("runDueDealWatchPages — 3-target cap respected (task item 12)", () =>
   it("never processes more than MAX_WATCH_PAGES_PER_TICK targets even when more are due", async () => {
     const targets = Array.from({ length: MAX_WATCH_PAGES_PER_TICK + 5 }, (_, i) => dueTarget(String(i)));
     loadDueWatchTargetsMock.mockResolvedValue(targets);
+    // Enough for every one of the MAX_WATCH_PAGES_PER_TICK admissions this
+    // test cares about — the 3-target CAP is what's under test here, never
+    // the useless-second-hub follow-up's own budget-driven early stop.
+    const scheduledBudget = createScheduledInvocationBudget(MAX_WATCH_PAGES_PER_TICK * FULL_HUB_ADMISSION_COST);
 
-    const result = await runDueDealWatchPages();
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
 
     expect(processOneWatchTargetMock).toHaveBeenCalledTimes(MAX_WATCH_PAGES_PER_TICK);
     expect(result.status).toBe("ok");
@@ -309,8 +317,9 @@ describe("runDueDealWatchPages — shared per-tick DetailInspectionBudget across
   it("passes the SAME DetailInspectionBudget instance to every due target this tick, not a fresh one per target", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2"), dueTarget("3")]);
     processOneWatchTargetMock.mockResolvedValue(resultWith());
+    const scheduledBudget = createScheduledInvocationBudget(3 * FULL_HUB_ADMISSION_COST);
 
-    await runDueDealWatchPages();
+    await runDueDealWatchPages(new Date(), scheduledBudget);
 
     expect(processOneWatchTargetMock).toHaveBeenCalledTimes(3);
     const budgets = processOneWatchTargetMock.mock.calls.map((call) => call[5]);
@@ -396,9 +405,11 @@ describe("runDueDealWatchPages — never throws", () => {
 describe("runDueDealWatchPages — expensiveWorkBudget is composed with the shared ScheduledInvocationBudget (subrequest-exhaustion hardening, whole-invocation follow-up)", () => {
   it("an evaluation admitted by processOneWatchTarget spends from BOTH the local and the shared budget, and the shared budget's own limit still gates admission once exhausted", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
-    // Room for exactly this ONE target's own watch-page-check reservation
-    // PLUS one watcher evaluation's reservation — nothing more.
-    const scheduledBudget = createScheduledInvocationBudget(WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+    // Room for exactly ONE full hub admission (useless-second-hub follow-up:
+    // 9 + 4 + 15) — this mocked target only actually spends 9 (hub) + 15
+    // (evaluation), leaving the 4-unit detail-fetch headroom untouched since
+    // processOneWatchTarget itself is mocked here.
+    const scheduledBudget = createScheduledInvocationBudget(FULL_HUB_ADMISSION_COST);
 
     let capturedBudget: { canEvaluate(): boolean; recordEvaluation(): void } | undefined;
 
@@ -418,37 +429,39 @@ describe("runDueDealWatchPages — expensiveWorkBudget is composed with the shar
     await runDueDealWatchPages(new Date(), scheduledBudget);
 
     expect(scheduledBudget.used).toBe(WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
-    expect(scheduledBudget.remaining).toBe(0);
+    expect(scheduledBudget.remaining).toBe(PRODUCT_DETAIL_FETCH_RESERVATION);
     // The SAME composed budget instance, now reflecting the spend, would
     // refuse a second evaluation — proving the shared ceiling, not just the
     // local per-tick count, is what's actually enforced.
     expect(capturedBudget?.canEvaluate()).toBe(false);
   });
 
-  it("a target's evaluation is refused (never admitted) once the shared budget was already exhausted by an EARLIER target this tick", async () => {
+  it("useless-second-hub follow-up: a SECOND target's watch-page check is never even started once an earlier target's own evaluation has spent the shared budget below the 28-unit full-path admission threshold", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1"), dueTarget("2")]);
-    // Room for both targets' own watch-page-check reservations, PLUS the
-    // first target's evaluation — but not a second evaluation.
-    const scheduledBudget = createScheduledInvocationBudget(2 * WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+    // Room for exactly ONE full hub admission (9 + 4 + 15 = 28) — the first
+    // target's mocked evaluation spends 9 (hub) + 15 (evaluation) = 24,
+    // leaving only 4, short of the 28 a second hub's own admission now
+    // requires. This is the exact production waste the follow-up closes: a
+    // prior design would have started the second hub's watch-page check
+    // regardless, only to find no room left for ANY of its own products.
+    const scheduledBudget = createScheduledInvocationBudget(FULL_HUB_ADMISSION_COST);
 
-    let secondTargetSawExhaustedBudget = false;
-
-    processOneWatchTargetMock
-      .mockImplementationOnce(async (_context, _target, _verifier, _sample, _noPrice, _detail, _verifierDecision, _preCallExit, expensiveWorkBudget) => {
+    processOneWatchTargetMock.mockImplementationOnce(
+      async (_context, _target, _verifier, _sample, _noPrice, _detail, _verifierDecision, _preCallExit, expensiveWorkBudget) => {
         expensiveWorkBudget.recordEvaluation();
 
         return unchangedResult();
-      })
-      .mockImplementationOnce(async (_context, _target, _verifier, _sample, _noPrice, _detail, _verifierDecision, _preCallExit, expensiveWorkBudget) => {
-        secondTargetSawExhaustedBudget = !expensiveWorkBudget.canEvaluate();
-
-        return unchangedResult();
-      });
+      }
+    );
 
     await runDueDealWatchPages(new Date(), scheduledBudget);
 
-    expect(processOneWatchTargetMock).toHaveBeenCalledTimes(2);
-    expect(secondTargetSawExhaustedBudget).toBe(true);
-    expect(scheduledBudget.used).toBe(2 * WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+    // Only the first target's watch-page check ever ran — the second was
+    // never attempted at all, never marked failed, simply absent from the
+    // results (left due for the next tick).
+    expect(processOneWatchTargetMock).toHaveBeenCalledTimes(1);
+    expect(scheduledBudget.used).toBe(WATCH_PAGE_CHECK_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+    expect(scheduledBudget.remaining).toBe(PRODUCT_DETAIL_FETCH_RESERVATION);
+    expect(scheduledBudget.canReserve(FULL_HUB_ADMISSION_COST)).toBe(false);
   });
 });

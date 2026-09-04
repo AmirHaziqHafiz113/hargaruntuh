@@ -4,6 +4,7 @@ const {
   checkDealWatchPageMock,
   inspectCandidateProductPageMock,
   loadDealHubProductRecheckCandidatesMock,
+  markProductPageObservedMock,
   createVerifiedWebsiteDealCandidateMock,
   expireNonQualifyingWebsiteDealMock,
   loadKnownListingPricesMock,
@@ -11,6 +12,7 @@ const {
   checkDealWatchPageMock: vi.fn(),
   inspectCandidateProductPageMock: vi.fn(),
   loadDealHubProductRecheckCandidatesMock: vi.fn(),
+  markProductPageObservedMock: vi.fn(),
   createVerifiedWebsiteDealCandidateMock: vi.fn(),
   expireNonQualifyingWebsiteDealMock: vi.fn(),
   loadKnownListingPricesMock: vi.fn(),
@@ -18,7 +20,10 @@ const {
 
 vi.mock("./check-deal-watch-page", () => ({ checkDealWatchPage: checkDealWatchPageMock }));
 vi.mock("./inspect-candidate", () => ({ inspectCandidateProductPage: inspectCandidateProductPageMock }));
-vi.mock("./periodic-recheck-repository", () => ({ loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock }));
+vi.mock("./periodic-recheck-repository", () => ({
+  loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock,
+  markProductPageObserved: markProductPageObservedMock,
+}));
 vi.mock("@/deals/website-candidate", () => ({
   createVerifiedWebsiteDealCandidate: createVerifiedWebsiteDealCandidateMock,
   expireNonQualifyingWebsiteDeal: expireNonQualifyingWebsiteDealMock,
@@ -88,6 +93,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   loadDealHubProductRecheckCandidatesMock.mockResolvedValue([]);
   inspectCandidateProductPageMock.mockResolvedValue(candidate());
+  markProductPageObservedMock.mockResolvedValue(undefined);
   loadKnownListingPricesMock.mockResolvedValue(new Map());
   createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "candidate_upserted", dealId: "deal-1", eventType: "NEW_DEAL" });
   expireNonQualifyingWebsiteDealMock.mockResolvedValue("no_deal");
@@ -226,6 +232,57 @@ describe("processOneWatchTarget — deterministic expiry on a filter-failing GEN
 
     expect(expireNonQualifyingWebsiteDealMock).not.toHaveBeenCalled();
     expect(result.dealsExpired).toBe(0);
+  });
+});
+
+describe("processOneWatchTarget — periodic-rotation follow-up: markProductPageObserved()", () => {
+  it("stamps the ORIGINAL discovered/normalized url (not candidate.productUrl, which can diverge via canonical URL) after a successful fetch", async () => {
+    const discoveredUrl = "https://www.example.com/product/discovered-alias";
+
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: [discoveredUrl],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    // The real detail page's own canonical URL differs from the discovered URL.
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ productUrl: "https://www.example.com/canonical/samsung-tv" }));
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(markProductPageObservedMock).toHaveBeenCalledWith("source-1", discoveredUrl);
+    expect(markProductPageObservedMock).not.toHaveBeenCalledWith("source-1", "https://www.example.com/canonical/samsung-tv");
+  });
+
+  it("does NOT stamp an observation when the fetch itself fails (null candidate) — a failed fetch is not an observation", async () => {
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: ["https://www.example.com/product/samsung-tv"],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    inspectCandidateProductPageMock.mockResolvedValue(null);
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(markProductPageObservedMock).not.toHaveBeenCalled();
+  });
+
+  it("stamps an observation for a periodic-recheck candidate too, regardless of AI outcome (retry_deferred/skipped_unchanged included)", async () => {
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 1 });
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([recheckCandidate("https://www.example.com/product/rotating")]);
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ productUrl: "https://www.example.com/product/rotating" }));
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "retry_deferred" });
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(markProductPageObservedMock).toHaveBeenCalledWith("source-1", "https://www.example.com/product/rotating");
   });
 });
 

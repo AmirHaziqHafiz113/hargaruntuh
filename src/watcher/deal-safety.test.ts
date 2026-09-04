@@ -40,7 +40,10 @@ vi.mock("./check-deal-watch-page", () => ({ checkDealWatchPage: checkDealWatchPa
 vi.mock("./inspect-candidate", () => ({ inspectCandidateProductPage: inspectCandidateProductPageMock }));
 vi.mock("./handoff", () => ({ handOffDealWatchCandidates: handOffDealWatchCandidatesMock }));
 vi.mock("@/ingestion", () => ({ runIngestion: runIngestionMock }));
-vi.mock("./periodic-recheck-repository", () => ({ loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock }));
+vi.mock("./periodic-recheck-repository", () => ({
+  loadDealHubProductRecheckCandidates: loadDealHubProductRecheckCandidatesMock,
+  markProductPageObserved: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("@/deals/website-candidate", () => ({
   createVerifiedWebsiteDealCandidate: createVerifiedWebsiteDealCandidateMock,
   expireNonQualifyingWebsiteDeal: expireNonQualifyingWebsiteDealMock,
