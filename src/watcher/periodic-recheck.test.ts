@@ -69,23 +69,41 @@ describe("selectPeriodicRecheckCandidates — top priority: active/candidate dea
     expect(selected[0].url).toBe("https://www.example.com/product/has-deal");
   });
 
-  it("deal-status truth-refresh outranks EVERYTHING else, including discount and AI-scheduling tier", () => {
+  it("deal-status truth-refresh outranks discount and AI-scheduling tier WHEN the active/candidate deal is itself currently AI-unblocked", () => {
     const candidates = [
       candidate({ url: "https://www.example.com/product/bigger-discount-never-verified", discountPercent: 40, hasPriorityDealStatus: false, aiVerification: null }),
       candidate({
-        url: "https://www.example.com/product/has-deal-in-cooldown",
+        url: "https://www.example.com/product/has-deal-retry-due",
         discountPercent: 10,
         hasPriorityDealStatus: true,
-        aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 12 * 60 * 60 * 1000).toISOString() }),
+        aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() - 1000).toISOString() }),
       }),
     ];
 
     const selected = selectPeriodicRecheckCandidates(candidates, 1, NOW);
 
-    // An active/candidate deal needing truth refresh is never deprioritized
-    // merely because its OWN historical Verifier state happens to be
-    // mid-cooldown (task's own explicit safety requirement).
-    expect(selected[0].url).toBe("https://www.example.com/product/has-deal-in-cooldown");
+    expect(selected[0].url).toBe("https://www.example.com/product/has-deal-retry-due");
+  });
+
+  it("scarce-capacity refinement follow-up: an active/candidate deal with a KNOWN FUTURE cooldown no longer monopolizes the top slot — an ordinary, currently-actionable (never-verified) product is tried first instead", () => {
+    const candidates = [
+      candidate({ url: "https://www.example.com/product/never-verified", discountPercent: 5, hasPriorityDealStatus: false, aiVerification: null }),
+      candidate({
+        url: "https://www.example.com/product/has-deal-in-cooldown",
+        discountPercent: 40,
+        hasPriorityDealStatus: true,
+        aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 12 * 60 * 60 * 1000).toISOString() }),
+      }),
+    ];
+
+    const selected = selectPeriodicRecheckCandidates(candidates, 2, NOW);
+
+    // Truth-refresh is NEVER removed — the cooldown deal is still selected,
+    // just no longer ahead of a currently-actionable ordinary product.
+    expect(selected.map((c) => c.url)).toEqual([
+      "https://www.example.com/product/never-verified",
+      "https://www.example.com/product/has-deal-in-cooldown",
+    ]);
   });
 });
 

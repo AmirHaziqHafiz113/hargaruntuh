@@ -107,11 +107,27 @@ function withScheduledReservation(
  * — a detail-page fetch is only ever admitted when BOTH the local per-tick
  * CPU/fetch-count cap (DetailInspectionBudget=6, unchanged) AND the shared
  * cross-stage subrequest capacity allow it (PRODUCT_DETAIL_FETCH_RESERVATION).
- * process-watch-target.ts needs ZERO changes: it already calls
- * canInspect()/recordInspection() at the exact right chokepoint (before
- * inspectCandidateProductPage()) and already increments
- * detailInspectionsDeferred when canInspect() returns false, regardless of
- * WHICH of the two composed budgets caused the refusal.
+ * process-watch-target.ts needs ZERO changes to its OWN chokepoint: it
+ * already calls canInspect()/canInspectActionable()/recordInspection() at
+ * the exact right point (before inspectCandidateProductPage()) and already
+ * increments detailInspectionsDeferred when either check returns false,
+ * regardless of WHICH of the two composed budgets caused the refusal.
+ *
+ * Scarce-capacity refinement follow-up: canInspectActionable() is the
+ * STRICTER of the two checks — it additionally requires the shared budget
+ * to afford WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST on top of the
+ * detail-fetch cost itself, as a non-mutating `canReserve()` headroom
+ * check. This never double-reserves: recordInspection() below still only
+ * ever reserves PRODUCT_DETAIL_FETCH_RESERVATION (unchanged); the real
+ * WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST reservation still happens
+ * exactly where it already did, inside createVerifiedWebsiteDealCandidate()
+ * via the SEPARATE expensiveWorkBudget. This only PREVENTS starting a
+ * detail fetch that would leave no room for the expensive evaluation a
+ * currently-actionable candidate could plausibly need — process-watch-
+ * target.ts decides, per candidate, whether canInspect() (a KNOWN future
+ * AI cooldown — see periodic-recheck.ts's own isKnownFutureCooldown()) or
+ * canInspectActionable() (everything else: never-verified, retry-due,
+ * VERIFIED-unblocked, or any delta/new candidate) applies.
  */
 function withScheduledDetailReservation(
   local: DetailInspectionBudget,
@@ -125,6 +141,9 @@ function withScheduledDetailReservation(
       return local.remaining;
     },
     canInspect: () => local.canInspect() && scheduledBudget.canReserve(PRODUCT_DETAIL_FETCH_RESERVATION),
+    canInspectActionable: () =>
+      local.canInspectActionable() &&
+      scheduledBudget.canReserve(PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST),
     recordInspection: () => {
       local.recordInspection();
       scheduledBudget.reserve(PRODUCT_DETAIL_FETCH_RESERVATION);

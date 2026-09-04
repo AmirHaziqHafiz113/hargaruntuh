@@ -76,6 +76,7 @@ import {
   WATCH_PAGE_CHECK_RESERVATION,
   WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST,
 } from "./scheduled-invocation-budget";
+import { computeDealEvidenceFingerprint } from "@/watcher/deal-evidence-fingerprint";
 import type { WatchProductCandidate } from "@/watcher/types";
 
 function dueTarget(id: string) {
@@ -317,5 +318,168 @@ describe("runDueDealWatchPages — starvation-arithmetic follow-up: a fresh invo
 
     expect(scheduledBudget.used).toBe(scheduledBudget.limit);
     expect(scheduledBudget.remaining).toBe(0);
+  });
+});
+
+describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodic detail admission preserves headroom for the useful expensive evaluation (MOST IMPORTANT acceptance test)", () => {
+  it("production shape A/B/C: A (active/candidate, future AI cooldown) no longer monopolizes the scarce slot — B or C (ordinary, currently-actionable) is inspected first, reaches DealVerifier exactly once, and A defers cleanly", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 3 });
+
+    const futureCooldown = {
+      version: 1,
+      fingerprint: "fp-a",
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      provider: "deepseek",
+      model: "x",
+    };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      { url: "https://www.example.com/hub-1/a", discountPercent: 27, hasPriorityDealStatus: true, lastObservedAt: null, aiVerification: futureCooldown },
+      { url: "https://www.example.com/hub-1/b", discountPercent: 15, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: null },
+      { url: "https://www.example.com/hub-1/c", discountPercent: 21, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: null },
+    ]);
+
+    // Mirrors handleCloudflareScheduledEvent()'s own upfront reservations,
+    // exactly matching the task's own arithmetic: 45 - 15 (floors) - 9
+    // (watch page) = 21 remaining.
+    const scheduledBudget = createScheduledInvocationBudget();
+
+    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+
+    // B/C (rank 2: ordinary, never verified) were inspected BEFORE A (rank
+    // 5: active/candidate but a KNOWN future cooldown).
+    const inspectedUrls = inspectCandidateProductPageMock.mock.calls.map((call) => call[0]);
+
+    expect(inspectedUrls[0]).not.toBe("https://www.example.com/hub-1/a");
+    expect(["https://www.example.com/hub-1/b", "https://www.example.com/hub-1/c"]).toContain(inspectedUrls[0]);
+
+    // Exactly one full path was admitted: DealVerifier called once, its AI
+    // state persisted, and — VERIFIED — its candidate persisted.
+    expect(result.summary.aiVerifierCalls).toBe(1);
+
+    const verifier = createDeepSeekDealVerifierMock.mock.results[0]?.value as { verify: ReturnType<typeof vi.fn> };
+
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
+    expect(saveListingAiVerificationMock).toHaveBeenCalledTimes(1);
+    expect(upsertQualifyingDealMock).toHaveBeenCalledTimes(1);
+    expect(result.summary.dealCandidatesCreated).toBe(1);
+
+    // The remaining two candidates (the other of B/C, plus A) safely
+    // deferred — never a failure/invalid/unavailable outcome.
+    expect(result.summary.detailInspectionsDeferred).toBe(2);
+    expect(result.summary.aiVerifierUnavailable).toBe(0);
+    expect(result.summary.factualIngestionFailed).toBe(0);
+  });
+
+  it("future-cooldown-only page: with no higher-ranked actionable candidate at all, a known-cooldown product still consumes its normal detail-only inspection when capacity permits — never permanently excluded", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 1 });
+
+    const url = "https://www.example.com/hub-1/cooldown";
+    // Matches EXACTLY the fingerprint the real chain will recompute for
+    // candidateFor(url)'s own facts (currentPrice/referencePrice/
+    // availability, no previous observed price, RETAILER_REFERENCE
+    // evidence) — proving this is a genuine "same fingerprint, still
+    // cooling down" case, not an accidental fingerprint mismatch.
+    const matchingFingerprint = computeDealEvidenceFingerprint({
+      identity: url,
+      currentPrice: 100,
+      referencePrice: 200,
+      previousObservedPrice: null,
+      availability: "in_stock",
+      currentPriceEvidence: null,
+      referencePriceEvidence: null,
+    });
+    const futureCooldown = {
+      version: 1,
+      fingerprint: matchingFingerprint,
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      provider: "deepseek",
+      model: "x",
+    };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      { url, discountPercent: 10, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: futureCooldown },
+    ]);
+    // loadListingAiVerificationById returns the SAME cooldown state this
+    // candidate is already known to carry, so its real eligibility check
+    // also reports retry_deferred (same fingerprint) — proving this is a
+    // genuine detail-only truth refresh, not an accidental AI call.
+    loadListingAiVerificationByIdMock.mockResolvedValue(futureCooldown);
+
+    // Room for the watch page + this ONE candidate's own detail-only
+    // inspection (4) — deliberately NOT enough for a full actionable path
+    // (4+15=19), proving the LOOSER canInspect() check is what applies.
+    const scheduledBudget = createScheduledInvocationBudget();
+
+    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+    scheduledBudget.reserve(scheduledBudget.remaining - WATCH_PAGE_CHECK_RESERVATION - PRODUCT_DETAIL_FETCH_RESERVATION);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/hub-1/cooldown", expect.anything(), expect.anything());
+    expect(result.summary.detailInspectionsDeferred).toBe(0);
+    // Fetched, but never called DealVerifier — the SAME fingerprint is
+    // still inside its own known cooldown (retry_deferred), exactly as the
+    // persisted state predicted.
+    expect(result.summary.aiVerifierCalls).toBe(0);
+    expect(result.summary.aiVerifierRetryDeferred).toBe(1);
+  });
+
+  it("filter-fail: an actionable candidate is admitted with full headroom, its fresh facts then fail the deterministic cheap filter, and no DeepSeek call or 15-unit reservation is ever made — headroom checking does not unnecessarily consume the expensive-evaluation reservation", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 1 });
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      { url: "https://www.example.com/hub-1/no-deal", discountPercent: 5, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: null },
+    ]);
+    // A fetched candidate whose current price is NOT below its reference —
+    // fails passesCheapDealFilter deterministically, before any AI call.
+    inspectCandidateProductPageMock.mockResolvedValue({
+      ...candidateFor("https://www.example.com/hub-1/no-deal"),
+      currentPrice: 200,
+      referencePrice: 200,
+    });
+    findListingIdByProductUrlMock.mockResolvedValue(null);
+
+    const scheduledBudget = createScheduledInvocationBudget();
+
+    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(result.summary.aiVerifierCalls).toBe(0);
+    expect(persistNormalizedListingObservationMock).not.toHaveBeenCalled();
+
+    // Only the two floors + the watch page + this one detail fetch were
+    // ever spent — the 19-unit headroom check ADMITTED the fetch (non-
+    // mutating), but the actual 15-unit expensive-evaluation reservation
+    // was never made since the filter rejected the candidate first.
+    expect(scheduledBudget.used).toBe(
+      RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR + WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION
+    );
+    expect(scheduledBudget.remaining).toBeGreaterThanOrEqual(WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
   });
 });

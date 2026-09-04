@@ -26,6 +26,19 @@ export interface DetailInspectionBudget {
   readonly remaining: number;
   /** True if one more detail-page inspection would still fit. Never mutates state. */
   canInspect(): boolean;
+  /**
+   * Scarce-capacity refinement follow-up: true if one more detail-page
+   * inspection AND its likely-following expensive DealVerifier evaluation
+   * would BOTH still fit — the pre-detail headroom check
+   * process-watch-target.ts uses for a candidate that is NOT a known future
+   * AI cooldown (i.e. one that could plausibly reach DealVerifier this same
+   * tick). The plain, LOCAL tracker below (no visibility into whole-
+   * invocation subrequest capacity) treats this identically to
+   * canInspect() — only the scheduled-budget-AWARE composed variant
+   * (run-due-deal-watch-pages.ts's withScheduledDetailReservation) actually
+   * requires the extra expensive-evaluation headroom. Never mutates state.
+   */
+  canInspectActionable(): boolean;
   /** Records that one inspection was performed (or about to be) — called immediately before inspectCandidateProductPage. */
   recordInspection(): void;
 }
@@ -45,6 +58,10 @@ class DetailInspectionBudgetTracker implements DetailInspectionBudget {
 
   canInspect(): boolean {
     return this.spent < this.max;
+  }
+
+  canInspectActionable(): boolean {
+    return this.canInspect();
   }
 
   recordInspection(): void {

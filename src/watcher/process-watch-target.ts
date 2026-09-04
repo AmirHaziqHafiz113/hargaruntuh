@@ -66,7 +66,7 @@ import { createExpensiveEvaluationBudget, type ExpensiveEvaluationBudget } from 
 import { inspectCandidateProductPage } from "./inspect-candidate";
 import { loadKnownListingPrices } from "./known-listing-prices";
 import { loadDealHubProductRecheckCandidates } from "./periodic-recheck-repository";
-import { selectPeriodicRecheckCandidates } from "./periodic-recheck";
+import { isKnownFutureCooldown, selectPeriodicRecheckCandidates } from "./periodic-recheck";
 import type { DealWatchRetailerContext, WatchPageCheckResult, WatchProductCandidate, WatchTarget } from "./types";
 
 export interface ProcessWatchTargetResult {
@@ -246,6 +246,20 @@ function tallyFilterRejection(result: ProcessWatchTargetResult, reason: DealFilt
  * exception, no partial work lost, just counted so the caller can log
  * `detailInspectionsDeferred`/`workBudgetReached` and let a LATER tick pick
  * it back up through its own normal delta/periodic-rotation selection.
+ *
+ * Scarce-capacity refinement follow-up: WHICH of the budget's two checks
+ * applies depends on `isKnownFutureCooldown` — a candidate already known
+ * (from its own persisted ai_verification, pre-fetch) to be inside an
+ * active AI retry cooldown only needs canInspect() (its own detail-fetch
+ * headroom; the fetch is still useful factual work, but reserving room for
+ * a DealVerifier call it is not expected to need would waste scarce
+ * capacity a currently-actionable candidate could otherwise use). Every
+ * OTHER candidate — never verified, retry-due, VERIFIED-unblocked, or any
+ * delta/new signal with no tracked cooldown at all — uses the STRICTER
+ * canInspectActionable(), which additionally requires enough headroom for
+ * the expensive evaluation this fetch could plausibly lead to, so a
+ * detail-only refresh can never leave a genuinely actionable candidate
+ * unable to reach DealVerifier this same tick.
  */
 async function inspectFilterVerifyAndCreate(
   url: string,
@@ -259,9 +273,12 @@ async function inspectFilterVerifyAndCreate(
   detailInspectionBudget: DetailInspectionBudget,
   verifierDecisionBudget: DebugSampleBudget,
   preCallExitBudget: DebugSampleBudget,
-  expensiveWorkBudget: ExpensiveEvaluationBudget
+  expensiveWorkBudget: ExpensiveEvaluationBudget,
+  isKnownFutureCooldown: boolean
 ): Promise<void> {
-  if (!detailInspectionBudget.canInspect()) {
+  const canStartInspection = isKnownFutureCooldown ? detailInspectionBudget.canInspect() : detailInspectionBudget.canInspectActionable();
+
+  if (!canStartInspection) {
     result.detailInspectionsDeferred += 1;
 
     return;
@@ -463,7 +480,8 @@ export async function processOneWatchTarget(
   // catalogue crawler.
   const recheckCandidates = await loadDealHubProductRecheckCandidates(context.dataSourceId, checkResult.watchUrl);
   const eligibleForRecheck = recheckCandidates.filter((candidate) => !boundedDeltaUrls.includes(candidate.url));
-  const periodicUrls = selectPeriodicRecheckCandidates(eligibleForRecheck, MAX_DEAL_PRODUCT_RECHECKS_PER_TICK);
+  const now = new Date();
+  const periodicUrls = selectPeriodicRecheckCandidates(eligibleForRecheck, MAX_DEAL_PRODUCT_RECHECKS_PER_TICK, now);
 
   // ONE batched read for Cheapskit's own previously observed price (Part 6
   // Path A) across every URL this tick will inspect — never per-URL, and
@@ -477,15 +495,15 @@ export async function processOneWatchTarget(
   // Priority order within this target (task's own "changed/new before
   // periodic cold-start" requirement): delta URLs (task 7A/7B/7C — new,
   // price-changed, discount-changed on the hub page RIGHT NOW) are always
-  // attempted before periodic rechecks. Active/candidate-status products
-  // get priority WITHIN the periodic pool itself
-  // (selectPeriodicRecheckCandidates's own existing priority-2 rule,
-  // unchanged) — a full cross-target/cross-tier reorder (e.g. an
-  // active-deal periodic recheck on target #2 jumping ahead of an ordinary
-  // delta URL on target #1) would need restructuring how due targets are
-  // walked entirely and is out of scope here; the GLOBAL
-  // detailInspectionBudget below is what actually bounds worst-case CPU
-  // regardless of this local ordering.
+  // attempted before periodic rechecks. WITHIN the periodic pool itself,
+  // selectPeriodicRecheckCandidates() now ranks by a combined truth-refresh
+  // + AI-scheduling priority (scarce-capacity refinement follow-up: see its
+  // own doc) — a full cross-target/cross-tier reorder (e.g. an active-deal
+  // periodic recheck on target #2 jumping ahead of an ordinary delta URL on
+  // target #1) would need restructuring how due targets are walked
+  // entirely and is out of scope here; the GLOBAL detailInspectionBudget
+  // below is what actually bounds worst-case CPU regardless of this local
+  // ordering.
   for (const url of boundedDeltaUrls) {
     deltaUrls.add(url);
     await inspectFilterVerifyAndCreate(
@@ -500,7 +518,13 @@ export async function processOneWatchTarget(
       detailInspectionBudget,
       verifierDecisionBudget,
       preCallExitBudget,
-      expensiveWorkBudget
+      expensiveWorkBudget,
+      // A delta (new/changed hub signal) carries no tracked cooldown state
+      // of its own here — and is, by construction, the kind of candidate
+      // most likely to actually reach DealVerifier — so it always uses the
+      // STRICTER actionable headroom check, never the looser cooldown-only
+      // one.
+      false
     );
   }
 
@@ -518,7 +542,8 @@ export async function processOneWatchTarget(
       detailInspectionBudget,
       verifierDecisionBudget,
       preCallExitBudget,
-      expensiveWorkBudget
+      expensiveWorkBudget,
+      isKnownFutureCooldown(now, candidate.aiVerification)
     );
   }
 
