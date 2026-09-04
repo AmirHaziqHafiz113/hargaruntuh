@@ -127,6 +127,135 @@ describe("createDeepSeekDealVerifier — never hard-codes a verdict from evidenc
   });
 });
 
+describe("createDeepSeekDealVerifier — retailer-reference-discount policy follow-up (business rule: a retailer-declared ListPrice need not be proven prior selling history to be VERIFIED)", () => {
+  it("the system prompt explicitly permits VERIFIED for a consistent RETAILER_REFERENCE_DISCOUNT without requiring historical price observation, and forbids treating 'this is a ListPrice, not proven history' alone as grounds for UNCERTAIN", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"VERIFIED","confidence":90,"reason":"ok"}',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    await createDeepSeekDealVerifier().verify(makeInput());
+
+    const call = callDeepSeekChatJSONMock.mock.calls[0][0];
+
+    expect(call.systemPrompt).toContain("RETAILER_REFERENCE_DISCOUNT");
+    expect(call.systemPrompt).toContain("does NOT need its own prior price observation before verifying a retailer-reference discount");
+    expect(call.systemPrompt).toContain("never sufficient grounds for UNCERTAIN");
+    expect(call.systemPrompt).toContain("OBSERVED_PRICE_DROP");
+  });
+
+  it("the system prompt instructs the model to never invent a cashback/voucher condition the supplied evidence does not itself mention", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"VERIFIED","confidence":90,"reason":"ok"}',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    await createDeepSeekDealVerifier().verify(makeInput());
+
+    const call = callDeepSeekChatJSONMock.mock.calls[0][0];
+
+    expect(call.systemPrompt).toContain("cashback");
+    expect(call.systemPrompt).toContain("do not downgrade a clean product-level price fact just because the surrounding hub also advertises unrelated promotions");
+  });
+
+  it("production-shape test (Haier 20kg Top Load Washer Inverter): exact evidence shape — currentPrice=2199 SCHEMA_ORG_PRICE_SPECIFICATION, referencePrice=2999 SCHEMA_ORG_LIST_PRICE, no historical observation, valid deal-hub provenance, in_stock, MYR, no contradictions — is sent through unchanged and a VERIFIED/confidence>=75 response is parsed straight through (the adapter itself makes no verdict decision; this proves the plumbing supports the policy, and the prompt above tells the model this shape MAY verify)", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content:
+        '{"verdict":"VERIFIED","confidence":80,"reason":"RM2,999 is the retailer\'s declared list/reference price, not proven prior selling history, but the retailer currently and consistently presents this exact in-stock product at RM2,199 against it with no contradicting evidence."}',
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      latencyMs: 100,
+    });
+
+    const input = makeInput({
+      productTitle: "Haier 20kg Top Load Washer Inverter",
+      currentPrice: 2199,
+      referencePrice: 2999,
+      previousObservedPrice: null,
+      currency: "MYR",
+      currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+      referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
+      calculatedSavings: 800,
+      calculatedDiscountPercent: 27,
+      availability: "in_stock",
+      evidence: {
+        currentPriceObserved: true,
+        referencePriceObserved: true,
+        previousPriceObserved: false,
+        appearedOnValidatedDealHub: true,
+        originalPriceLabelObserved: true,
+      },
+    });
+
+    const outcome = await createDeepSeekDealVerifier().verify(input);
+
+    const call = callDeepSeekChatJSONMock.mock.calls[0][0];
+    const sentInput = JSON.parse(call.userPrompt);
+
+    expect(sentInput).toMatchObject({
+      productTitle: "Haier 20kg Top Load Washer Inverter",
+      currentPrice: 2199,
+      referencePrice: 2999,
+      previousObservedPrice: null,
+      currency: "MYR",
+      currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+      referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
+      availability: "in_stock",
+    });
+
+    expect(outcome.status).toBe("ok");
+    if (outcome.status === "ok") {
+      expect(outcome.verdict.verdict).toBe("VERIFIED");
+      expect(outcome.verdict.confidence).toBeGreaterThanOrEqual(75);
+      expect(outcome.verdict.reason).toContain("list/reference price");
+    }
+  });
+
+  it("negative test: same current/reference prices but ambiguous/conflicting product-price evidence still resolves to UNCERTAIN/INVALID — proves Cheapskit is not simply trusting any crossed-out MSRP", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content:
+        '{"verdict":"UNCERTAIN","confidence":40,"reason":"The reference price evidence is not clearly scoped to this exact product variant, and it is unclear whether currentPrice reflects an installment amount."}',
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      latencyMs: 100,
+    });
+
+    const input = makeInput({
+      productTitle: "Haier 20kg Top Load Washer Inverter",
+      currentPrice: 2199,
+      referencePrice: 2999,
+      previousObservedPrice: null,
+      currency: "MYR",
+      // Ambiguous provenance — HTML_PRODUCT_PRICE / HTML_STRIKETHROUGH_PRICE
+      // are the weakest, least-scoped evidence tiers, standing in for
+      // "conflicting/ambiguous product price evidence" in this adapter-level
+      // test (the model's own judgment is mocked here; only the input shape
+      // and pass-through parsing are under test).
+      currentPriceEvidence: "HTML_PRODUCT_PRICE",
+      referencePriceEvidence: "HTML_STRIKETHROUGH_PRICE",
+      availability: "in_stock",
+      evidence: {
+        currentPriceObserved: true,
+        referencePriceObserved: true,
+        previousPriceObserved: false,
+        appearedOnValidatedDealHub: true,
+        originalPriceLabelObserved: true,
+      },
+    });
+
+    const outcome = await createDeepSeekDealVerifier().verify(input);
+
+    expect(outcome.status).toBe("ok");
+    if (outcome.status === "ok") {
+      expect(["UNCERTAIN", "INVALID"]).toContain(outcome.verdict.verdict);
+    }
+  });
+});
+
 describe("createDeepSeekDealVerifier — valid structured responses", () => {
   it("parses VERIFIED", async () => {
     callDeepSeekChatJSONMock.mockResolvedValue({

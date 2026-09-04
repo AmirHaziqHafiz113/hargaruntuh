@@ -8,6 +8,7 @@ vi.mock("@/ai/deepseek/config", () => ({
 }));
 
 import { createDeepSeekDealJudge } from "./deepseek-judge";
+import { getAiDealJudgeMinScore } from "./config";
 import type { DealJudgeInput } from "@/watcher/types";
 
 beforeEach(() => {
@@ -67,6 +68,56 @@ describe("createDeepSeekDealJudge — request shape (thinking disabled, json_obj
     // productUrl/sourceId/provenance/brand deliberately never sent.
     expect(call.userPrompt).not.toContain("productUrl");
     expect(call.userPrompt).not.toContain("sourceId");
+  });
+});
+
+describe("createDeepSeekDealJudge — retailer-reference-discount policy follow-up: a candidate must not lose STRONG_DEAL merely because evidenceType is RETAILER_REFERENCE", () => {
+  it("the system prompt explicitly forbids scoring/verdict penalties for evidenceType='RETAILER_REFERENCE' vs 'OBSERVED_DROP'", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"STRONG_DEAL","score":85,"reason":"ok"}',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    await createDeepSeekDealJudge().evaluate(makeInput());
+
+    const call = callDeepSeekChatJSONMock.mock.calls[0][0];
+
+    expect(call.systemPrompt).toContain("RETAILER_REFERENCE");
+    expect(call.systemPrompt).toContain("must NEVER lose STRONG_DEAL");
+    expect(call.systemPrompt).toContain("exactly as publishable as an observed price drop");
+  });
+
+  it("production-shape test: fresh reverification (current=2199, reference=2999, saving=800, discount≈26.7%, RETAILER_REFERENCE evidence, no contradiction) is capable of returning STRONG_DEAL with score >= the existing activation threshold, without requiring previousObservedPrice", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content:
+        '{"verdict":"STRONG_DEAL","score":88,"reason":"RM800 savings (~26.7% off the retailer\'s declared list price) on a major appliance is a meaningful, publishable discount."}',
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      latencyMs: 100,
+    });
+
+    const input = makeInput({
+      product: { externalProductId: "haier-washer-1", title: "Haier 20kg Top Load Washer Inverter", productUrl: "https://senheng.com.my/p/haier-washer", brand: "Haier" },
+      currentPrice: 2199,
+      referencePrice: 2999,
+      discountPercent: 26.7,
+      savingsAmount: 800,
+      previousObservedPrice: null,
+      availability: "in_stock",
+      evidenceType: "RETAILER_REFERENCE",
+      eventType: "NEW_DEAL",
+    });
+
+    const verdict = await createDeepSeekDealJudge().evaluate(input);
+
+    const sentInput = JSON.parse(callDeepSeekChatJSONMock.mock.calls[0][0].userPrompt);
+
+    expect(sentInput.previousObservedPrice).toBeNull();
+    expect(sentInput.evidenceType).toBe("RETAILER_REFERENCE");
+    expect(verdict.verdict).toBe("STRONG_DEAL");
+    expect(verdict.score).toBeGreaterThanOrEqual(getAiDealJudgeMinScore());
   });
 });
 

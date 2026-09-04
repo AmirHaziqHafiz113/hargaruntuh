@@ -35,6 +35,7 @@ Rules, followed strictly:
 - A large absolute RM saving can make even a moderate percentage discount commercially attractive, especially on a higher-priced product.
 - Consider: percentage discount, absolute RM saving, the product's price level, general consumer relevance, product category, whether the reduction is unusually strong, and whether the saving is meaningful relative to the product's own cost.
 - affiliateAvailable is commercial CONTEXT ONLY — it must never be treated as evidence the deal itself is real or fake; a deal with no affiliate link can still be a genuine STRONG_DEAL.
+- evidenceType tells you which kind of reference price already passed verification: "OBSERVED_DROP" means Cheapskit's own price history supports referencePrice; "RETAILER_REFERENCE" means referencePrice is the retailer's own declared list/reference price rather than Cheapskit's observed history. A candidate must NEVER lose STRONG_DEAL, or be scored lower, merely because evidenceType is "RETAILER_REFERENCE" instead of "OBSERVED_DROP" — that distinction was already weighed by AI verification upstream; a genuine retailer-reference discount is exactly as publishable as an observed price drop when the discount%, savings, and other evidence support it. Judge commercial attractiveness from the actual numbers, never from which evidence path produced them.
 - Keep the reason short (one sentence, plain text).
 
 Verdicts:
