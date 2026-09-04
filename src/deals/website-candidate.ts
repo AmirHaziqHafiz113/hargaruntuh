@@ -481,7 +481,22 @@ export async function createVerifiedWebsiteDealCandidate(
     return { status: "manual_takeover" };
   }
 
-  const referenceUsed = input.previousObservedPrice ?? candidate.referencePrice ?? candidate.currentPrice;
+  // Root-cause fix (second-stage "Price recovered" false-expiry follow-up):
+  // the stored `deals.reference_price` MUST reflect whichever evidence path
+  // actually qualified this candidate (input.evidenceType), never blindly
+  // prefer previousObservedPrice regardless of it. A previousObservedPrice
+  // that merely equals currentPrice (no genuine drop — exactly why
+  // deal-filter.ts's Path A did NOT qualify this candidate) is NOT a valid
+  // reference for a RETAILER_REFERENCE candidate; using it anyway silently
+  // corrupts `deals.reference_price` to a value <= currentPrice, which then
+  // makes the SECOND-stage re-verification (verify-website-candidate.ts)
+  // compare the fresh price against a bogus, already-non-qualifying
+  // reference and incorrectly expire it as "price recovered" — see that
+  // module's own doc for the other half of this fix.
+  const referenceUsed =
+    input.evidenceType === "OBSERVED_DROP"
+      ? (input.previousObservedPrice ?? candidate.referencePrice ?? candidate.currentPrice)
+      : (candidate.referencePrice ?? input.previousObservedPrice ?? candidate.currentPrice);
   const nowIso = now.toISOString();
 
   // Part 21: a fresh, still-qualifying observation on an ALREADY active

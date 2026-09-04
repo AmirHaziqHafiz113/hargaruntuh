@@ -111,7 +111,7 @@ function extraction(overrides: {
       status: overrides.priceObservable === false ? "unavailable" : "observable",
       priceObservable: overrides.priceObservable ?? true,
       currentPrice: overrides.currentPrice === undefined ? 599 : overrides.currentPrice,
-      referencePrice: overrides.referencePrice ?? 999,
+      referencePrice: "referencePrice" in overrides ? overrides.referencePrice : 999,
       currency: overrides.currency ?? "MYR",
       priceReason: "ok",
     },
@@ -431,6 +431,143 @@ describe("verifyWebsiteDealCandidate — AI Deal Judge gate (Step 1 Part 9/10/15
     // No DEEPSEEK_API_KEY in the test environment -> AI-unavailable -> safe WATCH default, never a crash.
     expect(result.result.outcome).toBe("watch");
     expect(repositoryMocks.promoteVerifiedCandidateToActive).not.toHaveBeenCalled();
+  });
+});
+
+const RETAILER_REFERENCE_CANDIDATE = {
+  ...BASE_CANDIDATE,
+  dealCurrentPrice: 2199,
+  // Post-fix (website-candidate.ts's own referenceUsed fix): a
+  // RETAILER_REFERENCE candidate's stored `deals.reference_price` is the
+  // RETAILER's own reference price (2999), never Cheapskit's own
+  // previousObservedPrice (2199 in production — which merely equalled
+  // currentPrice, i.e. no genuine drop at all).
+  previousObservedPrice: 2999,
+  dealReason: {
+    evidenceType: "RETAILER_REFERENCE",
+    eventType: "NEW_DEAL",
+    // Cheapskit's OWN true previously observed price, preserved separately
+    // in reason jsonb — distinct from the reference_price column above.
+    previousObservedPrice: 2199,
+    retailerReferencePrice: 2999,
+  } as Record<string, unknown> | null,
+};
+
+describe("verifyWebsiteDealCandidate — evidence-aware second-stage qualification (second-stage 'Price recovered' false-expiry follow-up)", () => {
+  it("production-shape regression test: a RETAILER_REFERENCE candidate (current=2199, reference=2999, previousObservedPrice=2199 — no genuine historical drop) is NOT expired when the fresh re-fetch still shows the SAME retailer reference/list price relationship — DealJudge is reached exactly once, and a STRONG_DEAL verdict activates it", async () => {
+    repositoryMocks.loadWebsiteCandidateForVerification.mockResolvedValue(RETAILER_REFERENCE_CANDIDATE);
+    safeFetchTextMock.mockResolvedValue({ ok: true, url: RETAILER_REFERENCE_CANDIDATE.listingProductUrl, contentType: "text/html", text: "<html></html>" });
+    extractProductFromHtmlMock.mockReturnValue(extraction({ currentPrice: 2199, referencePrice: 2999 }));
+    repositoryMocks.promoteVerifiedCandidateToActive.mockResolvedValue({
+      dealId: "deal-1",
+      score: 88,
+      discountPercent: 26.68,
+      savingsAmount: 800,
+      currentPrice: 2199,
+      referencePrice: 2999,
+    });
+    const judge = fakeJudge({ verdict: "STRONG_DEAL", score: 88, reason: "Meaningful retailer-reference discount." });
+
+    const result = await verifyWebsiteDealCandidate("deal-1", { judge });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.result.outcome).not.toBe("expired");
+    expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
+    expect(judge.evaluate).toHaveBeenCalledTimes(1);
+    expect(judge.evaluate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        currentPrice: 2199,
+        referencePrice: 2999,
+        savingsAmount: 800,
+        evidenceType: "RETAILER_REFERENCE",
+      })
+    );
+    const judgeCallArg = (judge.evaluate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+
+    expect(judgeCallArg.discountPercent).toBeCloseTo(26.7, 0);
+    expect(result.result.outcome).toBe("activated");
+    expect(result.result.promoted).toBe(true);
+  });
+
+  it("retailer-reference recovery test: fresh current=2999 equals the fresh reference=2999 (the retailer's own discount disappeared) — expires, with a reason that names the retailer reference/list-price discount, and DealJudge is never called", async () => {
+    repositoryMocks.loadWebsiteCandidateForVerification.mockResolvedValue(RETAILER_REFERENCE_CANDIDATE);
+    safeFetchTextMock.mockResolvedValue({ ok: true, url: RETAILER_REFERENCE_CANDIDATE.listingProductUrl, contentType: "text/html", text: "<html></html>" });
+    extractProductFromHtmlMock.mockReturnValue(extraction({ currentPrice: 2999, referencePrice: 2999 }));
+    repositoryMocks.expireDeal.mockResolvedValue(undefined);
+    const judge = fakeJudge(STRONG_DEAL_VERDICT);
+
+    const result = await verifyWebsiteDealCandidate("deal-1", { judge });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.result.outcome).toBe("expired");
+    expect(result.result.reason).toBe("Price recovered — the retailer's reference/list-price discount no longer holds");
+    expect(repositoryMocks.expireDeal).toHaveBeenCalledWith(expect.objectContaining({ id: "deal-1" }));
+    expect(judge.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("observed-drop recovery test: preserves pre-existing historical-drop behavior unchanged — evidenceType=OBSERVED_DROP, previousObservedPrice=2999, fresh current recovers to 2999 -> expires, never reaches DealJudge, regardless of the retailer's own re-fetched referencePrice", async () => {
+    const observedDropCandidate = {
+      ...BASE_CANDIDATE,
+      dealCurrentPrice: 2199,
+      previousObservedPrice: 2999,
+      dealReason: { evidenceType: "OBSERVED_DROP", eventType: "NEW_DEAL", previousObservedPrice: 2999 } as Record<string, unknown> | null,
+    };
+
+    repositoryMocks.loadWebsiteCandidateForVerification.mockResolvedValue(observedDropCandidate);
+    safeFetchTextMock.mockResolvedValue({ ok: true, url: observedDropCandidate.listingProductUrl, contentType: "text/html", text: "<html></html>" });
+    // The retailer's own reference price is irrelevant to OBSERVED_DROP —
+    // still 2999 here, deliberately identical to previousObservedPrice, to
+    // prove it plays no role in this decision either way.
+    extractProductFromHtmlMock.mockReturnValue(extraction({ currentPrice: 2999, referencePrice: 2999 }));
+    repositoryMocks.expireDeal.mockResolvedValue(undefined);
+    const judge = fakeJudge(STRONG_DEAL_VERDICT);
+
+    const result = await verifyWebsiteDealCandidate("deal-1", { judge });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.result.outcome).toBe("expired");
+    expect(result.result.reason).toBe("Price recovered — no longer qualifies");
+    expect(judge.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("missing-reference test: a RETAILER_REFERENCE candidate whose fresh extraction finds no credible reference price at all is neither falsely activated nor falsely expired — resolves to the existing safe 'inconclusive' outcome, writes nothing", async () => {
+    repositoryMocks.loadWebsiteCandidateForVerification.mockResolvedValue(RETAILER_REFERENCE_CANDIDATE);
+    safeFetchTextMock.mockResolvedValue({ ok: true, url: RETAILER_REFERENCE_CANDIDATE.listingProductUrl, contentType: "text/html", text: "<html></html>" });
+    extractProductFromHtmlMock.mockReturnValue(extraction({ currentPrice: 2199, referencePrice: null }));
+    const judge = fakeJudge(STRONG_DEAL_VERDICT);
+
+    const result = await verifyWebsiteDealCandidate("deal-1", { judge });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.result.outcome).toBe("inconclusive");
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.promoteVerifiedCandidateToActive).not.toHaveBeenCalled();
+  });
+
+  it("DealJudge input previousObservedPrice reflects Cheapskit's OWN history from deal.reason, distinct from the retailer-reference referencePrice", async () => {
+    repositoryMocks.loadWebsiteCandidateForVerification.mockResolvedValue(RETAILER_REFERENCE_CANDIDATE);
+    safeFetchTextMock.mockResolvedValue({ ok: true, url: RETAILER_REFERENCE_CANDIDATE.listingProductUrl, contentType: "text/html", text: "<html></html>" });
+    extractProductFromHtmlMock.mockReturnValue(extraction({ currentPrice: 2199, referencePrice: 2999 }));
+    repositoryMocks.promoteVerifiedCandidateToActive.mockResolvedValue({
+      dealId: "deal-1",
+      score: 88,
+      discountPercent: 26.68,
+      savingsAmount: 800,
+      currentPrice: 2199,
+      referencePrice: 2999,
+    });
+    const judge = fakeJudge(STRONG_DEAL_VERDICT);
+
+    await verifyWebsiteDealCandidate("deal-1", { judge });
+
+    expect(judge.evaluate).toHaveBeenCalledWith(
+      expect.objectContaining({ referencePrice: 2999, previousObservedPrice: 2199 })
+    );
   });
 });
 

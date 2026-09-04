@@ -68,7 +68,7 @@ import { extractProductFromHtml } from "@/ingestion/adapters/web-crawl/extract";
 import { normalizeRetailerCatalogItem } from "@/ingestion/adapters/web-crawl/normalize";
 import type { PriceObservation, RetailerCatalogItem } from "@/ingestion/adapters/web-crawl/types";
 import { autoQueueSocialCandidatesForActivatedDeals } from "@/social/automation/queue-service";
-import type { DealJudge, DealJudgeInput, DealJudgeVerdictLabel } from "@/watcher/types";
+import type { DealJudge, DealJudgeEvidenceType, DealJudgeInput, DealJudgeVerdictLabel } from "@/watcher/types";
 
 import {
   expireDeal,
@@ -185,6 +185,23 @@ function readOptionalString(reason: Record<string, unknown> | null, key: string)
   return typeof value === "string" ? value : undefined;
 }
 
+/**
+ * Second-stage evidence-threading follow-up: reads a NUMERIC fact
+ * createVerifiedWebsiteDealCandidate() already patched into `deals.reason`
+ * (Part 16/39's own "reuse the existing reason jsonb" convention) — used
+ * here to recover Cheapskit's own true previousObservedPrice (which is
+ * DISTINCT from `deals.reference_price`/candidate.previousObservedPrice:
+ * that column now always holds whichever price actually qualified this
+ * candidate — the retailer's own reference for a RETAILER_REFERENCE
+ * candidate, never Cheapskit's own, possibly-unrelated, prior observation —
+ * see website-candidate.ts's own referenceUsed doc).
+ */
+function readOptionalNumber(reason: Record<string, unknown> | null, key: string): number | null {
+  const value = reason?.[key];
+
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 function toExistingDealRow(candidate: WebsiteCandidateForVerification): ExistingDealRow {
   return {
     id: candidate.dealId,
@@ -295,6 +312,16 @@ export async function verifyWebsiteDealCandidate(
     return { status: "not_eligible", reason: "source_misconfigured" };
   }
 
+  // Evidence-semantics follow-up: which evidence path originally qualified
+  // this candidate (createVerifiedWebsiteDealCandidate()'s own
+  // input.evidenceType, patched into `deals.reason` at creation time) —
+  // decides which reference basis fresh re-verification below compares
+  // against. Missing (older/legacy candidates created before this field
+  // existed) defensively falls through to the pre-existing OBSERVED_DROP-
+  // style behavior (stored `deals.reference_price`), never a behavior
+  // change for those.
+  const evidenceType = readOptionalString(candidate.dealReason, "evidenceType") as DealJudgeEvidenceType | undefined;
+
   const facts: VerificationFacts = {
     ...EMPTY_FACTS,
     previousObservedPrice: candidate.previousObservedPrice,
@@ -349,26 +376,74 @@ export async function verifyWebsiteDealCandidate(
     };
   }
 
-  if (candidate.previousObservedPrice === null) {
-    // Defensive: a candidate should never exist without a stored reference
-    // price (see source-policy.ts/website-candidate.ts), but this function
-    // never assumes that invariant holds without checking.
-    return {
-      status: "ok",
-      result: { outcome: "inconclusive", reason: "No reference price on record for this listing", facts, promoted: false },
-    };
+  // -----------------------------------------------------------------------
+  // Evidence-aware qualification reference (second-stage "Price recovered"
+  // false-expiry follow-up — MOST IMPORTANT: the candidate verification
+  // stage must use the SAME evidence semantics as the initial DealVerifier).
+  // -----------------------------------------------------------------------
+  let qualificationReferencePrice: number;
+
+  if (evidenceType === "RETAILER_REFERENCE") {
+    // Section 1's own business rule: re-verification asks "does the
+    // retailer STILL present currentPrice below a higher reference/list
+    // price?" — using a FRESH reference reading from THIS SAME re-fetch
+    // (extraction.price.referencePrice), never Cheapskit's own price
+    // history (which may show no drop at all — exactly why deal-filter.ts's
+    // Path A did not qualify this candidate in the first place) and never
+    // the stale reference stored at creation time either, since the
+    // retailer's own displayed reference price can genuinely change between
+    // candidate creation and this later re-check.
+    if (extraction.price.referencePrice === null) {
+      // Section 9: fresh extraction cannot establish a credible reference
+      // price right now — this is NOT the same as "the discount recovered"
+      // (that requires a fresh reference to compare against at all), so
+      // this resolves the same safe way every other missing-evidence case
+      // in this function does: inconclusive, nothing written, eligible for
+      // a retry on a later tick.
+      return {
+        status: "ok",
+        result: {
+          outcome: "inconclusive",
+          reason: "Retailer reference/list price is no longer observable on the page — cannot confirm whether the discount still holds",
+          facts,
+          promoted: false,
+        },
+      };
+    }
+
+    qualificationReferencePrice = extraction.price.referencePrice;
+  } else {
+    // OBSERVED_DROP (or evidenceType missing — legacy/defensive fallback,
+    // preserving the exact pre-existing behavior for those): Cheapskit's OWN
+    // previously observed price remains the correct, UNCHANGED reference
+    // basis — a retailer-side reference reading is never substituted in.
+    if (candidate.previousObservedPrice === null) {
+      // Defensive: a candidate should never exist without a stored reference
+      // price (see source-policy.ts/website-candidate.ts), but this function
+      // never assumes that invariant holds without checking.
+      return {
+        status: "ok",
+        result: { outcome: "inconclusive", reason: "No reference price on record for this listing", facts, promoted: false },
+      };
+    }
+
+    qualificationReferencePrice = candidate.previousObservedPrice;
   }
+
+  // Reflects the reference basis THIS decision actually used, not
+  // necessarily the same number the deal was originally created with (a
+  // RETAILER_REFERENCE candidate's fresh reference can legitimately move).
+  facts.previousObservedPrice = qualificationReferencePrice;
 
   const refetchedPrice = extraction.price.currentPrice;
 
   // Part 9: "fresh fetch -> same identity -> fresh hard facts ->
-  // deterministic qualification again". Compared against Cheapskit's own
-  // stored reference price — never the retailer's re-fetched referencePrice/
-  // RRP — regardless of whether refetchedPrice happens to exactly match the
-  // candidate's originally recorded price.
+  // deterministic qualification again" — now evidence-type aware (see
+  // qualificationReferencePrice above) rather than always assuming
+  // Cheapskit's own price history is the correct comparison basis.
   const assessment = assessDeal({
     currentPrice: refetchedPrice,
-    previousPrice: candidate.previousObservedPrice,
+    previousPrice: qualificationReferencePrice,
     rating: candidate.rating,
     reviewCount: candidate.reviewCount,
   });
@@ -378,9 +453,14 @@ export async function verifyWebsiteDealCandidate(
       console.error("[deals] failed to expire a website candidate after price recovery:", error);
     });
 
+    const expiredReason =
+      evidenceType === "RETAILER_REFERENCE"
+        ? "Price recovered — the retailer's reference/list-price discount no longer holds"
+        : "Price recovered — no longer qualifies";
+
     return {
       status: "ok",
-      result: { outcome: "expired", reason: "Price recovered — no longer qualifies", facts, promoted: false },
+      result: { outcome: "expired", reason: expiredReason, facts, promoted: false },
     };
   }
 
@@ -396,15 +476,20 @@ export async function verifyWebsiteDealCandidate(
       brand: null,
     },
     currentPrice: refetchedPrice,
-    referencePrice: candidate.previousObservedPrice,
+    referencePrice: qualificationReferencePrice,
     discountPercent: assessment.discountPercent,
     savingsAmount: assessment.savingsAmount,
-    previousObservedPrice: candidate.previousObservedPrice,
+    // Cheapskit's OWN previously observed price (Part 5's own
+    // "DealJudge input" requirement) — distinct from referencePrice above
+    // for a RETAILER_REFERENCE candidate: recovered from `deals.reason`,
+    // the same fact createVerifiedWebsiteDealCandidate() patched in at
+    // creation time, never re-derived from qualificationReferencePrice.
+    previousObservedPrice: readOptionalNumber(candidate.dealReason, "previousObservedPrice"),
     availability: extraction.item.availability,
     retailer: { sourceId: candidate.sourceId, marketplaceSlug: candidate.marketplaceSlug, name: candidate.marketplaceName },
     provenance: { watchPageUrl: candidate.listingProductUrl },
     affiliateAvailable: candidate.affiliateAvailable,
-    evidenceType: readOptionalString(candidate.dealReason, "evidenceType") as DealJudgeInput["evidenceType"],
+    evidenceType,
     eventType: readOptionalString(candidate.dealReason, "eventType") as DealJudgeInput["eventType"],
   };
 
@@ -418,7 +503,7 @@ export async function verifyWebsiteDealCandidate(
   // doc for why each write stays single-purpose).
   await refreshDealFacts(candidate.dealId, {
     currentPrice: refetchedPrice,
-    referencePrice: candidate.previousObservedPrice,
+    referencePrice: qualificationReferencePrice,
     savingsAmount: assessment.savingsAmount,
     discountPercent: assessment.discountPercent,
     score: verdict.score,

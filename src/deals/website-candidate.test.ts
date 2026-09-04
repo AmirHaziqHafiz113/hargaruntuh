@@ -164,6 +164,78 @@ describe("createVerifiedWebsiteDealCandidate — VERIFIED + confident -> full pi
   });
 });
 
+describe("createVerifiedWebsiteDealCandidate — referenceUsed is evidence-type aware (second-stage 'Price recovered' false-expiry root-cause fix)", () => {
+  it("production regression: RETAILER_REFERENCE with a NON-NULL previousObservedPrice that merely equals currentPrice (no genuine historical drop) still stores the RETAILER's own referencePrice as deals.reference_price, never previousObservedPrice — this is exactly the production Haier washer shape (previousObservedPrice=2199=currentPrice, retailer reference=2999)", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 90, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    await createVerifiedWebsiteDealCandidate({
+      ...BASE_INPUT,
+      evidenceType: "RETAILER_REFERENCE",
+      // Cheapskit's own previously observed price — deliberately EQUAL to
+      // currentPrice below (2199), i.e. genuinely NO historical drop; this
+      // is exactly why deal-filter.ts's Path A did not qualify this
+      // candidate, RETAILER_REFERENCE (Path B) did instead.
+      previousObservedPrice: 2199,
+      candidate: makeCandidate({ currentPrice: 2199, referencePrice: 2999 }),
+      verifier,
+    });
+
+    const payload = upsertQualifyingDealMock.mock.calls[0][0];
+
+    // The stored reference MUST be the retailer's own 2999 — using 2199
+    // (previousObservedPrice) here would corrupt `deals.reference_price` to
+    // a value <= currentPrice, silently pre-failing every later
+    // re-verification pass.
+    expect(payload.referencePrice).toBe(2999);
+    expect(payload.currentPrice).toBe(2199);
+  });
+
+  it("OBSERVED_DROP still uses previousObservedPrice as the stored reference, never the retailer's own referencePrice — historical-drop semantics unchanged", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 90, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    await createVerifiedWebsiteDealCandidate({
+      ...BASE_INPUT,
+      evidenceType: "OBSERVED_DROP",
+      previousObservedPrice: 2999,
+      // A wildly different retailer-declared reference — must have zero
+      // effect on the stored reference for an OBSERVED_DROP candidate.
+      candidate: makeCandidate({ currentPrice: 2199, referencePrice: 5000 }),
+      verifier,
+    });
+
+    const payload = upsertQualifyingDealMock.mock.calls[0][0];
+
+    expect(payload.referencePrice).toBe(2999);
+  });
+
+  it("active-refresh path: RETAILER_REFERENCE also stores the retailer's own referencePrice via refreshDealFacts, never a same-tick previousObservedPrice equal to currentPrice", async () => {
+    findExistingDealMock.mockResolvedValue({ id: "deal-1", status: "active", managementSource: "automated", startsAt: "2026-01-01T00:00:00Z" });
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 90, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    await createVerifiedWebsiteDealCandidate({
+      ...BASE_INPUT,
+      evidenceType: "RETAILER_REFERENCE",
+      previousObservedPrice: 2199,
+      candidate: makeCandidate({ currentPrice: 2199, referencePrice: 2999 }),
+      verifier,
+    });
+
+    expect(refreshDealFactsMock).toHaveBeenCalledWith("deal-1", expect.objectContaining({ referencePrice: 2999 }));
+  });
+});
+
 describe("createVerifiedWebsiteDealCandidate — verifier input carries real evidence provenance (Part 4/15)", () => {
   it("passes the exact Senheng-shaped structured evidence through to the verifier untouched", async () => {
     const verifier = fakeVerifier({
