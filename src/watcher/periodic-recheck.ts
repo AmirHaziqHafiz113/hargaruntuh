@@ -68,10 +68,14 @@ function observedAtMillis(iso: string | null): number {
  * itself distinguishes (src/deals/ai-verification-state.ts) — the real
  * fingerprint, and therefore a `fingerprint_changed` bypass, is only
  * knowable AFTER a real detail fetch, so this is deliberately an
- * APPROXIMATE, persisted-state-only signal used purely for scheduling, both
- * for periodic ranking (schedulingRank() below) and for the pre-detail
- * headroom check (isKnownFutureCooldown(), also below, used directly by
- * process-watch-target.ts):
+ * APPROXIMATE, persisted-state-only signal used PURELY for periodic RANKING
+ * (schedulingRank() below) — production-diagnosis follow-up (detail-
+ * admission headroom): this signal must NEVER be used to decide how much
+ * shared-budget headroom a detail fetch requires, since a pre-fetch
+ * cooldown state cannot predict whether the fresh evidence will change the
+ * fingerprint and immediately bypass that SAME cooldown — see process-
+ * watch-target.ts's own doc for why EVERY periodic (and delta) detail fetch
+ * now requires the SAME full headroom regardless of this classification.
  *
  *   2. never verified at all (`aiVerification === null`) — cold start, the
  *      single most likely candidate to produce a fresh, useful AI call.
@@ -106,48 +110,34 @@ function aiSchedulingTier(now: Date, aiVerification: AiVerificationState | null)
 }
 
 /**
- * Scarce-capacity refinement follow-up ("do not spend the useful
- * detail+expensive-evaluation headroom on a product already known to be
- * inside a long AI retry cooldown"): true exactly when aiSchedulingTier()
- * is 5 — a KNOWN, currently-active cooldown — regardless of
- * hasPriorityDealStatus. process-watch-target.ts uses this to decide which
- * of the two pre-detail headroom checks applies to one specific candidate:
- * a candidate this returns true for only needs PRODUCT_DETAIL_FETCH_RESERVATION
- * headroom (its own detail fetch is still useful factual work — the price
- * could have moved — but identical evidence will simply be retry_deferred
- * again, so reserving room for a DealVerifier call it is not expected to
- * need would waste scarce capacity); every OTHER candidate (never verified,
- * retry-due, VERIFIED-unblocked, or a delta/new signal with no tracked
- * state at all) needs the full PRODUCT_DETAIL_FETCH_RESERVATION +
- * WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST headroom, since it could
- * plausibly reach a real DealVerifier call this same tick.
- */
-export function isKnownFutureCooldown(now: Date, aiVerification: AiVerificationState | null): boolean {
-  return aiSchedulingTier(now, aiVerification) === 5;
-}
-
-/**
  * Combines the truth-refresh safety signal (hasPriorityDealStatus) with the
- * AI-scheduling tier into ONE overall rank, 1 (tried first) through 6
- * (tried last) — the refinement this follow-up makes: "active/candidate is
- * absolute priority" was too coarse once that SAME product is also known to
- * be inside a long Verifier cooldown; it must no longer monopolize the
- * scarce first slot every tick merely for being active/candidate.
+ * AI-scheduling tier into ONE overall rank, 1 (tried first) through 5
+ * (tried last) — the second refinement this follow-up makes: an
+ * active/candidate deal with a KNOWN FUTURE cooldown must no longer beat an
+ * ORDINARY future-cooldown product either. Every future-cooldown product,
+ * active/candidate or not, now shares the SAME lowest rank — production
+ * showed an active/candidate deal that is itself unchanged/retry-deferred
+ * can otherwise repeatedly win the tick's only safe detail slot forever,
+ * starving genuinely rotating (and possibly already-changed) ordinary
+ * products of ever being tried at all. Truth refresh is NEVER removed —
+ * see this rank's own tiebreak (lastObservedAt oldest-first) below, which
+ * is what actually guarantees rotation reaches every product, including
+ * active/candidate ones, over time.
  *
- *   1. active/candidate AND currently AI-unblocked (tier 2, 3, or 4)
+ *   1. active/candidate AND currently AI-unblocked (tier 2, 3, or 4) — the
+ *      one case where active/candidate status still means "try first":
+ *      it is NOT time-blocked, so a real, useful truth-refresh attempt is
+ *      immediately possible.
  *   2. ordinary, never verified (tier 2)
  *   3. ordinary, retry due now (tier 3)
  *   4. ordinary, VERIFIED-unblocked (tier 4)
- *   5. active/candidate WITH a known future cooldown (tier 5) — truth
- *      refresh remains important and is NEVER removed, just no longer
- *      ahead of every currently-actionable ordinary product.
- *   6. ordinary product WITH a known future cooldown (tier 5) — last
- *      resort, never permanently excluded (see this module's own rotation
- *      doc below).
+ *   5. ANY future-cooldown product (tier 5), active/candidate or ordinary —
+ *      merged into ONE tier; see selectPeriodicRecheckCandidates' own doc
+ *      for this tier's own, DIFFERENT tiebreak order (rotation-first).
  */
-function schedulingRank(hasPriorityDealStatus: boolean, tier: 2 | 3 | 4 | 5): 1 | 2 | 3 | 4 | 5 | 6 {
+function schedulingRank(hasPriorityDealStatus: boolean, tier: 2 | 3 | 4 | 5): 1 | 2 | 3 | 4 | 5 {
   if (tier === 5) {
-    return hasPriorityDealStatus ? 5 : 6;
+    return 5;
   }
 
   return hasPriorityDealStatus ? 1 : tier;
@@ -157,26 +147,32 @@ function schedulingRank(hasPriorityDealStatus: boolean, tier: 2 | 3 | 4 | 5): 1 
  * Deterministic priority sort + bound — the SAME ordering, every call, for
  * the same input (task's own "rotate deterministically" requirement):
  *
- *   1-6. schedulingRank() above — truth-refresh safety and AI-scheduling
+ *   1-5. schedulingRank() above — truth-refresh safety and AI-scheduling
  *      tier combined, so the scarce detail/expensive-evaluation capacity a
  *      busy tick affords goes first to whichever product can actually
  *      reach DealVerifier this tick, active/candidate or not.
- *   7. largest discountPercent first — a tiebreak WITHIN a rank, never
- *      allowed to override it (a big card-local discount on a KNOWN-
- *      cooldown product must not jump it ahead of a never-verified one).
- *   8. OLDEST (or never) price observation first — a further tiebreak.
- *   9. url, alphabetically — a final, arbitrary-input-order-independent
- *      tiebreak, never left to object/array iteration order.
  *
- * Priority 8 ALONE already guarantees full rotation over time within a
- * rank, with no separate "last rechecked" bookkeeping needed: once a
- * product is rechecked, its own last-observed timestamp becomes the
- * FRESHEST in the whole pool, so it naturally sorts to the back of its own
- * rank until every other same-rank product has had its own turn. A
- * cooldown product (rank 5 or 6) is never permanently excluded either — it
- * is simply tried LAST, still selected whenever capacity remains after
- * every higher rank is exhausted, so its own factual price still
- * eventually refreshes.
+ *   Within ranks 1-4 (every currently AI-unblocked product): largest
+ *   discountPercent first, then OLDEST (or never) price observation, then
+ *   url — unchanged from before this follow-up.
+ *
+ *   Within rank 5 (the MERGED future-cooldown tier): OLDEST (or never)
+ *   price observation FIRST — deliberately the PRIMARY key here, not a
+ *   mere tiebreak — is what actually guarantees rotation: an
+ *   active/candidate deal that keeps losing to a fresh detail-only refresh
+ *   would otherwise sit at the SAME stale lastObservedAt forever and
+ *   perpetually win rank 5's discount-first ordering, exactly the
+ *   production starvation this follow-up fixes. hasPriorityDealStatus,
+ *   then discountPercent, then url are only reached on an exact
+ *   observation tie.
+ *
+ * Once a product IS rechecked (any rank), its own last-observed timestamp
+ * becomes the FRESHEST in the whole pool, so it naturally sorts to the
+ * back of rank 5 the next time it ever lands there — no separate "last
+ * rechecked" bookkeeping needed. A future-cooldown product is never
+ * permanently excluded either way — it is simply tried LAST among ranks,
+ * still selected whenever capacity remains after every higher rank is
+ * exhausted, so its own factual price still eventually refreshes.
  */
 export function selectPeriodicRecheckCandidates(
   candidates: DealHubProductRecheckCandidate[],
@@ -188,12 +184,33 @@ export function selectPeriodicRecheckCandidates(
   }
 
   const sorted = [...candidates].sort((a, b) => {
-    const rankDelta =
-      schedulingRank(a.hasPriorityDealStatus, aiSchedulingTier(now, a.aiVerification)) -
-      schedulingRank(b.hasPriorityDealStatus, aiSchedulingTier(now, b.aiVerification));
+    const rankA = schedulingRank(a.hasPriorityDealStatus, aiSchedulingTier(now, a.aiVerification));
+    const rankB = schedulingRank(b.hasPriorityDealStatus, aiSchedulingTier(now, b.aiVerification));
 
-    if (rankDelta !== 0) {
-      return rankDelta;
+    if (rankA !== rankB) {
+      return rankA - rankB;
+    }
+
+    if (rankA === 5) {
+      // The merged future-cooldown tier: rotation (oldest observation) is
+      // the PRIMARY key here, not a tiebreak — see this function's own doc.
+      const observedDelta = observedAtMillis(a.lastObservedAt) - observedAtMillis(b.lastObservedAt);
+
+      if (observedDelta !== 0) {
+        return observedDelta;
+      }
+
+      if (a.hasPriorityDealStatus !== b.hasPriorityDealStatus) {
+        return a.hasPriorityDealStatus ? -1 : 1;
+      }
+
+      const cooldownDiscountDelta = (b.discountPercent ?? -1) - (a.discountPercent ?? -1);
+
+      if (cooldownDiscountDelta !== 0) {
+        return cooldownDiscountDelta;
+      }
+
+      return a.url.localeCompare(b.url);
     }
 
     const discountDelta = (b.discountPercent ?? -1) - (a.discountPercent ?? -1);

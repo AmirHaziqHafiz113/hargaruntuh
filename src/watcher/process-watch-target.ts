@@ -66,7 +66,7 @@ import { createExpensiveEvaluationBudget, type ExpensiveEvaluationBudget } from 
 import { inspectCandidateProductPage } from "./inspect-candidate";
 import { loadKnownListingPrices } from "./known-listing-prices";
 import { loadDealHubProductRecheckCandidates } from "./periodic-recheck-repository";
-import { isKnownFutureCooldown, selectPeriodicRecheckCandidates } from "./periodic-recheck";
+import { selectPeriodicRecheckCandidates } from "./periodic-recheck";
 import type { DealWatchRetailerContext, WatchPageCheckResult, WatchProductCandidate, WatchTarget } from "./types";
 
 export interface ProcessWatchTargetResult {
@@ -247,19 +247,23 @@ function tallyFilterRejection(result: ProcessWatchTargetResult, reason: DealFilt
  * `detailInspectionsDeferred`/`workBudgetReached` and let a LATER tick pick
  * it back up through its own normal delta/periodic-rotation selection.
  *
- * Scarce-capacity refinement follow-up: WHICH of the budget's two checks
- * applies depends on `isKnownFutureCooldown` — a candidate already known
- * (from its own persisted ai_verification, pre-fetch) to be inside an
- * active AI retry cooldown only needs canInspect() (its own detail-fetch
- * headroom; the fetch is still useful factual work, but reserving room for
- * a DealVerifier call it is not expected to need would waste scarce
- * capacity a currently-actionable candidate could otherwise use). Every
- * OTHER candidate — never verified, retry-due, VERIFIED-unblocked, or any
- * delta/new signal with no tracked cooldown at all — uses the STRICTER
- * canInspectActionable(), which additionally requires enough headroom for
- * the expensive evaluation this fetch could plausibly lead to, so a
- * detail-only refresh can never leave a genuinely actionable candidate
- * unable to reach DealVerifier this same tick.
+ * Production-diagnosis follow-up (detail-admission headroom): EVERY
+ * candidate — periodic or delta, regardless of its own PRE-FETCH AI-
+ * scheduling classification — uses the SAME strict canInspectActionable()
+ * check (detail-fetch + expensive-evaluation headroom together). A prior
+ * version of this check used the looser, detail-only canInspect() for a
+ * candidate already known (from its persisted ai_verification, pre-fetch)
+ * to be inside an active AI retry cooldown — but a pre-fetch cooldown state
+ * cannot predict whether the FRESH facts this exact fetch reveals will
+ * change the evidence fingerprint, which immediately bypasses that SAME
+ * cooldown (evaluateAiVerifierEligibility's own `fingerprint_changed`
+ * branch) — production showed exactly this: two products classified
+ * future-cooldown pre-fetch turned out to have genuinely changed evidence
+ * post-fetch, reached AI eligibility, and then had no expensive-evaluation
+ * headroom left because none had been preserved for them. Every detail
+ * fetch that could possibly lead to a DealVerifier call — which is to say
+ * every one, since the fingerprint is only knowable after fetching — must
+ * preserve that headroom up front.
  */
 async function inspectFilterVerifyAndCreate(
   url: string,
@@ -273,12 +277,9 @@ async function inspectFilterVerifyAndCreate(
   detailInspectionBudget: DetailInspectionBudget,
   verifierDecisionBudget: DebugSampleBudget,
   preCallExitBudget: DebugSampleBudget,
-  expensiveWorkBudget: ExpensiveEvaluationBudget,
-  isKnownFutureCooldown: boolean
+  expensiveWorkBudget: ExpensiveEvaluationBudget
 ): Promise<void> {
-  const canStartInspection = isKnownFutureCooldown ? detailInspectionBudget.canInspect() : detailInspectionBudget.canInspectActionable();
-
-  if (!canStartInspection) {
+  if (!detailInspectionBudget.canInspectActionable()) {
     result.detailInspectionsDeferred += 1;
 
     return;
@@ -518,13 +519,7 @@ export async function processOneWatchTarget(
       detailInspectionBudget,
       verifierDecisionBudget,
       preCallExitBudget,
-      expensiveWorkBudget,
-      // A delta (new/changed hub signal) carries no tracked cooldown state
-      // of its own here — and is, by construction, the kind of candidate
-      // most likely to actually reach DealVerifier — so it always uses the
-      // STRICTER actionable headroom check, never the looser cooldown-only
-      // one.
-      false
+      expensiveWorkBudget
     );
   }
 
@@ -542,8 +537,7 @@ export async function processOneWatchTarget(
       detailInspectionBudget,
       verifierDecisionBudget,
       preCallExitBudget,
-      expensiveWorkBudget,
-      isKnownFutureCooldown(now, candidate.aiVerification)
+      expensiveWorkBudget
     );
   }
 

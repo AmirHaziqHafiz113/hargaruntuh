@@ -105,6 +105,34 @@ describe("selectPeriodicRecheckCandidates — top priority: active/candidate dea
       "https://www.example.com/product/has-deal-in-cooldown",
     ]);
   });
+
+  it("scarce-capacity refinement follow-up: an active/candidate deal with a KNOWN FUTURE cooldown no longer beats an ORDINARY future-cooldown product either — both future-cooldown ranks are now MERGED, ordered by rotation (oldest lastObservedAt) instead", () => {
+    const activeDealInCooldown = candidate({
+      url: "https://www.example.com/product/active-deal-fresh-observation",
+      discountPercent: 40,
+      hasPriorityDealStatus: true,
+      lastObservedAt: "2026-09-03T12:00:00.000Z", // fresher — rechecked recently
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 12 * 60 * 60 * 1000).toISOString() }),
+    });
+    const ordinaryInCooldownButOlder = candidate({
+      url: "https://www.example.com/product/ordinary-stale-observation",
+      discountPercent: 5,
+      hasPriorityDealStatus: false,
+      lastObservedAt: "2020-01-01T00:00:00.000Z", // far staler — most due for rotation
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 12 * 60 * 60 * 1000).toISOString() }),
+    });
+
+    const selected = selectPeriodicRecheckCandidates([activeDealInCooldown, ordinaryInCooldownButOlder], 2, NOW);
+
+    // Rotation (oldest observation), NOT active/candidate status, decides
+    // ordering WITHIN the merged future-cooldown tier — an active/candidate
+    // deal that was just rechecked must not repeatedly win the scarce slot
+    // over a genuinely stale ordinary product merely for being active.
+    expect(selected.map((c) => c.url)).toEqual([
+      "https://www.example.com/product/ordinary-stale-observation",
+      "https://www.example.com/product/active-deal-fresh-observation",
+    ]);
+  });
 });
 
 describe("selectPeriodicRecheckCandidates — AI-scheduling tiers (scheduled-capacity prioritization follow-up, MOST IMPORTANT ordering)", () => {

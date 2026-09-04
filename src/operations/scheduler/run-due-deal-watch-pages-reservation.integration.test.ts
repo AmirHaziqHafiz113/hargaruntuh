@@ -382,7 +382,166 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     expect(result.summary.factualIngestionFailed).toBe(0);
   });
 
-  it("future-cooldown-only page: with no higher-ranked actionable candidate at all, a known-cooldown product still consumes its normal detail-only inspection when capacity permits — never permanently excluded", async () => {
+  it("MOST IMPORTANT production regression: a candidate classified future-cooldown PRE-FETCH, whose fresh detail-page facts reveal a CHANGED fingerprint, successfully reaches DealVerifier — the full 19-unit headroom was preserved regardless of that pre-fetch classification, exactly closing the production gap (pre-fetch cooldown state cannot predict post-fetch fingerprint eligibility)", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 1 });
+
+    const url = "https://www.example.com/hub-1/b";
+    // Deliberately a STALE fingerprint that will NOT match what the real
+    // chain recomputes from candidateFor(url)'s own fresh facts — a
+    // genuine "the retailer's price/evidence moved since we last looked"
+    // case, mirroring production's own Midea Washer Dryer example.
+    const staleCooldown = {
+      version: 1,
+      fingerprint: "fp-stale-evidence-before-price-changed",
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      provider: "deepseek",
+      model: "x",
+    };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      { url, discountPercent: 20, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: staleCooldown },
+    ]);
+    // Pre-fetch, this candidate is classified future-cooldown — confirmed
+    // by loadListingAiVerificationById returning the SAME stale state.
+    loadListingAiVerificationByIdMock.mockResolvedValue(staleCooldown);
+
+    // Full 19-unit headroom is available — the ONLY thing that changed vs
+    // the prior (broken) design: this is granted regardless of the
+    // pre-fetch future-cooldown classification above.
+    const scheduledBudget = createScheduledInvocationBudget();
+
+    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+
+    // The fresh fingerprint does NOT match the stale persisted one — the
+    // cooldown is bypassed exactly as evaluateAiVerifierEligibility's own
+    // fingerprint_changed rule specifies, and — crucially — there IS
+    // headroom left to actually complete the resulting AI call.
+    expect(result.summary.aiVerifierRetryDeferred).toBe(0);
+    expect(result.summary.dealEvaluationsDeferred).toBe(0);
+    expect(result.summary.aiVerifierCalls).toBe(1);
+
+    const verifier = createDeepSeekDealVerifierMock.mock.results[0]?.value as { verify: ReturnType<typeof vi.fn> };
+
+    expect(verifier.verify).toHaveBeenCalledTimes(1);
+    expect(saveListingAiVerificationMock).toHaveBeenCalledTimes(1);
+    expect(upsertQualifyingDealMock).toHaveBeenCalledTimes(1);
+    expect(result.summary.dealCandidatesCreated).toBe(1);
+  });
+
+  it("no second detail fetch is ever started once only 17 units remain (< the required 19) — the exact production pattern (3 detail fetches, zero AI calls) is now structurally impossible", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 2 });
+
+    // Both future-cooldown (rank 5, merged tier) — "oldest" sorts first
+    // within that tier (rotation-first ordering), regardless of discount.
+    const unchangedFingerprint = computeDealEvidenceFingerprint({
+      identity: "https://www.example.com/hub-1/oldest",
+      currentPrice: 100,
+      referencePrice: 200,
+      previousObservedPrice: null,
+      availability: "in_stock",
+      currentPriceEvidence: null,
+      referencePriceEvidence: null,
+    });
+    const oldestCooldownState = {
+      version: 1,
+      fingerprint: unchangedFingerprint,
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      provider: "deepseek",
+      model: "x",
+    };
+    const newerCooldownState = { ...oldestCooldownState, fingerprint: "fp-newer-would-have-changed" };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      { url: "https://www.example.com/hub-1/oldest", discountPercent: 10, hasPriorityDealStatus: false, lastObservedAt: "2020-01-01T00:00:00Z", aiVerification: oldestCooldownState },
+      { url: "https://www.example.com/hub-1/newer", discountPercent: 30, hasPriorityDealStatus: false, lastObservedAt: "2021-01-01T00:00:00Z", aiVerification: newerCooldownState },
+    ]);
+    loadListingAiVerificationByIdMock.mockImplementation(async () => oldestCooldownState);
+
+    const scheduledBudget = createScheduledInvocationBudget();
+
+    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+
+    // The OLDEST candidate is inspected first (rotation), its own fresh
+    // fingerprint is UNCHANGED (retry_deferred) — it spends only the
+    // 4-unit detail cost, leaving 21-4=17. The "newer" candidate — whose
+    // fingerprint would ACTUALLY have changed, had it ever been fetched —
+    // is correctly deferred BEFORE its own detail fetch even starts,
+    // purely because 17 < 19: no detail fetch, no wasted subrequest, no
+    // lost opportunity that could have been avoided.
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/hub-1/oldest", expect.anything(), expect.anything());
+    expect(scheduledBudget.used).toBe(RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR + WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION);
+    expect(scheduledBudget.remaining).toBe(17);
+    expect(result.summary.detailInspectionsDeferred).toBe(1);
+    expect(result.summary.aiVerifierCalls).toBe(0);
+    expect(result.summary.aiVerifierRetryDeferred).toBe(1);
+  });
+
+  it("production-diagnosis follow-up (detail-admission headroom): a KNOWN future-cooldown candidate is deferred, NEVER fetched, when only detail-only (4-unit) headroom remains — a pre-fetch cooldown state cannot rule out a changed-fingerprint AI call, so it must NEVER settle for the looser check", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 1 });
+
+    const url = "https://www.example.com/hub-1/cooldown";
+    const futureCooldown = {
+      version: 1,
+      fingerprint: "fp-old",
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      provider: "deepseek",
+      model: "x",
+    };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      { url, discountPercent: 10, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: futureCooldown },
+    ]);
+
+    // Room for the watch page + this ONE candidate's own detail-only cost
+    // (4) — deliberately NOT enough for the full 19-unit actionable
+    // headroom. The fetch must NOT be started at all: a pre-fetch cooldown
+    // classification is never sufficient grounds to settle for less
+    // headroom, since the fetch itself could reveal a changed fingerprint.
+    const scheduledBudget = createScheduledInvocationBudget();
+
+    scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
+    scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+    scheduledBudget.reserve(scheduledBudget.remaining - WATCH_PAGE_CHECK_RESERVATION - PRODUCT_DETAIL_FETCH_RESERVATION);
+
+    const result = await runDueDealWatchPages(new Date(), scheduledBudget);
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(inspectCandidateProductPageMock).not.toHaveBeenCalled();
+    expect(result.summary.detailInspectionsDeferred).toBe(1);
+    expect(result.summary.aiVerifierCalls).toBe(0);
+  });
+
+  it("a known future-cooldown candidate IS still fetched once the full 19-unit headroom is available — truth refresh is never permanently excluded, just correctly gated on the SAME strict check as every other candidate", async () => {
     loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
     checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 1 });
 
@@ -422,27 +581,27 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     // genuine detail-only truth refresh, not an accidental AI call.
     loadListingAiVerificationByIdMock.mockResolvedValue(futureCooldown);
 
-    // Room for the watch page + this ONE candidate's own detail-only
-    // inspection (4) — deliberately NOT enough for a full actionable path
-    // (4+15=19), proving the LOOSER canInspect() check is what applies.
+    // Room for the watch page + the FULL 19-unit actionable headroom —
+    // exactly like any other candidate now requires.
     const scheduledBudget = createScheduledInvocationBudget();
 
     scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
     scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
-    scheduledBudget.reserve(scheduledBudget.remaining - WATCH_PAGE_CHECK_RESERVATION - PRODUCT_DETAIL_FETCH_RESERVATION);
 
     const result = await runDueDealWatchPages(new Date(), scheduledBudget);
 
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/hub-1/cooldown", expect.anything(), expect.anything());
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, expect.anything(), expect.anything());
     expect(result.summary.detailInspectionsDeferred).toBe(0);
     // Fetched, but never called DealVerifier — the SAME fingerprint is
     // still inside its own known cooldown (retry_deferred), exactly as the
-    // persisted state predicted.
+    // persisted state predicted. The 15-unit reservation was checked for
+    // (headroom) but never actually spent.
     expect(result.summary.aiVerifierCalls).toBe(0);
     expect(result.summary.aiVerifierRetryDeferred).toBe(1);
+    expect(scheduledBudget.remaining).toBeGreaterThanOrEqual(WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
   });
 
   it("filter-fail: an actionable candidate is admitted with full headroom, its fresh facts then fail the deterministic cheap filter, and no DeepSeek call or 15-unit reservation is ever made — headroom checking does not unnecessarily consume the expensive-evaluation reservation", async () => {
@@ -481,5 +640,107 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
       RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR + WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION
     );
     expect(scheduledBudget.remaining).toBeGreaterThanOrEqual(WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST);
+  });
+
+  it("two-tick A -> B rotation: tick 1 spends A's own detail-only refresh (no room left for a second candidate); tick 2's fresh budget then reaches the now-oldest candidate B, whose changed fingerprint calls DealVerifier exactly once — rotation eventually reaches changed products instead of an unchanged one winning forever", async () => {
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 3 });
+
+    const aUrl = "https://www.example.com/hub-1/a";
+    const bUrl = "https://www.example.com/hub-1/b";
+    const cUrl = "https://www.example.com/hub-1/c";
+
+    const aFingerprint = computeDealEvidenceFingerprint({
+      identity: aUrl,
+      currentPrice: 100,
+      referencePrice: 200,
+      previousObservedPrice: null,
+      availability: "in_stock",
+      currentPriceEvidence: null,
+      referencePriceEvidence: null,
+    });
+    const aState = {
+      version: 1,
+      fingerprint: aFingerprint, // matches the fresh fetch -> unchanged
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: new Date().toISOString(),
+      nextEligibleAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      provider: "deepseek",
+      model: "x",
+    };
+    const bStateStale = { ...aState, fingerprint: "fp-b-stale-will-change" };
+    const cState = { ...aState, fingerprint: "fp-c-stale-will-change" };
+
+    // Tick 1: A is oldest (most due for rotation), active/candidate, still
+    // inside its OWN future cooldown.
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValueOnce([
+      { url: aUrl, discountPercent: 27, hasPriorityDealStatus: true, lastObservedAt: "2020-01-01T00:00:00Z", aiVerification: aState },
+      { url: bUrl, discountPercent: 15, hasPriorityDealStatus: false, lastObservedAt: "2021-01-01T00:00:00Z", aiVerification: bStateStale },
+      { url: cUrl, discountPercent: 21, hasPriorityDealStatus: false, lastObservedAt: "2022-01-01T00:00:00Z", aiVerification: cState },
+    ]);
+    loadListingAiVerificationByIdMock.mockImplementation(async () => aState);
+
+    const tick1Budget = createScheduledInvocationBudget();
+
+    tick1Budget.reserve(RECOVERY_RESERVED_FLOOR);
+    tick1Budget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
+    const tick1 = await runDueDealWatchPages(new Date(), tick1Budget);
+
+    expect(tick1.status).toBe("ok");
+    if (tick1.status !== "ok") return;
+
+    // A was inspected first (oldest, rotation) — its fingerprint is
+    // UNCHANGED, so it is retry_deferred; only 4 units spent, leaving 17 —
+    // not enough for B or C's own required 19, so NEITHER is fetched this
+    // tick.
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(aUrl, expect.anything(), expect.anything());
+    expect(tick1.summary.aiVerifierCalls).toBe(0);
+    expect(tick1.summary.aiVerifierRetryDeferred).toBe(1);
+    expect(tick1.summary.detailInspectionsDeferred).toBe(2);
+
+    // Tick 2 ("one minute later"): A's own last-observed timestamp is now
+    // the FRESHEST (a real rechecked product always is — see periodic-
+    // recheck.ts's own rotation doc), so B is now the oldest and tried
+    // first. B's fingerprint genuinely changed since bStateStale was
+    // persisted, bypassing its own cooldown immediately.
+    vi.clearAllMocks();
+    createDeepSeekDealVerifierMock.mockReturnValue({
+      verify: vi.fn().mockResolvedValue({ status: "ok", verdict: { verdict: "VERIFIED", confidence: 95, reason: "ok" }, usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 } }),
+    });
+    loadKnownListingPricesMock.mockResolvedValue(new Map());
+    inspectCandidateProductPageMock.mockImplementation(async (url: string) => candidateFor(url));
+    persistNormalizedListingObservationMock.mockResolvedValue({ ok: true, listingId: "listing-1", created: true, priceChanged: true });
+    findExistingDealMock.mockResolvedValue(null);
+    upsertQualifyingDealMock.mockResolvedValue("deal-1");
+    saveListingAiVerificationMock.mockResolvedValue(undefined);
+    patchDealReasonMock.mockResolvedValue(undefined);
+    refreshDealFactsMock.mockResolvedValue(undefined);
+
+    loadDueWatchTargetsMock.mockResolvedValue([dueTarget("1")]);
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: "https://www.example.com/hub-1", productsSeen: 3 });
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValueOnce([
+      { url: aUrl, discountPercent: 27, hasPriorityDealStatus: true, lastObservedAt: new Date().toISOString(), aiVerification: aState },
+      { url: bUrl, discountPercent: 15, hasPriorityDealStatus: false, lastObservedAt: "2021-01-01T00:00:00Z", aiVerification: bStateStale },
+      { url: cUrl, discountPercent: 21, hasPriorityDealStatus: false, lastObservedAt: "2022-01-01T00:00:00Z", aiVerification: cState },
+    ]);
+    loadListingAiVerificationByIdMock.mockImplementation(async () => bStateStale);
+
+    const tick2Budget = createScheduledInvocationBudget();
+
+    tick2Budget.reserve(RECOVERY_RESERVED_FLOOR);
+    tick2Budget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
+
+    const tick2 = await runDueDealWatchPages(new Date(), tick2Budget);
+
+    expect(tick2.status).toBe("ok");
+    if (tick2.status !== "ok") return;
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(bUrl, expect.anything(), expect.anything());
+    expect(tick2.summary.aiVerifierCalls).toBe(1);
+    expect(tick2.summary.dealCandidatesCreated).toBe(1);
   });
 });
