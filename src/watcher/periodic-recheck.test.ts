@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { selectPeriodicRecheckCandidates, type DealHubProductRecheckCandidate } from "./periodic-recheck";
+import type { AiVerificationState } from "@/deals/ai-verification-state";
 
 function candidate(overrides: Partial<DealHubProductRecheckCandidate> = {}): DealHubProductRecheckCandidate {
   return {
@@ -8,6 +9,24 @@ function candidate(overrides: Partial<DealHubProductRecheckCandidate> = {}): Dea
     discountPercent: null,
     hasPriorityDealStatus: false,
     lastObservedAt: null,
+    aiVerification: null,
+    ...overrides,
+  };
+}
+
+const NOW = new Date("2026-09-04T00:00:00.000Z");
+
+function aiState(overrides: Partial<AiVerificationState> = {}): AiVerificationState {
+  return {
+    version: 1,
+    fingerprint: "fp",
+    verdict: "UNCERTAIN",
+    confidence: 60,
+    reason: "x",
+    verifiedAt: "2026-09-03T00:00:00.000Z",
+    nextEligibleAt: new Date(NOW.getTime() + 12 * 60 * 60 * 1000).toISOString(),
+    provider: "deepseek",
+    model: "x",
     ...overrides,
   };
 }
@@ -38,8 +57,142 @@ describe("selectPeriodicRecheckCandidates — bounded (task item 4)", () => {
   });
 });
 
-describe("selectPeriodicRecheckCandidates — priority 1: largest displayed discount", () => {
-  it("picks the largest discountPercent first", () => {
+describe("selectPeriodicRecheckCandidates — top priority: active/candidate deal truth-refresh (scheduled-capacity prioritization follow-up: KEPT above every AI-scheduling tier)", () => {
+  it("prefers a product with hasPriorityDealStatus over an equal-tier one without, when discounts tie", () => {
+    const candidates = [
+      candidate({ url: "https://www.example.com/product/no-deal", discountPercent: 20, hasPriorityDealStatus: false }),
+      candidate({ url: "https://www.example.com/product/has-deal", discountPercent: 20, hasPriorityDealStatus: true }),
+    ];
+
+    const selected = selectPeriodicRecheckCandidates(candidates, 1);
+
+    expect(selected[0].url).toBe("https://www.example.com/product/has-deal");
+  });
+
+  it("deal-status truth-refresh outranks EVERYTHING else, including discount and AI-scheduling tier", () => {
+    const candidates = [
+      candidate({ url: "https://www.example.com/product/bigger-discount-never-verified", discountPercent: 40, hasPriorityDealStatus: false, aiVerification: null }),
+      candidate({
+        url: "https://www.example.com/product/has-deal-in-cooldown",
+        discountPercent: 10,
+        hasPriorityDealStatus: true,
+        aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 12 * 60 * 60 * 1000).toISOString() }),
+      }),
+    ];
+
+    const selected = selectPeriodicRecheckCandidates(candidates, 1, NOW);
+
+    // An active/candidate deal needing truth refresh is never deprioritized
+    // merely because its OWN historical Verifier state happens to be
+    // mid-cooldown (task's own explicit safety requirement).
+    expect(selected[0].url).toBe("https://www.example.com/product/has-deal-in-cooldown");
+  });
+});
+
+describe("selectPeriodicRecheckCandidates — AI-scheduling tiers (scheduled-capacity prioritization follow-up, MOST IMPORTANT ordering)", () => {
+  it("a never-verified product (no ai_verification at all) is selected before one already known to be inside an active retry cooldown, even with a smaller discount", () => {
+    const cooldownProduct = candidate({
+      url: "https://www.example.com/product/cooldown",
+      discountPercent: 42,
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 12 * 60 * 60 * 1000).toISOString() }),
+    });
+    const neverVerified = candidate({
+      url: "https://www.example.com/product/never-verified",
+      discountPercent: 19,
+      aiVerification: null,
+    });
+
+    const selected = selectPeriodicRecheckCandidates([cooldownProduct, neverVerified], 1, NOW);
+
+    expect(selected[0].url).toBe("https://www.example.com/product/never-verified");
+  });
+
+  it("a product whose retry cooldown has already elapsed (nextEligibleAt in the past) is selected before one still inside an active cooldown", () => {
+    const retryDue = candidate({
+      url: "https://www.example.com/product/retry-due",
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() - 1000).toISOString() }),
+    });
+    const cooldownActive = candidate({
+      url: "https://www.example.com/product/cooldown-active",
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 1000).toISOString() }),
+    });
+
+    const selected = selectPeriodicRecheckCandidates([cooldownActive, retryDue], 1, NOW);
+
+    expect(selected[0].url).toBe("https://www.example.com/product/retry-due");
+  });
+
+  it("a retry-due product is selected before a never-verified one is NOT required — never-verified (tier 2) still outranks retry-due (tier 3)", () => {
+    const retryDue = candidate({
+      url: "https://www.example.com/product/retry-due",
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() - 1000).toISOString() }),
+    });
+    const neverVerified = candidate({ url: "https://www.example.com/product/never-verified", aiVerification: null });
+
+    const selected = selectPeriodicRecheckCandidates([retryDue, neverVerified], 1, NOW);
+
+    expect(selected[0].url).toBe("https://www.example.com/product/never-verified");
+  });
+
+  it("a VERIFIED product with no cooldown timer (nextEligibleAt=null) is selected before one still inside an active retry cooldown", () => {
+    const verifiedSkipUntilChanged = candidate({
+      url: "https://www.example.com/product/verified",
+      aiVerification: aiState({ verdict: "VERIFIED", nextEligibleAt: null }),
+    });
+    const cooldownActive = candidate({
+      url: "https://www.example.com/product/cooldown",
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 1000).toISOString() }),
+    });
+
+    const selected = selectPeriodicRecheckCandidates([cooldownActive, verifiedSkipUntilChanged], 1, NOW);
+
+    expect(selected[0].url).toBe("https://www.example.com/product/verified");
+  });
+
+  it("full production-shape ordering: never-verified > retry-due > VERIFIED-skip-until-changed > active-cooldown, regardless of discount", () => {
+    const neverVerified = candidate({ url: "https://www.example.com/product/never-verified", discountPercent: 5, aiVerification: null });
+    const retryDue = candidate({
+      url: "https://www.example.com/product/retry-due",
+      discountPercent: 5,
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() - 1000).toISOString() }),
+    });
+    const verifiedSkip = candidate({
+      url: "https://www.example.com/product/verified-skip",
+      discountPercent: 5,
+      aiVerification: aiState({ verdict: "VERIFIED", nextEligibleAt: null }),
+    });
+    const cooldownActive = candidate({
+      url: "https://www.example.com/product/cooldown-active",
+      discountPercent: 42,
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 1000).toISOString() }),
+    });
+
+    const selected = selectPeriodicRecheckCandidates([cooldownActive, verifiedSkip, retryDue, neverVerified], 4, NOW);
+
+    expect(selected.map((c) => c.url)).toEqual([
+      "https://www.example.com/product/never-verified",
+      "https://www.example.com/product/retry-due",
+      "https://www.example.com/product/verified-skip",
+      "https://www.example.com/product/cooldown-active",
+    ]);
+  });
+
+  it("cooldown products are never permanently excluded — still selected once capacity remains after every higher tier is exhausted", () => {
+    const cooldownActive = candidate({
+      url: "https://www.example.com/product/cooldown",
+      aiVerification: aiState({ nextEligibleAt: new Date(NOW.getTime() + 1000).toISOString() }),
+    });
+    const neverVerified = candidate({ url: "https://www.example.com/product/never-verified", aiVerification: null });
+
+    const selected = selectPeriodicRecheckCandidates([cooldownActive, neverVerified], 2, NOW);
+
+    expect(selected).toHaveLength(2);
+    expect(selected.map((c) => c.url)).toContain("https://www.example.com/product/cooldown");
+  });
+});
+
+describe("selectPeriodicRecheckCandidates — discount is a tiebreak WITHIN an AI-scheduling tier, never above it", () => {
+  it("picks the largest discountPercent first when AI tiers are equal", () => {
     const candidates = [
       candidate({ url: "https://www.example.com/product/low", discountPercent: 5 }),
       candidate({ url: "https://www.example.com/product/high", discountPercent: 36 }),
@@ -51,7 +204,7 @@ describe("selectPeriodicRecheckCandidates — priority 1: largest displayed disc
     expect(selected[0].url).toBe("https://www.example.com/product/high");
   });
 
-  it("treats a null discount as lower priority than any observed discount", () => {
+  it("treats a null discount as lower priority than any observed discount, within the same tier", () => {
     const candidates = [
       candidate({ url: "https://www.example.com/product/none", discountPercent: null }),
       candidate({ url: "https://www.example.com/product/small", discountPercent: 1 }),
@@ -63,32 +216,8 @@ describe("selectPeriodicRecheckCandidates — priority 1: largest displayed disc
   });
 });
 
-describe("selectPeriodicRecheckCandidates — priority 2: existing candidate/active deal gets priority", () => {
-  it("prefers a product with hasPriorityDealStatus over an equal-discount one without, when discounts tie", () => {
-    const candidates = [
-      candidate({ url: "https://www.example.com/product/no-deal", discountPercent: 20, hasPriorityDealStatus: false }),
-      candidate({ url: "https://www.example.com/product/has-deal", discountPercent: 20, hasPriorityDealStatus: true }),
-    ];
-
-    const selected = selectPeriodicRecheckCandidates(candidates, 1);
-
-    expect(selected[0].url).toBe("https://www.example.com/product/has-deal");
-  });
-
-  it("discount still outranks deal status when they disagree (priority 1 before priority 2)", () => {
-    const candidates = [
-      candidate({ url: "https://www.example.com/product/bigger-discount", discountPercent: 40, hasPriorityDealStatus: false }),
-      candidate({ url: "https://www.example.com/product/has-deal", discountPercent: 10, hasPriorityDealStatus: true }),
-    ];
-
-    const selected = selectPeriodicRecheckCandidates(candidates, 1);
-
-    expect(selected[0].url).toBe("https://www.example.com/product/bigger-discount");
-  });
-});
-
-describe("selectPeriodicRecheckCandidates — priority 3: oldest detail-page price observation", () => {
-  it("prefers the OLDEST observation when discount and deal status both tie", () => {
+describe("selectPeriodicRecheckCandidates — oldest detail-page price observation (further tiebreak)", () => {
+  it("prefers the OLDEST observation when discount, deal status, and AI tier all tie", () => {
     const candidates = [
       candidate({ url: "https://www.example.com/product/fresh", discountPercent: 15, lastObservedAt: "2026-08-30T00:00:00Z" }),
       candidate({ url: "https://www.example.com/product/stale", discountPercent: 15, lastObservedAt: "2026-01-01T00:00:00Z" }),
@@ -123,7 +252,7 @@ describe("selectPeriodicRecheckCandidates — deterministic rotation (task's own
     const second = selectPeriodicRecheckCandidates([...candidates], 3).map((c) => c.url);
 
     expect(first).toEqual(second);
-    // Full tie on discount/deal-status/observation -> alphabetical url tiebreak.
+    // Full tie on discount/deal-status/AI-tier/observation -> alphabetical url tiebreak.
     expect(first).toEqual([
       "https://www.example.com/product/a",
       "https://www.example.com/product/b",

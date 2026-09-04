@@ -19,10 +19,21 @@
  * hub page that already passed assessDealWatchTarget's qualification.
  * There is structurally no path for an ordinary catalogue product (one
  * never linked from any watch page) to appear here.
+ *
+ * Scheduled-capacity prioritization follow-up: loadListingFacts()'s own
+ * EXISTING bulk `listings` read now also selects `ai_verification` — the
+ * exact same column createVerifiedWebsiteDealCandidate() itself reads —
+ * purely so periodic-recheck.ts can rank a never-verified/retry-due product
+ * ahead of one already known to be inside an active AI cooldown. Never a
+ * second per-product query, never a new table, never a decision about
+ * whether to actually call DealVerifier (that stays exactly where it
+ * already was — evaluateAiVerifierEligibility(), evaluated AFTER a real
+ * fetch recomputes the fingerprint).
  */
 
 import "server-only";
 
+import { parseAiVerificationState, type AiVerificationState } from "@/deals/ai-verification-state";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import type { DealHubProductRecheckCandidate } from "./periodic-recheck";
@@ -33,13 +44,17 @@ const PRIORITY_DEAL_STATUSES = ["candidate", "active"];
 interface ListingFact {
   id: string;
   lastSeenAt: string;
+  /** Scheduled-capacity prioritization follow-up — read from the SAME row this function already fetches, never a second per-product query. See periodic-recheck.ts's own aiSchedulingTier() doc for how this is used. */
+  aiVerification: AiVerificationState | null;
 }
 
 async function loadListingFacts(urls: string[]): Promise<Map<string, ListingFact>> {
   const facts = new Map<string, ListingFact>();
 
   try {
-    const { data, error } = await supabaseAdmin.from("listings").select("id, product_url, last_seen_at").in("product_url", urls);
+    // ai_verification added to this EXISTING bulk query (scheduled-capacity
+    // prioritization follow-up) — never a second, per-product read.
+    const { data, error } = await supabaseAdmin.from("listings").select("id, product_url, last_seen_at, ai_verification").in("product_url", urls);
 
     if (error) {
       console.error("[watcher] periodic-recheck loadListingFacts failed:", error.message);
@@ -47,8 +62,8 @@ async function loadListingFacts(urls: string[]): Promise<Map<string, ListingFact
       return facts;
     }
 
-    for (const row of (data ?? []) as Array<{ id: string; product_url: string; last_seen_at: string }>) {
-      facts.set(row.product_url, { id: row.id, lastSeenAt: row.last_seen_at });
+    for (const row of (data ?? []) as Array<{ id: string; product_url: string; last_seen_at: string; ai_verification: unknown }>) {
+      facts.set(row.product_url, { id: row.id, lastSeenAt: row.last_seen_at, aiVerification: parseAiVerificationState(row.ai_verification) });
     }
   } catch (error) {
     console.error("[watcher] periodic-recheck loadListingFacts threw:", error);
@@ -128,6 +143,7 @@ export async function loadDealHubProductRecheckCandidates(
         discountPercent: discountPercent !== null && Number.isFinite(discountPercent) ? discountPercent : null,
         hasPriorityDealStatus: listing !== null && priorityListingIds.has(listing.id),
         lastObservedAt: listing?.lastSeenAt ?? null,
+        aiVerification: listing?.aiVerification ?? null,
       };
     });
   } catch (error) {

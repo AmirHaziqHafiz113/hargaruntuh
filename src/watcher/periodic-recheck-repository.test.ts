@@ -133,12 +133,14 @@ describe("loadDealHubProductRecheckCandidates — assembles priority facts", () 
         discountPercent: 17,
         hasPriorityDealStatus: true,
         lastObservedAt: "2020-01-01T00:00:00Z",
+        aiVerification: null,
       },
       {
         url: "https://www.example.com/product/b",
         discountPercent: null,
         hasPriorityDealStatus: false,
         lastObservedAt: "2021-01-01T00:00:00Z",
+        aiVerification: null,
       },
     ]);
   });
@@ -178,8 +180,72 @@ describe("loadDealHubProductRecheckCandidates — assembles priority facts", () 
         discountPercent: 40,
         hasPriorityDealStatus: false,
         lastObservedAt: null,
+        aiVerification: null,
       },
     ]);
     expect(fromSpy).not.toHaveBeenCalledWith("deals");
+  });
+
+  it("scheduled-capacity prioritization follow-up: reads and parses ai_verification from the SAME existing listings query, never a second per-product read", async () => {
+    const storedState = {
+      version: 1,
+      fingerprint: "fp",
+      verdict: "UNCERTAIN",
+      confidence: 60,
+      reason: "x",
+      verifiedAt: "2026-09-03T00:00:00.000Z",
+      nextEligibleAt: "2026-09-04T12:00:00.000Z",
+      provider: "deepseek",
+      model: "x",
+    };
+    let listingsSelectColumns: string | undefined;
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "discovered_pages") {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                eq: () => ({
+                  eq: () =>
+                    Promise.resolve({
+                      data: [{ normalized_url: "https://www.example.com/product/a", watch_last_discount_percent: 17 }],
+                      error: null,
+                    }),
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+
+      if (table === "listings") {
+        return {
+          select: (columns: string) => {
+            listingsSelectColumns = columns;
+
+            return {
+              in: () =>
+                Promise.resolve({
+                  data: [{ id: "listing-a", product_url: "https://www.example.com/product/a", last_seen_at: "2020-01-01T00:00:00Z", ai_verification: storedState }],
+                  error: null,
+                }),
+            };
+          },
+        };
+      }
+
+      if (table === "deals") {
+        return { select: () => ({ in: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) }) };
+      }
+
+      throw new Error(`unexpected table: ${table}`);
+    });
+
+    const result = await loadDealHubProductRecheckCandidates("source-1", "https://www.example.com/hot-deals");
+
+    expect(listingsSelectColumns).toContain("ai_verification");
+    expect(fromSpy).toHaveBeenCalledTimes(3); // discovered_pages + listings + deals — never a 4th, per-product query.
+    expect(result[0].aiVerification).toEqual(storedState);
   });
 });

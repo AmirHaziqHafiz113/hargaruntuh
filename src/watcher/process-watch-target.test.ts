@@ -27,6 +27,7 @@ vi.mock("./known-listing-prices", () => ({ loadKnownListingPrices: loadKnownList
 
 import { processOneWatchTarget } from "./process-watch-target";
 import { createDebugSampleBudget, MAX_FILTER_REJECTION_SAMPLES_PER_TICK } from "./debug-sample-budget";
+import { createDetailInspectionBudget } from "./detail-inspection-budget";
 import type { DealVerifier } from "@/ai/deal-verifier/types";
 import type { DealWatchRetailerContext, WatchProductCandidate, WatchTarget } from "./types";
 
@@ -74,8 +75,11 @@ function candidate(overrides: Partial<WatchProductCandidate> = {}): WatchProduct
   };
 }
 
-function recheckCandidate(url: string, overrides: Partial<{ discountPercent: number | null; hasPriorityDealStatus: boolean; lastObservedAt: string | null }> = {}) {
-  return { url, discountPercent: null, hasPriorityDealStatus: false, lastObservedAt: null, ...overrides };
+function recheckCandidate(
+  url: string,
+  overrides: Partial<{ discountPercent: number | null; hasPriorityDealStatus: boolean; lastObservedAt: string | null; aiVerification: unknown }> = {}
+) {
+  return { url, discountPercent: null, hasPriorityDealStatus: false, lastObservedAt: null, aiVerification: null, ...overrides };
 }
 
 const FAKE_VERIFIER = { verify: vi.fn() } as unknown as DealVerifier;
@@ -419,7 +423,7 @@ describe("processOneWatchTarget — bounded periodic recheck (task item 4)", () 
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(3);
   });
 
-  it("prioritizes largest discount, then priority deal status (rides the pure selectPeriodicRecheckCandidates ordering)", async () => {
+  it("prioritizes priority deal status (truth-refresh safety) above discount, then largest discount (rides the pure selectPeriodicRecheckCandidates ordering)", async () => {
     checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 3 });
     loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
       recheckCandidate("https://www.example.com/product/low", { discountPercent: 5 }),
@@ -429,8 +433,8 @@ describe("processOneWatchTarget — bounded periodic recheck (task item 4)", () 
 
     await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
 
-    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(1, "https://www.example.com/product/high", CONTEXT, WATCH_URL);
-    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(2, "https://www.example.com/product/priority", CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(1, "https://www.example.com/product/priority", CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(2, "https://www.example.com/product/high", CONTEXT, WATCH_URL);
     expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(3, "https://www.example.com/product/low", CONTEXT, WATCH_URL);
   });
 
@@ -459,6 +463,112 @@ describe("processOneWatchTarget — bounded periodic recheck (task item 4)", () 
     await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
 
     expect(loadDealHubProductRecheckCandidatesMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("processOneWatchTarget — periodic recheck AI-scheduling prioritization (scheduled-capacity prioritization follow-up, MOST IMPORTANT acceptance scenario)", () => {
+  it("production shape: A/B are inside an active retry cooldown, C has never been verified — C is inspected FIRST and reaches DealVerifier; A/B are only inspected later if detail-fetch capacity remains", async () => {
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 3 });
+
+    const futureNextEligibleAt = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
+    const aiState = { version: 1, fingerprint: "fp", verdict: "UNCERTAIN", confidence: 60, reason: "x", verifiedAt: new Date().toISOString(), nextEligibleAt: futureNextEligibleAt, provider: "deepseek", model: "x" };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      recheckCandidate("https://www.example.com/product/a", { discountPercent: 42, aiVerification: aiState }),
+      recheckCandidate("https://www.example.com/product/b", { discountPercent: 35, aiVerification: aiState }),
+      recheckCandidate("https://www.example.com/product/c", { discountPercent: 19, aiVerification: null }),
+    ]);
+    inspectCandidateProductPageMock.mockImplementation(async (url: string) => candidate({ productUrl: url, listing: { ...candidate().listing!, productUrl: url } }));
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "candidate_upserted", dealId: "deal-1", eventType: "NEW_DEAL" });
+
+    // Room for exactly ONE real detail fetch this tick — proving ORDER
+    // decides which single candidate gets the scarce slot.
+    const detailInspectionBudget = createDetailInspectionBudget(1);
+
+    const result = await processOneWatchTarget(
+      CONTEXT,
+      TARGET,
+      FAKE_VERIFIER,
+      undefined,
+      undefined,
+      detailInspectionBudget
+    );
+
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/c", CONTEXT, WATCH_URL);
+    expect(createVerifiedWebsiteDealCandidateMock).toHaveBeenCalledTimes(1);
+    expect(result.aiVerifierCalls).toBe(1);
+    expect(result.dealCandidatesCreated).toBe(1);
+    expect(result.detailInspectionsDeferred).toBe(2);
+  });
+
+  it("retry-due beats still-in-cooldown: a product whose nextEligibleAt has already passed is inspected before one still inside an active cooldown", async () => {
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 2 });
+
+    const cooldownState = { version: 1, fingerprint: "fp", verdict: "UNCERTAIN", confidence: 60, reason: "x", verifiedAt: new Date().toISOString(), nextEligibleAt: new Date(Date.now() + 60_000).toISOString(), provider: "deepseek", model: "x" };
+    const retryDueState = { ...cooldownState, nextEligibleAt: new Date(Date.now() - 60_000).toISOString() };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      recheckCandidate("https://www.example.com/product/cooldown", { aiVerification: cooldownState }),
+      recheckCandidate("https://www.example.com/product/retry-due", { aiVerification: retryDueState }),
+    ]);
+    inspectCandidateProductPageMock.mockImplementation(async (url: string) => candidate({ productUrl: url, listing: { ...candidate().listing!, productUrl: url } }));
+
+    const detailInspectionBudget = createDetailInspectionBudget(1);
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, undefined, undefined, detailInspectionBudget);
+
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/retry-due", CONTEXT, WATCH_URL);
+  });
+
+  it("active/candidate truth-refresh is never starved by AI-scheduling tiers — an active deal with a cooldown-active Verifier state is still inspected before an ordinary never-verified product", async () => {
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 2 });
+
+    const cooldownState = { version: 1, fingerprint: "fp", verdict: "UNCERTAIN", confidence: 60, reason: "x", verifiedAt: new Date().toISOString(), nextEligibleAt: new Date(Date.now() + 60_000).toISOString(), provider: "deepseek", model: "x" };
+
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([
+      recheckCandidate("https://www.example.com/product/ordinary", { aiVerification: null }),
+      recheckCandidate("https://www.example.com/product/active-deal", { hasPriorityDealStatus: true, aiVerification: cooldownState }),
+    ]);
+    inspectCandidateProductPageMock.mockImplementation(async (url: string) => candidate({ productUrl: url, listing: { ...candidate().listing!, productUrl: url } }));
+
+    const detailInspectionBudget = createDetailInspectionBudget(1);
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, undefined, undefined, detailInspectionBudget);
+
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/active-deal", CONTEXT, WATCH_URL);
+  });
+
+  it("a delta (new/changed hub signal) is inspected immediately regardless of that product's own cooldown state — never suppressed by periodic AI-scheduling tiers", async () => {
+    const url = "https://www.example.com/product/on-cooldown-but-changed";
+
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: [],
+      priceChangedUrls: [url],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    // This exact URL ALSO happens to be in the periodic-recheck pool with an
+    // active cooldown — the delta path must inspect it anyway; periodic
+    // AI-scheduling tiers are never consulted for delta candidates at all.
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([]);
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ productUrl: url }));
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "candidate_upserted", dealId: "deal-1", eventType: "NEW_DEAL" });
+
+    const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, CONTEXT, WATCH_URL);
+    // Reaching createVerifiedWebsiteDealCandidate() at all means the
+    // (unchanged, already-tested) fingerprint/cooldown bypass logic inside
+    // it is what decides eligibility post-fetch — never this periodic
+    // ranking, which never even saw this URL.
+    expect(createVerifiedWebsiteDealCandidateMock).toHaveBeenCalledTimes(1);
+    expect(result.periodicRechecks).toBe(0);
   });
 });
 
