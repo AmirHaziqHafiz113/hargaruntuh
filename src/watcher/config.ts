@@ -61,6 +61,61 @@ export const MAX_NEW_PRODUCTS_PER_WATCH_CHECK = 10;
 export const MAX_LINKS_SCANNED_PER_WATCH_PAGE = 1500;
 
 /**
+ * Hub-CPU-runaway follow-up (production: two consecutive "Exceeded CPU
+ * Limit" ticks on the SAME watch page that had previously completed in
+ * ~600ms — the page itself grew far noisier, e.g. a holiday mega-promo
+ * layout with many more anchors than an ordinary deal hub).
+ *
+ * card-local-facts.ts's own anchor-with-body scan (ANCHOR_WITH_BODY_PATTERN)
+ * is a materially more expensive regex than watch-page-links.ts's plain
+ * href-only scan: it captures each anchor's own INNER HTML lazily up to its
+ * closing `</a>`. Reusing MAX_LINKS_SCANNED_PER_WATCH_PAGE there bounded only
+ * KEPT occurrences (after scope/resource/product-type filtering) — a page
+ * dense with non-product anchors (nav, footer, social, ads, banners) could
+ * make that loop call `.exec()` far more than MAX_LINKS_SCANNED_PER_WATCH_PAGE
+ * times before ever collecting enough KEPT occurrences to stop, with each
+ * attempt's lazy `[\s\S]*?` body capture able to scan arbitrarily far into
+ * the remaining document whenever a nearby `</a>` isn't found (malformed/
+ * unclosed anchors, or simply very large anchor bodies) — effectively
+ * unbounded work in the worst case. This constant instead bounds the TOTAL
+ * NUMBER OF MATCH ATTEMPTS (kept or not) that scan performs, mirroring
+ * extractHrefs's own "the loop itself is what's bounded" posture — see
+ * card-local-facts.ts's own scanProductAnchors() for where this applies.
+ */
+export const MAX_ANCHOR_SCANS_PER_WATCH_PAGE = 1500;
+
+/**
+ * Hub-CPU-runaway follow-up (paired with MAX_ANCHOR_SCANS_PER_WATCH_PAGE
+ * above): bounds HOW FAR past an anchor's opening tag
+ * ANCHOR_WITH_BODY_PATTERN's own lazy inner-HTML capture may scan looking
+ * for that anchor's closing `</a>` — converting a per-attempt cost that
+ * could otherwise be O(remaining document length) into a small, fixed
+ * ceiling. Comfortably larger than CARD_TRAILING_LOOKAHEAD_CHARS (800,
+ * card-local-facts.ts's own trailing-price-block lookahead) since a real
+ * product card's own anchor body (an image + a short title) is typically a
+ * few hundred characters at most; an anchor whose own opening-to-closing-tag
+ * span exceeds this is either a false match (a nav mega-menu wrapped in one
+ * giant anchor) or a malformed page — neither is a real product card worth
+ * capturing at unbounded cost.
+ */
+export const MAX_ANCHOR_BODY_CHARS = 4000;
+
+/**
+ * Hub-CPU-runaway follow-up: an explicit, independent safety ceiling on how
+ * much of a watch (deal/sale) page's own fetched HTML this pass will ever
+ * attempt to extract signals from — on top of (never a replacement for)
+ * DEFAULT_DISCOVERY_LIMITS.maxResponseBytes's own fetch-time byte cap
+ * (2 MiB; safeFetchText already refuses to return a LARGER body at all).
+ * This is a SEPARATE, smaller ceiling because byte size alone does not
+ * predict CPU cost — a small-in-bytes but anchor/script-dense page can still
+ * be expensive to scan. A page whose fetched text exceeds this is never
+ * processed at all: see check-deal-watch-page.ts's own doc for the safe,
+ * retry-eligible "error" outcome this produces (never a crash, never a
+ * deal-state write, never a permanent "not_watchable" reclassification).
+ */
+export const MAX_WATCH_PAGE_HTML_CHARS = 1_500_000;
+
+/**
  * Bounded fallback for a price-hidden deal hub (task: "discount-delta
  * triggering"): a real deal hub like Senheng's /hot-deals/ exposes NO
  * parseable card-local current/reference price at all, only a "-NN%"

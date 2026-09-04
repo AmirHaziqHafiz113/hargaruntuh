@@ -41,7 +41,7 @@ import { classifyPageUrl } from "@/ingestion/adapters/web-crawl/discovery/classi
 import { isLikelyNonPageResource, isWithinSourceScope, normalizeCandidateUrl } from "@/ingestion/adapters/web-crawl/discovery/url";
 import { parseMoneyAmount } from "@/ingestion/adapters/web-crawl/extract";
 
-import { MAX_LINKS_SCANNED_PER_WATCH_PAGE } from "./config";
+import { MAX_ANCHOR_BODY_CHARS, MAX_ANCHOR_SCANS_PER_WATCH_PAGE } from "./config";
 import { stripTrackingQueryParams } from "./url-normalize";
 
 export interface CardLocalFacts {
@@ -54,8 +54,27 @@ export interface CardLocalFacts {
 /** How far past a card's LAST anchor occurrence to look for a trailing price block (e.g. a `<div class="product-price">` that sits right after a title link but outside any anchor) — bounded by the next distinct product anchor's start regardless, so this is a ceiling, not a guarantee. */
 const CARD_TRAILING_LOOKAHEAD_CHARS = 800;
 
-/** Same href-attribute shape html-links.ts's extractHrefs supports (double/single/unquoted), but capturing the anchor's own inner HTML (group 4) and match position too — needed to bound a card window, which extractHrefs's string-only output cannot provide. Attribute order in front of `href` is unconstrained (`[^>]*`), so a reordered `<a class="x" href="...">` matches the same as `<a href="..." class="x">`. */
-const ANCHOR_WITH_BODY_PATTERN = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
+/**
+ * Same href-attribute shape html-links.ts's extractHrefs supports (double/
+ * single/unquoted), but capturing the anchor's own inner HTML (group 4) and
+ * match position too — needed to bound a card window, which extractHrefs's
+ * string-only output cannot provide. Attribute order in front of `href` is
+ * unconstrained (`[^>]*`), so a reordered `<a class="x" href="...">` matches
+ * the same as `<a href="..." class="x">`.
+ *
+ * Hub-CPU-runaway follow-up: the inner-HTML capture is bounded to
+ * MAX_ANCHOR_BODY_CHARS (`{0,N}?`, still lazy — shortest match first, same
+ * semantics as the previous unbounded `[\s\S]*?` for every REAL product
+ * card, whose own anchor body is always far smaller) rather than unbounded
+ * `[\s\S]*?`, which could otherwise scan arbitrarily far into the remaining
+ * document searching for a `</a>` that is missing, distant, or belongs to a
+ * huge non-card element (a mega-menu, a whole footer wrapped in one anchor)
+ * — see config.ts's own MAX_ANCHOR_BODY_CHARS doc.
+ */
+const ANCHOR_WITH_BODY_PATTERN = new RegExp(
+  `<a\\b[^>]*\\bhref\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))[^>]*>([\\s\\S]{0,${MAX_ANCHOR_BODY_CHARS}}?)<\\/a>`,
+  "gi"
+);
 
 interface AnchorOccurrence {
   url: string;
@@ -67,10 +86,18 @@ interface AnchorOccurrence {
 function scanProductAnchors(html: string, pageUrl: string, hostname: string): AnchorOccurrence[] {
   const occurrences: AnchorOccurrence[] = [];
   let match: RegExpExecArray | null;
+  let attempts = 0;
 
   ANCHOR_WITH_BODY_PATTERN.lastIndex = 0;
 
-  while ((match = ANCHOR_WITH_BODY_PATTERN.exec(html)) !== null && occurrences.length < MAX_LINKS_SCANNED_PER_WATCH_PAGE) {
+  // Hub-CPU-runaway follow-up: bounds the TOTAL number of match attempts
+  // (kept or not), never just the kept-occurrence count — see
+  // MAX_ANCHOR_SCANS_PER_WATCH_PAGE's own doc for why bounding only kept
+  // occurrences left this loop able to call `.exec()` an effectively
+  // unbounded number of times on a page dense with non-product anchors.
+  while (attempts < MAX_ANCHOR_SCANS_PER_WATCH_PAGE && (match = ANCHOR_WITH_BODY_PATTERN.exec(html)) !== null) {
+    attempts += 1;
+
     const rawHref = (match[1] ?? match[2] ?? match[3] ?? "").replace(/&amp;/g, "&").trim();
 
     if (rawHref.length === 0) {

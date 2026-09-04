@@ -158,3 +158,108 @@ describe("extractDealPageProductSignals — never throws on malformed input", ()
     expect(result.structuredProductCount).toBe(0);
   });
 });
+
+describe("extractDealPageProductSignals — normal Senheng-like hub regression (hub-CPU-runaway follow-up: no behavior change)", () => {
+  const ORDINARY_HUB_HTML = `<!doctype html><html><head>
+<script type="application/ld+json">
+{ "@type": "Product", "name": "Samsung 65\\" TV", "url": "https://www.example.com/product/samsung-tv", "offers": { "@type": "Offer", "price": "3199.00", "priceCurrency": "MYR", "availability": "https://schema.org/InStock" } }
+</script>
+<script>
+  // Ordinary page JS, deliberately not JSON — must never be treated as a JSON-LD block.
+  window.dataLayer = window.dataLayer || [];
+  function trackEvent(name) { dataLayer.push({ event: name }); }
+</script>
+</head><body>
+<nav>
+  <a href="/">Home</a>
+  <a href="/about-us/">About Us</a>
+  <a href="/customer-service/">Customer Service</a>
+  <a href="https://www.facebook.com/example">Facebook</a>
+</nav>
+<div class="hero-banner"><a href="/x-mas-promo/">X'mas Mega Sale — up to 70% cashback!</a></div>
+<ul class="products">
+  <li class="product">
+    <a href="/product/samsung-tv">
+      <span class="onsale">-36%</span>
+      <img src="/img1.jpg" alt="">
+    </a>
+    <h2 class="product-title"><a href="/product/samsung-tv">Samsung 65" TV</a></h2>
+  </li>
+  <li class="product">
+    <a href="/product/lg-fridge/">
+      <span class="onsale">-25%</span>
+    </a>
+    <h2 class="product-title"><a href="/product/lg-fridge/">LG Fridge</a></h2>
+    <span class="price"><del>RM 2599.00</del> <ins>RM 1949.00</ins></span>
+  </li>
+  <!-- Duplicate link to the same product elsewhere on the page (e.g. a "recently viewed" widget) -->
+  <li class="product">
+    <a href="/product/lg-fridge/">LG Fridge (also featured)</a>
+  </li>
+</ul>
+<footer>
+  <a href="/terms/">Terms</a>
+  <a href="/privacy/">Privacy</a>
+  <a href="/careers/">Careers</a>
+</footer>
+</body></html>`;
+
+  it("discovers the same products/discounts as before: one JSON-LD product, one card-local product with <del>/<ins> pricing, duplicate links deduped, navigation/footer/social links excluded", () => {
+    const result = extractDealPageProductSignals(ORDINARY_HUB_HTML, PAGE_URL, HOSTNAME);
+
+    const byUrl = new Map(result.signals.map((s) => [s.url, s]));
+
+    expect(result.structuredProductCount).toBe(1);
+    expect(byUrl.get("https://www.example.com/product/samsung-tv")).toMatchObject({ currentPrice: 3199, availability: "in_stock" });
+    expect(byUrl.get("https://www.example.com/product/lg-fridge/")).toMatchObject({ currentPrice: 1949, referencePrice: 2599, discountPercent: 25 });
+
+    // Navigation/footer/social links never counted as products.
+    expect(byUrl.has("https://www.example.com/about-us/")).toBe(false);
+    expect(byUrl.has("https://www.example.com/terms/")).toBe(false);
+    expect(result.signals.some((s) => s.url.includes("facebook.com"))).toBe(false);
+
+    // Exactly two distinct products despite the duplicate LG Fridge link.
+    expect(result.signals).toHaveLength(2);
+  });
+});
+
+describe("extractDealPageProductSignals — hub-CPU-runaway follow-up: large/noisy retailer promotion page stays bounded (production-shape test)", () => {
+  it("a page with thousands of unclosed/malformed anchors (the worst case for an unbounded lazy anchor-body scan) still completes quickly, and real product cards appearing BEFORE the noise are still fully found", () => {
+    // Worst case for the PREVIOUS unbounded `[\s\S]*?</a>` pattern: many
+    // `<a href>` occurrences with NO closing `</a>` anywhere nearby (or at
+    // all), forcing a lazy scan to repeatedly search far ahead before
+    // failing — see card-local-facts.ts's own ANCHOR_WITH_BODY_PATTERN doc.
+    // Real cards are placed FIRST (a realistic page puts its product grid
+    // before a large noisy footer/script/tracking section) so this test
+    // isolates the CPU/timing question from the SEPARATE, already-accepted,
+    // documented "more than MAX_LINKS_SCANNED_PER_WATCH_PAGE significant
+    // links before the grid" trade-off (config.ts's own doc) — not what
+    // this follow-up is fixing.
+    const realProductCards = `
+<li class="product"><a href="/product/real-item-1/"><span class="onsale">-40%</span></a><h2><a href="/product/real-item-1/">Real Item One</a></h2></li>
+<li class="product"><a href="/product/real-item-2/"><span class="onsale">-20%</span></a><h2><a href="/product/real-item-2/">Real Item Two</a></h2></li>`;
+
+    const noise: string[] = [];
+
+    for (let i = 0; i < 6000; i += 1) {
+      // Deliberately UNCLOSED — no </a> anywhere for these.
+      noise.push(`<a href="/promo/banner-${i}"><img src="/banner-${i}.jpg" alt="banner">`);
+    }
+
+    const html = `<!doctype html><html><body>${realProductCards}${noise.join("\n")}</body></html>`;
+
+    const startedAt = Date.now();
+    const result = extractDealPageProductSignals(html, PAGE_URL, HOSTNAME);
+    const durationMs = Date.now() - startedAt;
+
+    // Generous bound for CI hardware variance — an O(n^2)/catastrophic scan
+    // over ~6000 unclosed anchors would take orders of magnitude longer
+    // than this (seconds to minutes, not milliseconds).
+    expect(durationMs).toBeLessThan(2000);
+
+    const urls = result.signals.map((s) => s.url);
+
+    expect(urls).toContain("https://www.example.com/product/real-item-1/");
+    expect(urls).toContain("https://www.example.com/product/real-item-2/");
+  });
+});

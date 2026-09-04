@@ -151,3 +151,54 @@ describe("extractCardLocalFacts — never throws", () => {
     expect(() => extractCardLocalFacts("<a href=", PAGE_URL, HOSTNAME)).not.toThrow();
   });
 });
+
+describe("extractCardLocalFacts — hub-CPU-runaway follow-up: bounded anchor scan (task item 1/2/3)", () => {
+  it("a huge number of unclosed anchors (no </a> anywhere) completes quickly instead of scanning to the end of the document for every single one", () => {
+    const anchors: string[] = [];
+
+    for (let i = 0; i < 8000; i += 1) {
+      anchors.push(`<a href="/promo/banner-${i}"><img src="/b${i}.jpg">`);
+    }
+
+    const html = `<!doctype html><html><body>${anchors.join("")}</body></html>`;
+
+    const startedAt = Date.now();
+
+    expect(() => extractCardLocalFacts(html, PAGE_URL, HOSTNAME)).not.toThrow();
+
+    const durationMs = Date.now() - startedAt;
+
+    // An O(n^2) unbounded lazy scan over 8000 unclosed anchors would take
+    // orders of magnitude longer than this generous CI-safe bound.
+    expect(durationMs).toBeLessThan(2000);
+  });
+
+  it("a genuine product card whose own anchor body legitimately exceeds MAX_ANCHOR_BODY_CHARS is safely skipped (never falls back to an unbounded scan) rather than crashing or hanging", () => {
+    // Deliberately larger than MAX_ANCHOR_BODY_CHARS (4000) — an
+    // unrealistic anchor body (e.g. a whole mega-menu mistakenly wrapped in
+    // one <a>), which the bounded pattern will not match at all. This is
+    // the accepted, documented trade-off (config.ts's own doc) — never a
+    // crash, never a hang.
+    const oversizedAnchorBody = "x".repeat(5000);
+    const html = `<!doctype html><html><body><a href="/product/huge-card/">${oversizedAnchorBody}</a></body></html>`;
+
+    expect(() => extractCardLocalFacts(html, PAGE_URL, HOSTNAME)).not.toThrow();
+
+    const result = extractCardLocalFacts(html, PAGE_URL, HOSTNAME);
+
+    expect(result.has("https://www.example.com/product/huge-card/")).toBe(false);
+  });
+
+  it("still finds real product cards that appear within the first MAX_ANCHOR_SCANS_PER_WATCH_PAGE anchors, even alongside a large number of unrelated ones", () => {
+    const anchors = ['<a href="/product/real-card/"><span class="onsale">-30%</span></a>'];
+
+    for (let i = 0; i < 500; i += 1) {
+      anchors.push(`<a href="/nav/item-${i}/">Nav ${i}</a>`);
+    }
+
+    const html = `<!doctype html><html><body>${anchors.join("")}</body></html>`;
+    const facts = extractCardLocalFacts(html, PAGE_URL, HOSTNAME).get("https://www.example.com/product/real-card/");
+
+    expect(facts?.discountPercent).toBe(30);
+  });
+});

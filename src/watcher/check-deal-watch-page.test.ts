@@ -438,3 +438,90 @@ describe("checkDealWatchPage — backoff: last_checked_at still advances on ever
     expect(markWatchPageCheckFailedMock).not.toHaveBeenCalled();
   });
 });
+
+describe("checkDealWatchPage — hub-CPU-runaway follow-up: an oversized fetched body is never extracted at all (task item 3/8)", () => {
+  it("a fetched body over MAX_WATCH_PAGE_HTML_CHARS returns a safe, retry-eligible error outcome — never throws, never extracts, never writes a snapshot, advances backoff exactly like any other error path", async () => {
+    const { MAX_WATCH_PAGE_HTML_CHARS } = await import("./config");
+
+    safeFetchTextMock.mockResolvedValue({ ok: true, text: "x".repeat(MAX_WATCH_PAGE_HTML_CHARS + 1), url: TARGET.normalizedUrl });
+
+    const result = await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(result).toEqual({ status: "error", watchUrl: TARGET.normalizedUrl, reason: "watch_page_too_large" });
+    expect(extractDealPageProductSignalsMock).not.toHaveBeenCalled();
+    expect(loadWatchSnapshotMock).not.toHaveBeenCalled();
+    expect(saveWatchSnapshotMock).not.toHaveBeenCalled();
+    // Same retry-eligible backoff every other error path uses — never a
+    // permanent "not_watchable" reclassification, never a deal-state write.
+    expect(markWatchPageCheckFailedMock).toHaveBeenCalledWith("page-1");
+    expect(markDiscoveredPageNotWatchableMock).not.toHaveBeenCalled();
+  });
+
+  it("a body exactly AT the bound is still processed normally — the bound rejects only what's strictly OVER it", async () => {
+    const { MAX_WATCH_PAGE_HTML_CHARS } = await import("./config");
+    const signals = [signal()];
+
+    safeFetchTextMock.mockResolvedValue({ ok: true, text: "x".repeat(MAX_WATCH_PAGE_HTML_CHARS), url: TARGET.normalizedUrl });
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: null });
+
+    const result = await checkDealWatchPage(CONTEXT, TARGET);
+
+    expect(result.status).toBe("baseline");
+    expect(extractDealPageProductSignalsMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("checkDealWatchPage — hub-CPU-runaway follow-up: bounded phase-timing diagnostics (task item 5)", () => {
+  it("logs one concise [watch-page-phase] line with bounded numeric fields on a normal completion — never the HTML itself", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const signals = [signal()];
+
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: computeProductStateFingerprint(signals) } });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    const phaseLine = consoleLogSpy.mock.calls.map((call) => String(call[0])).find((line) => line.startsWith("[watch-page-phase]"));
+
+    expect(phaseLine).toBeDefined();
+    expect(phaseLine).toContain(`url=${TARGET.normalizedUrl}`);
+    expect(phaseLine).toContain("outcome=unchanged");
+    expect(phaseLine).toContain("fetchMs=");
+    expect(phaseLine).toContain("signalExtractionMs=");
+    expect(phaseLine).toContain("dbMs=");
+    expect(phaseLine).toContain("totalMs=");
+    // Never the raw HTML/fetched body.
+    expect(phaseLine).not.toContain("<html");
+
+    consoleLogSpy.mockRestore();
+  });
+
+  it("logs a [watch-page-phase] line for the oversized-page bail-out too, with omitted downstream phases", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const consoleWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { MAX_WATCH_PAGE_HTML_CHARS } = await import("./config");
+
+    safeFetchTextMock.mockResolvedValue({ ok: true, text: "x".repeat(MAX_WATCH_PAGE_HTML_CHARS + 1), url: TARGET.normalizedUrl });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    const phaseLine = consoleLogSpy.mock.calls.map((call) => String(call[0])).find((line) => line.startsWith("[watch-page-phase]"));
+
+    expect(phaseLine).toBeDefined();
+    expect(phaseLine).toContain("outcome=error");
+    expect(phaseLine).toContain("signalExtractionMs=-");
+
+    // Bounded metadata only — url/lengths/reason — never the fetched text.
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      "[watcher] watch page exceeds safe processing bound",
+      expect.objectContaining({ url: TARGET.normalizedUrl, contentLength: MAX_WATCH_PAGE_HTML_CHARS + 1, reason: "watch_page_too_large" })
+    );
+    const warnPayload = consoleWarnSpy.mock.calls[0][1] as Record<string, unknown>;
+
+    expect(JSON.stringify(warnPayload)).not.toContain("x".repeat(100));
+
+    consoleLogSpy.mockRestore();
+    consoleWarnSpy.mockRestore();
+  });
+});

@@ -34,7 +34,6 @@ import { isWithinSourceScope, normalizeCandidateUrl } from "@/ingestion/adapters
 import {
   extractJsonLdBlocks,
   extractOfferFacts,
-  findJsonLdProductNodes,
   normalizeAvailability,
 } from "@/ingestion/adapters/web-crawl/extract";
 
@@ -103,6 +102,20 @@ function collectProductLikeNodes(root: unknown, out: Array<Record<string, unknow
   }
 }
 
+/**
+ * Hub-CPU-runaway follow-up: this used to ALSO call extract.ts's own
+ * findJsonLdProductNodes(html) and concatenate its results — a second,
+ * fully redundant full-document scan (extractJsonLdBlocks' own regex over
+ * the SAME html) plus a second JSON.parse of every block, purely to find
+ * "bare" (non-ItemList-wrapped) Product nodes. collectProductLikeNodes
+ * above is already a strict superset of that: it recurses into arrays and
+ * `@graph` exactly like findJsonLdProductNodes' own collectJsonLdNodes
+ * does, checks the SAME hasSchemaType(node, "Product") on every node it
+ * visits, and ADDITIONALLY unwraps `ItemList.itemListElement` — so every
+ * node the removed call could have found, this one already finds too, from
+ * the SAME single parse of the SAME blocks. Zero change in which products
+ * are discovered; one entire redundant document scan removed.
+ */
 function findAllProductLikeNodes(html: string): Array<Record<string, unknown>> {
   const nodes: Array<Record<string, unknown>> = [];
 
@@ -114,13 +127,7 @@ function findAllProductLikeNodes(html: string): Array<Record<string, unknown>> {
     }
   }
 
-  // findJsonLdProductNodes already independently finds bare (non-ItemList,
-  // non-@graph-nested-under-ItemList) Product blocks — reused verbatim so
-  // the common "one Product JSON-LD block per card" pattern goes through
-  // the SAME code path extract.ts's own single-product strategy trusts,
-  // rather than being re-derived here. Deduplication happens naturally
-  // below (by resolved URL), so a node found by both paths is harmless.
-  return [...nodes, ...findJsonLdProductNodes(html)];
+  return nodes;
 }
 
 function offerUrl(offersRaw: unknown): string | null {
