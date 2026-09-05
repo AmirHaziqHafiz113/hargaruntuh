@@ -116,6 +116,25 @@ export const MAX_ANCHOR_BODY_CHARS = 4000;
 export const MAX_WATCH_PAGE_HTML_CHARS = 1_500_000;
 
 /**
+ * Product-detail CPU-runaway follow-up: an INDEPENDENT safety ceiling for a
+ * single product-DETAIL page fetch (inspect-candidate.ts), deliberately NOT
+ * reused from MAX_WATCH_PAGE_HTML_CHARS above (a hub page and a product
+ * page have different legitimate size profiles and different extraction
+ * costs) — on top of (never a replacement for)
+ * DEFAULT_DISCOVERY_LIMITS.maxResponseBytes's own fetch-time byte cap
+ * (2 MiB). Production evidence: a periodic-recheck-triggered detail fetch
+ * of a product page exceeded Worker CPU AFTER its hub-page check had
+ * already completed cleanly, once the retailer's own product-detail markup
+ * grew (a sitewide promotional campaign added more/larger embedded script
+ * content). A detail page over this bound is never extracted at all —
+ * inspectCandidateProductPage() returns null exactly as it already does for
+ * any other unusable/unfetchable page (see that module's own doc): no
+ * crash, no candidate created, no deal expired, no false price written,
+ * eligible again on a later tick.
+ */
+export const MAX_PRODUCT_DETAIL_HTML_CHARS = 1_800_000;
+
+/**
  * Bounded fallback for a price-hidden deal hub (task: "discount-delta
  * triggering"): a real deal hub like Senheng's /hot-deals/ exposes NO
  * parseable card-local current/reference price at all, only a "-NN%"

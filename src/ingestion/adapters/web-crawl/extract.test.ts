@@ -536,3 +536,76 @@ describe("extractProductFromHtml — imageUrl resolution (production-diagnosis f
     expect(result.item.imageUrl).toBe("https://static.senheng.com.my/img/dryer.jpg");
   });
 });
+
+describe("extractProductFromHtml — product-detail CPU-runaway follow-up: bounded JSON-LD/embedded-JSON script scanning (task item 3/4)", () => {
+  const PAGE_URL = "https://www.senheng.com.my/product/haier-20kg-top-load-washer-inverter/";
+  const CONTEXT = { hostname: "www.senheng.com.my", externalMerchantId: "senheng" };
+
+  it("a page with many script tags (a sitewide promotional-campaign shape: dozens of small inline scripts alongside the real JSON-LD block) still extracts correctly and completes quickly", () => {
+    const campaignScripts = Array.from({ length: 40 }, (_, i) => `<script>window.__campaign${i} = { tier: ${i}, banner: "S-Coin cashback" };</script>`).join("\n");
+    const html = `<!doctype html><html><head>
+<title>Haier 20kg Top Load Washer Inverter</title>
+<script type="application/ld+json">
+{ "@type": "Product", "name": "Haier 20kg Top Load Washer Inverter", "sku": "HAIER-WTL20-INV", "offers": { "@type": "Offer", "priceSpecification": [
+  { "@type": "UnitPriceSpecification", "price": "2199.00", "priceCurrency": "MYR" },
+  { "@type": "UnitPriceSpecification", "price": "2999.00", "priceCurrency": "MYR", "priceType": "https://schema.org/ListPrice" }
+], "availability": "https://schema.org/InStock" } }
+</script>
+${campaignScripts}
+</head><body></body></html>`;
+
+    const startedAt = Date.now();
+    const result = extractProductFromHtml(html, PAGE_URL, CONTEXT);
+    const durationMs = Date.now() - startedAt;
+
+    expect(durationMs).toBeLessThan(1000);
+    expect(result.price.currentPrice).toBe(2199);
+    expect(result.price.referencePrice).toBe(2999);
+    expect(result.price.currentPriceEvidence).toBe("SCHEMA_ORG_PRICE_SPECIFICATION");
+    expect(result.price.referencePriceEvidence).toBe("SCHEMA_ORG_LIST_PRICE");
+  });
+
+  it("a page with many MALFORMED/unclosed <script type=\"application/ld+json\"> tags (no matching </script> for most of them) completes in bounded time instead of scanning to the end of the document for every one — the same class of fix already applied to the watch-page anchor scan", () => {
+    // Deliberately UNCLOSED — no </script> anywhere for these, the worst
+    // case for the PREVIOUS unbounded lazy `[\s\S]*?</script>` pattern.
+    const unclosedScripts = Array.from(
+      { length: 4000 },
+      (_, i) => `<script type="application/ld+json">{ "@type": "Product", "name": "Noise ${i}"`
+    ).join("");
+    const html = `<!doctype html><html><head>
+<title>Haier 20kg Top Load Washer Inverter</title>
+${unclosedScripts}
+<script type="application/ld+json">
+{ "@type": "Product", "name": "Haier 20kg Top Load Washer Inverter", "sku": "HAIER-WTL20-INV", "offers": { "@type": "Offer", "price": "2199.00", "priceCurrency": "MYR", "availability": "https://schema.org/InStock" } }
+</script>
+</head><body></body></html>`;
+
+    const startedAt = Date.now();
+
+    expect(() => extractProductFromHtml(html, PAGE_URL, CONTEXT)).not.toThrow();
+
+    const durationMs = Date.now() - startedAt;
+
+    // Generous CI-safe bound — an O(n^2) unbounded scan over 4000 unclosed
+    // script tags would take orders of magnitude longer than this.
+    expect(durationMs).toBeLessThan(2000);
+  });
+
+  it("a single JSON-LD block far larger than MAX_SCRIPT_BLOCK_CHARS is safely skipped by that one match (never an unbounded scan), while a smaller REAL product block elsewhere on the page is still found", () => {
+    const oversizedBlock = `<script type="application/ld+json">{ "@type": "Product", "name": "${"x".repeat(600_000)}" }</script>`;
+    const html = `<!doctype html><html><head>
+<title>Haier 20kg Top Load Washer Inverter</title>
+${oversizedBlock}
+<script type="application/ld+json">
+{ "@type": "Product", "name": "Haier 20kg Top Load Washer Inverter", "sku": "HAIER-WTL20-INV", "offers": { "@type": "Offer", "price": "2199.00", "priceCurrency": "MYR", "availability": "https://schema.org/InStock" } }
+</script>
+</head><body></body></html>`;
+
+    const startedAt = Date.now();
+    const result = extractProductFromHtml(html, PAGE_URL, CONTEXT);
+    const durationMs = Date.now() - startedAt;
+
+    expect(durationMs).toBeLessThan(1000);
+    expect(result.price.currentPrice).toBe(2199);
+  });
+});

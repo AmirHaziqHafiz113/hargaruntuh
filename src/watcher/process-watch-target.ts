@@ -265,8 +265,59 @@ function tallyFilterRejection(result: ProcessWatchTargetResult, reason: DealFilt
  * every one, since the fingerprint is only knowable after fetching — must
  * preserve that headroom up front.
  */
+/**
+ * Product-detail CPU-runaway follow-up (task item 2) — bounded, production-
+ * safe per-phase timing for ONE product-detail inspection, so a future CPU
+ * incident can be localized from logs alone without needing to reproduce it
+ * live. Never HTML, prompts, secrets, or full AI payloads — bounded numeric
+ * fields and the URL only. `fetchMs`/`extractMs` come from
+ * inspectCandidateProductPage's own optional timing hook (fetch+body-read
+ * combined, since safeFetchText performs both as one inseparable await —
+ * same posture as the watch-page phase-timing's own fetchMs). `persistMs`
+ * intentionally covers the WHOLE createVerifiedWebsiteDealCandidate() call
+ * (factual persistence, AI-eligibility check, verifier prompt
+ * serialization, the real DealVerifier network call, and any resulting
+ * candidate/active deal write) as one combined span — that function has its
+ * own extensive, independently maintained test suite; splitting its
+ * internals into separately timed sub-phases was judged not worth the added
+ * coupling/risk, especially since none of those sub-steps do the kind of
+ * whole-document regex work this follow-up's own audit found to be the
+ * actual CPU risk (see extract.ts's own MAX_SCRIPT_BLOCK_CHARS doc) —
+ * `verifierPrepMs`/`verifierCallMs`/`candidateWriteMs` are therefore logged
+ * as "-" (folded into persistMs) rather than fabricating false precision.
+ * `bodyReadMs` is likewise always "-" (folded into fetchMs) for the same
+ * reason. Fields never reached because of an earlier return are "-".
+ */
+interface ProductDetailPhaseTimings {
+  fetchMs?: number;
+  extractMs?: number;
+  filterMs?: number;
+  persistMs?: number;
+}
+
+/**
+ * Periodic-recheck-selection-proof follow-up (task item 5): `selection`
+ * distinguishes a delta-triggered URL (task 7A/7B/7C — new/price-changed/
+ * discount-changed on the hub page RIGHT NOW) from a periodic-recheck URL
+ * (this hub's own rotating subset, selectPeriodicRecheckCandidates) — proven
+ * directly in the log, from the SAME call site that actually selected this
+ * URL, never inferred from `discovered_pages`/`listings` state afterward.
+ */
+function logProductDetailPhaseTimings(
+  url: string,
+  selection: "delta" | "periodic",
+  outcome: string,
+  timings: ProductDetailPhaseTimings,
+  totalMs: number
+): void {
+  console.log(
+    `[product-detail-phase] url=${url} selection=${selection} outcome=${outcome} fetchMs=${timings.fetchMs ?? "-"} bodyReadMs=- extractMs=${timings.extractMs ?? "-"} persistMs=${timings.persistMs ?? "-"} filterMs=${timings.filterMs ?? "-"} verifierPrepMs=- verifierCallMs=- candidateWriteMs=- totalMs=${totalMs}`
+  );
+}
+
 async function inspectFilterVerifyAndCreate(
   url: string,
+  selection: "delta" | "periodic",
   context: DealWatchRetailerContext,
   watchUrl: string,
   verifier: DealVerifier,
@@ -279,17 +330,30 @@ async function inspectFilterVerifyAndCreate(
   preCallExitBudget: DebugSampleBudget,
   expensiveWorkBudget: ExpensiveEvaluationBudget
 ): Promise<void> {
+  const startedAt = Date.now();
+  const timings: ProductDetailPhaseTimings = {};
+
+  function finish(outcome: string): void {
+    logProductDetailPhaseTimings(url, selection, outcome, timings, Date.now() - startedAt);
+  }
+
   if (!detailInspectionBudget.canInspectActionable()) {
     result.detailInspectionsDeferred += 1;
+    finish("deferred_budget");
 
     return;
   }
 
   detailInspectionBudget.recordInspection();
 
-  const candidate = await inspectCandidateProductPage(url, context, watchUrl);
+  const candidate = await inspectCandidateProductPage(url, context, watchUrl, (fetchTimings) => {
+    timings.fetchMs = fetchTimings.fetchMs;
+    timings.extractMs = fetchTimings.extractMs;
+  });
 
   if (!candidate) {
+    finish("no_candidate");
+
     return;
   }
 
@@ -304,12 +368,15 @@ async function inspectFilterVerifyAndCreate(
 
   result.candidatesInspected += 1;
 
+  const filterStartedAt = Date.now();
   const filter = passesCheapDealFilter({
     currentPrice: candidate.currentPrice,
     referencePrice: candidate.referencePrice,
     previousObservedPrice,
     availability: candidate.availability,
   });
+
+  timings.filterMs = Date.now() - filterStartedAt;
 
   if (!filter.passes) {
     result.candidatesFilteredOut += 1;
@@ -342,6 +409,8 @@ async function inspectFilterVerifyAndCreate(
       result.dealsExpired += 1;
     }
 
+    finish("filtered_out");
+
     return;
   }
 
@@ -362,6 +431,7 @@ async function inspectFilterVerifyAndCreate(
   // src/deals/ai-verification-state.ts's own doc). EVERY filter-passing
   // candidate reaches it now; the returned status says whether a real AI
   // call happened, was skipped, was deferred, or never got that far at all.
+  const persistStartedAt = Date.now();
   const outcome = await createVerifiedWebsiteDealCandidate({
     candidate,
     context,
@@ -376,6 +446,9 @@ async function inspectFilterVerifyAndCreate(
     preCallExitBudget,
     expensiveWorkBudget,
   });
+
+  timings.persistMs = Date.now() - persistStartedAt;
+  finish(outcome.status);
 
   switch (outcome.status) {
     case "candidate_upserted":
@@ -518,6 +591,7 @@ export async function processOneWatchTarget(
     deltaUrls.add(url);
     await inspectFilterVerifyAndCreate(
       url,
+      "delta",
       context,
       checkResult.watchUrl,
       verifier,
@@ -536,6 +610,7 @@ export async function processOneWatchTarget(
     result.periodicRechecks += 1;
     await inspectFilterVerifyAndCreate(
       candidate.url,
+      "periodic",
       context,
       checkResult.watchUrl,
       verifier,

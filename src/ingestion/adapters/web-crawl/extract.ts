@@ -598,7 +598,33 @@ interface StrategyFacts {
 // Strategy 1: JSON-LD Product
 // -----------------------------------------------------------------------------
 
-const JSON_LD_SCRIPT_PATTERN = /<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+/**
+ * Product-detail CPU-runaway follow-up (production: periodic-recheck-
+ * triggered detail fetches of a product page whose retailer added a large
+ * sitewide promotional campaign — e.g. Senheng's "S-Coin cashback" banners —
+ * exceeded Worker CPU AFTER the hub-page check itself had already completed
+ * cleanly). This module deliberately never truncates the DOCUMENT for
+ * JSON-LD/embedded-JSON scanning (see MAX_FALLBACK_SCAN_LENGTH's own doc:
+ * structured data can legitimately appear anywhere in the page) — but the
+ * REGEX ITSELF must still be bounded, the same way the watch-page hub
+ * anchor scan (card-local-facts.ts) was bounded: an unbounded lazy
+ * `[\s\S]*?` capture can scan arbitrarily far into the remaining document
+ * whenever a nearby `</script>` is missing/distant (a malformed or
+ * unusually large injected script), and an unbounded loop can keep
+ * re-attempting for every such occurrence. MAX_SCRIPT_BLOCK_CHARS bounds
+ * how far a single match may scan looking for its own closing tag;
+ * MAX_SCRIPT_BLOCKS_SCANNED bounds the total number of blocks one page
+ * fetch will ever collect — both comfortably above any legitimate real
+ * product page's own JSON-LD/embedded-JSON usage (a handful of blocks,
+ * typically well under a few hundred KB each).
+ */
+const MAX_SCRIPT_BLOCK_CHARS = 500_000;
+const MAX_SCRIPT_BLOCKS_SCANNED = 50;
+
+const JSON_LD_SCRIPT_PATTERN = new RegExp(
+  `<script\\b[^>]*\\btype\\s*=\\s*["']application\\/ld\\+json["'][^>]*>([\\s\\S]{0,${MAX_SCRIPT_BLOCK_CHARS}}?)<\\/script>`,
+  "gi"
+);
 
 /**
  * Exported for reuse by src/watcher/product-card-extractor.ts, which needs
@@ -611,10 +637,12 @@ const JSON_LD_SCRIPT_PATTERN = /<script\b[^>]*\btype\s*=\s*["']application\/ld\+
 export function extractJsonLdBlocks(html: string): string[] {
   const blocks: string[] = [];
   let match: RegExpExecArray | null;
+  let attempts = 0;
 
   JSON_LD_SCRIPT_PATTERN.lastIndex = 0;
 
-  while ((match = JSON_LD_SCRIPT_PATTERN.exec(html)) !== null) {
+  while (attempts < MAX_SCRIPT_BLOCKS_SCANNED && (match = JSON_LD_SCRIPT_PATTERN.exec(html)) !== null) {
+    attempts += 1;
     blocks.push(match[1]);
   }
 
@@ -1012,15 +1040,21 @@ function gatherMetaFacts(html: string): StrategyFacts | null {
 // keys (title/name + price/sku) — no platform name anywhere.
 // -----------------------------------------------------------------------------
 
-const EMBEDDED_JSON_SCRIPT_PATTERN = /<script\b[^>]*\btype\s*=\s*["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
+/** Product-detail CPU-runaway follow-up — see JSON_LD_SCRIPT_PATTERN's own doc; the SAME bounded-capture/bounded-attempt-count fix applied here. */
+const EMBEDDED_JSON_SCRIPT_PATTERN = new RegExp(
+  `<script\\b[^>]*\\btype\\s*=\\s*["']application\\/json["'][^>]*>([\\s\\S]{0,${MAX_SCRIPT_BLOCK_CHARS}}?)<\\/script>`,
+  "gi"
+);
 
 function extractEmbeddedJsonBlocks(html: string): string[] {
   const blocks: string[] = [];
   let match: RegExpExecArray | null;
+  let attempts = 0;
 
   EMBEDDED_JSON_SCRIPT_PATTERN.lastIndex = 0;
 
-  while ((match = EMBEDDED_JSON_SCRIPT_PATTERN.exec(html)) !== null) {
+  while (attempts < MAX_SCRIPT_BLOCKS_SCANNED && (match = EMBEDDED_JSON_SCRIPT_PATTERN.exec(html)) !== null) {
+    attempts += 1;
     blocks.push(match[1]);
   }
 

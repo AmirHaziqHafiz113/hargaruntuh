@@ -22,23 +22,44 @@ import { safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/
 import { normalizeRetailerCatalogItem } from "@/ingestion/adapters/web-crawl/normalize";
 import { validateListing } from "@/ingestion/validation";
 
+import { MAX_PRODUCT_DETAIL_HTML_CHARS } from "./config";
 import type { DealWatchRetailerContext, WatchProductCandidate } from "./types";
 
 /**
- * Returns `null` when the page could not be fetched at all, or when
- * extraction found no meaningful product evidence (`confirmation.outcome
- * === "not_product"`) — never a thrown error. A confirmed/probable
- * product with NO observable price still returns a candidate (with
- * `currentPrice`/`referencePrice`/`listing` all null) — deal-filter.ts is
- * what actually decides whether a candidate is worth pursuing further,
- * this function's only job is honest extraction.
+ * Product-detail CPU-runaway follow-up (production-safe phase-timing
+ * diagnostic, task item 2) — bounded numeric fields only, never HTML/
+ * prompts/secrets. `fetchMs` covers the network fetch AND the streamed
+ * body read together (safeFetchText performs both as one inseparable
+ * await, same posture as the watch-page phase-timing's own `fetchMs`
+ * doc); `extractMs` is measured separately since it is the actual
+ * synchronous CPU-bound step this follow-up exists to isolate. Optional,
+ * additive — every existing caller/test that never passes a callback here
+ * keeps identical behavior.
+ */
+export interface DetailFetchTimings {
+  fetchMs: number;
+  extractMs: number;
+}
+
+/**
+ * Returns `null` when the page could not be fetched at all, when it exceeds
+ * MAX_PRODUCT_DETAIL_HTML_CHARS (see that constant's own doc — a safe,
+ * retryable bail-out, never a crash), or when extraction found no
+ * meaningful product evidence (`confirmation.outcome === "not_product"`) —
+ * never a thrown error. A confirmed/probable product with NO observable
+ * price still returns a candidate (with `currentPrice`/`referencePrice`/
+ * `listing` all null) — deal-filter.ts is what actually decides whether a
+ * candidate is worth pursuing further, this function's only job is honest
+ * extraction.
  */
 export async function inspectCandidateProductPage(
   url: string,
   context: DealWatchRetailerContext,
-  provenanceWatchUrl: string
+  provenanceWatchUrl: string,
+  onTiming?: (timings: DetailFetchTimings) => void
 ): Promise<WatchProductCandidate | null> {
   const budget: FetchBudget = { remaining: 1 };
+  const fetchStartedAt = Date.now();
 
   const fetchResult = await safeFetchText({
     url,
@@ -50,16 +71,38 @@ export async function inspectCandidateProductPage(
     maxResponseBytes: DEFAULT_DISCOVERY_LIMITS.maxResponseBytes,
   });
 
+  const fetchMs = Date.now() - fetchStartedAt;
+
   if (!fetchResult.ok) {
+    onTiming?.({ fetchMs, extractMs: 0 });
+
     return null;
   }
+
+  if (fetchResult.text.length > MAX_PRODUCT_DETAIL_HTML_CHARS) {
+    console.warn("[watcher] product detail page exceeds safe processing bound", {
+      url,
+      contentLength: fetchResult.text.length,
+      maxChars: MAX_PRODUCT_DETAIL_HTML_CHARS,
+      reason: "product_detail_too_large",
+    });
+    onTiming?.({ fetchMs, extractMs: 0 });
+
+    return null;
+  }
+
+  const extractStartedAt = Date.now();
 
   const { item, confirmation, price, priceSignals } = extractProductFromHtml(fetchResult.text, url, {
     hostname: context.hostname,
     externalMerchantId: context.externalMerchantId,
   });
 
+  const extractMs = Date.now() - extractStartedAt;
+
   if (confirmation.outcome === "not_product") {
+    onTiming?.({ fetchMs, extractMs });
+
     return null;
   }
 
@@ -79,6 +122,8 @@ export async function inspectCandidateProductPage(
       }
     }
   }
+
+  onTiming?.({ fetchMs, extractMs });
 
   return {
     externalProductId: item.externalProductId,

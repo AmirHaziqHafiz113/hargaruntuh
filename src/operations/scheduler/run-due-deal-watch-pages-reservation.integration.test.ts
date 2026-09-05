@@ -526,7 +526,7 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     // purely because 17 < 19: no detail fetch, no wasted subrequest, no
     // lost opportunity that could have been avoided.
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/hub-1/oldest", expect.anything(), expect.anything());
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/hub-1/oldest", expect.anything(), expect.anything(), expect.any(Function));
     expect(scheduledBudget.used).toBe(RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR + WATCH_PAGE_CHECK_RESERVATION + PRODUCT_DETAIL_FETCH_RESERVATION);
     expect(scheduledBudget.remaining).toBe(17);
     expect(result.summary.detailInspectionsDeferred).toBe(1);
@@ -607,7 +607,7 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     // sufficient grounds to settle for less than the full actionable
     // headroom, since the fetch itself could reveal a changed fingerprint.
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(firstUrl, expect.anything(), expect.anything());
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(firstUrl, expect.anything(), expect.anything(), expect.any(Function));
     expect(result.summary.detailInspectionsDeferred).toBe(1);
     expect(result.summary.aiVerifierCalls).toBe(0);
     expect(scheduledBudget.remaining).toBe(15);
@@ -665,7 +665,7 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, expect.anything(), expect.anything());
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, expect.anything(), expect.anything(), expect.any(Function));
     expect(result.summary.detailInspectionsDeferred).toBe(0);
     // Fetched, but never called DealVerifier — the SAME fingerprint is
     // still inside its own known cooldown (retry_deferred), exactly as the
@@ -769,7 +769,7 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     // not enough for B or C's own required 19, so NEITHER is fetched this
     // tick.
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(aUrl, expect.anything(), expect.anything());
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(aUrl, expect.anything(), expect.anything(), expect.any(Function));
     expect(tick1.summary.aiVerifierCalls).toBe(0);
     expect(tick1.summary.aiVerifierRetryDeferred).toBe(1);
     expect(tick1.summary.detailInspectionsDeferred).toBe(2);
@@ -811,7 +811,7 @@ describe("runDueDealWatchPages — scarce-capacity refinement follow-up: periodi
     expect(tick2.status).toBe("ok");
     if (tick2.status !== "ok") return;
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(bUrl, expect.anything(), expect.anything());
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(bUrl, expect.anything(), expect.anything(), expect.any(Function));
     expect(tick2.summary.aiVerifierCalls).toBe(1);
     expect(tick2.summary.dealCandidatesCreated).toBe(1);
   });

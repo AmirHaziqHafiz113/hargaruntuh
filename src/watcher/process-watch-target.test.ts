@@ -147,7 +147,7 @@ describe("processOneWatchTarget — discount change triggers detail-page inspect
 
     await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
 
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, CONTEXT, WATCH_URL, expect.any(Function));
   });
 
   it("discount alone cannot create a candidate — the DETAIL PAGE's own price is what decides, never the card discount badge", async () => {
@@ -465,7 +465,7 @@ describe("processOneWatchTarget — bounded periodic recheck (task item 4)", () 
 
     expect(loadDealHubProductRecheckCandidatesMock).toHaveBeenCalledWith("source-1", WATCH_URL);
     expect(result.periodicRechecks).toBe(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/a", CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/a", CONTEXT, WATCH_URL, expect.any(Function));
   });
 
   it("is bounded to MAX_DEAL_PRODUCT_RECHECKS_PER_TICK (3) even with many eligible candidates", async () => {
@@ -490,9 +490,9 @@ describe("processOneWatchTarget — bounded periodic recheck (task item 4)", () 
 
     await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
 
-    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(1, "https://www.example.com/product/priority", CONTEXT, WATCH_URL);
-    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(2, "https://www.example.com/product/high", CONTEXT, WATCH_URL);
-    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(3, "https://www.example.com/product/low", CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(1, "https://www.example.com/product/priority", CONTEXT, WATCH_URL, expect.any(Function));
+    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(2, "https://www.example.com/product/high", CONTEXT, WATCH_URL, expect.any(Function));
+    expect(inspectCandidateProductPageMock).toHaveBeenNthCalledWith(3, "https://www.example.com/product/low", CONTEXT, WATCH_URL, expect.any(Function));
   });
 
   it("never double-inspects a url already inspected via an explicit delta this same tick", async () => {
@@ -552,7 +552,7 @@ describe("processOneWatchTarget — periodic recheck AI-scheduling prioritizatio
     );
 
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/c", CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/c", CONTEXT, WATCH_URL, expect.any(Function));
     expect(createVerifiedWebsiteDealCandidateMock).toHaveBeenCalledTimes(1);
     expect(result.aiVerifierCalls).toBe(1);
     expect(result.dealCandidatesCreated).toBe(1);
@@ -576,7 +576,7 @@ describe("processOneWatchTarget — periodic recheck AI-scheduling prioritizatio
     await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, undefined, undefined, detailInspectionBudget);
 
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/retry-due", CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/retry-due", CONTEXT, WATCH_URL, expect.any(Function));
   });
 
   it("active/candidate truth-refresh with a currently-due retry still wins its scarce slot over an ordinary never-verified product", async () => {
@@ -595,7 +595,7 @@ describe("processOneWatchTarget — periodic recheck AI-scheduling prioritizatio
     await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, undefined, undefined, detailInspectionBudget);
 
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/active-deal", CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/active-deal", CONTEXT, WATCH_URL, expect.any(Function));
   });
 
   it("scarce-capacity refinement follow-up: an active/candidate deal with a KNOWN FUTURE cooldown no longer monopolizes the scarce slot — an ordinary never-verified product is inspected first instead, the truth-refresh candidate deferred (never dropped) for a later tick", async () => {
@@ -614,7 +614,7 @@ describe("processOneWatchTarget — periodic recheck AI-scheduling prioritizatio
     const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, undefined, undefined, detailInspectionBudget);
 
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/ordinary", CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/ordinary", CONTEXT, WATCH_URL, expect.any(Function));
     // The active-deal truth-refresh candidate was selected (periodicRechecks
     // counts BOTH) but never fetched this tick — deferred, not lost.
     expect(result.periodicRechecks).toBe(2);
@@ -642,7 +642,7 @@ describe("processOneWatchTarget — periodic recheck AI-scheduling prioritizatio
 
     const result = await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
 
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, CONTEXT, WATCH_URL);
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, CONTEXT, WATCH_URL, expect.any(Function));
     // Reaching createVerifiedWebsiteDealCandidate() at all means the
     // (unchanged, already-tested) fingerprint/cooldown bypass logic inside
     // it is what decides eligibility post-fetch — never this periodic
@@ -888,28 +888,110 @@ describe("processOneWatchTarget — bounded per-tick detail-inspection work budg
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(6);
     // All 5 delta URLs got their slot first (changed/new priority).
     for (const url of deltaUrls) {
-      expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, CONTEXT, WATCH_URL);
+      expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(url, CONTEXT, WATCH_URL, expect.any(Function));
     }
     // The ONE remaining slot went to the active/candidate-status periodic
     // candidate, never an ordinary cold periodic one.
     expect(inspectCandidateProductPageMock).toHaveBeenCalledWith(
       "https://www.example.com/product/periodic-priority",
       CONTEXT,
-      WATCH_URL
+      WATCH_URL,
+      expect.any(Function)
     );
     expect(inspectCandidateProductPageMock).not.toHaveBeenCalledWith(
       "https://www.example.com/product/periodic-normal-1",
       CONTEXT,
-      WATCH_URL
+      WATCH_URL,
+      expect.any(Function)
     );
     expect(inspectCandidateProductPageMock).not.toHaveBeenCalledWith(
       "https://www.example.com/product/periodic-normal-2",
       CONTEXT,
-      WATCH_URL
+      WATCH_URL,
+      expect.any(Function)
     );
 
     // The 2 remaining periodic candidates are deferred, never lost.
     expect(result.detailInspectionsDeferred).toBe(2);
     expect(result.candidatesInspected).toBe(6);
+  });
+});
+
+describe("processOneWatchTarget — product-detail CPU-runaway follow-up: [product-detail-phase] diagnostics prove periodic vs. delta selection (task item 2/5)", () => {
+  it("logs selection=periodic for a periodic-recheck candidate — proving IN THE EXECUTION PATH that it was actually selected, never inferred from DB state afterward", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 1 });
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([recheckCandidate("https://www.example.com/product/haier-20kg-top-load-washer-inverter/")]);
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ productUrl: "https://www.example.com/product/haier-20kg-top-load-washer-inverter/" }));
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    const phaseLine = consoleLogSpy.mock.calls.map((call) => String(call[0])).find((line) => line.startsWith("[product-detail-phase]"));
+
+    expect(phaseLine).toBeDefined();
+    expect(phaseLine).toContain("url=https://www.example.com/product/haier-20kg-top-load-washer-inverter/");
+    expect(phaseLine).toContain("selection=periodic");
+    expect(phaseLine).toContain("fetchMs=");
+    expect(phaseLine).toContain("extractMs=");
+    expect(phaseLine).toContain("filterMs=");
+    expect(phaseLine).toContain("persistMs=");
+    expect(phaseLine).toContain("totalMs=");
+    // Never the raw HTML/prompt/AI payload.
+    expect(phaseLine).not.toContain("<html");
+
+    consoleLogSpy.mockRestore();
+  });
+
+  it("logs selection=delta for a delta-triggered candidate, distinguishing it from a periodic one", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const url = "https://www.example.com/product/samsung-tv";
+
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: [url],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ productUrl: url }));
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    const phaseLine = consoleLogSpy.mock.calls.map((call) => String(call[0])).find((line) => line.startsWith("[product-detail-phase]"));
+
+    expect(phaseLine).toBeDefined();
+    expect(phaseLine).toContain("selection=delta");
+
+    consoleLogSpy.mockRestore();
+  });
+
+  it("logs a [product-detail-phase] line with omitted downstream phases when the shared detail budget defers the candidate before any fetch", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const url = "https://www.example.com/product/samsung-tv";
+
+    checkDealWatchPageMock.mockResolvedValue({
+      status: "changed",
+      watchUrl: WATCH_URL,
+      productsSeen: 1,
+      newUrls: [url],
+      priceChangedUrls: [],
+      discountChangedUrls: [],
+      removedUrls: [],
+    });
+    const exhaustedBudget = createDetailInspectionBudget(0);
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, undefined, undefined, exhaustedBudget);
+
+    const phaseLine = consoleLogSpy.mock.calls.map((call) => String(call[0])).find((line) => line.startsWith("[product-detail-phase]"));
+
+    expect(phaseLine).toBeDefined();
+    expect(phaseLine).toContain("outcome=deferred_budget");
+    expect(phaseLine).toContain("fetchMs=-");
+    expect(inspectCandidateProductPageMock).not.toHaveBeenCalled();
+
+    consoleLogSpy.mockRestore();
   });
 });
