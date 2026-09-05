@@ -525,3 +525,124 @@ describe("checkDealWatchPage — hub-CPU-runaway follow-up: bounded phase-timing
     consoleWarnSpy.mockRestore();
   });
 });
+
+describe("checkDealWatchPage — hub-CPU-runaway follow-up: [watch-page-step] breadcrumbs (task item 3) — locate a mid-function kill that the completion log can never see", () => {
+  it("logs fetch_start/fetch_done/extract_start/extract_done/fingerprint_done/db_start/db_done, in order, with bounded metadata only, never HTML", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const signals = [signal()];
+
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: computeProductStateFingerprint(signals) } });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    const stepLines = consoleLogSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith("[watch-page-step]"));
+    const steps = stepLines.map((line) => line.match(/step=(\S+)/)?.[1]);
+
+    expect(steps).toEqual(["fetch_start", "fetch_done", "extract_start", "extract_done", "fingerprint_done", "db_start", "db_done"]);
+    expect(stepLines.every((line) => line.includes(`url=${TARGET.normalizedUrl}`))).toBe(true);
+    expect(stepLines.some((line) => line.includes("<html"))).toBe(false);
+    expect(stepLines.find((line) => line.includes("step=fetch_done"))).toContain("contentLength=");
+    expect(stepLines.find((line) => line.includes("step=extract_done"))).toContain("productsSeen=1");
+
+    consoleLogSpy.mockRestore();
+  });
+
+  it("only fetch_start appears when the fetch itself fails — proving the LAST breadcrumb pinpoints exactly where execution stopped", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    safeFetchTextMock.mockResolvedValue({ ok: false, reason: "timeout" });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    const steps = consoleLogSpy.mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.startsWith("[watch-page-step]"))
+      .map((line) => line.match(/step=(\S+)/)?.[1]);
+
+    expect(steps).toEqual(["fetch_start"]);
+
+    consoleLogSpy.mockRestore();
+  });
+
+  it("stops after fetch_done (never reaching extract_start) when the oversized-page bound rejects the body", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { MAX_WATCH_PAGE_HTML_CHARS } = await import("./config");
+
+    safeFetchTextMock.mockResolvedValue({ ok: true, text: "x".repeat(MAX_WATCH_PAGE_HTML_CHARS + 1), url: TARGET.normalizedUrl });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    const steps = consoleLogSpy.mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.startsWith("[watch-page-step]"))
+      .map((line) => line.match(/step=(\S+)/)?.[1]);
+
+    expect(steps).toEqual(["fetch_start", "fetch_done"]);
+    expect(extractDealPageProductSignalsMock).not.toHaveBeenCalled();
+
+    consoleLogSpy.mockRestore();
+  });
+});
+
+describe("checkDealWatchPage — hub-CPU-runaway follow-up: production-shape regression (Haier Impian Merdeka Promotion 2026 hub, task item 6)", () => {
+  // Uses this test file's own CONTEXT.hostname ("www.example.com") so
+  // scope-checking behaves exactly as a real, in-scope hub check would —
+  // the "Haier Impian Merdeka Promotion 2026" naming (production's own
+  // exact page) is preserved in the path/title/content for realism.
+  const MERDEKA_HUB_URL = "https://www.example.com/haier-impian-merdeka-promotion-2026/";
+
+  it("a noisy, real-shaped promotional hub (many product cards, duplicate links, discount badges, many unrelated nav/script/campaign-banner noise) completes checkDealWatchPage() in bounded time with a normal outcome — no runaway regex, no false state writes", async () => {
+    // Uses the REAL extraction pipeline (bypassing this file's own mock of
+    // ./product-card-extractor) so this test genuinely exercises the bounded
+    // regex fixes end to end, not just a mocked pass-through.
+    const real = await vi.importActual<typeof import("./product-card-extractor")>("./product-card-extractor");
+
+    extractDealPageProductSignalsMock.mockImplementation(real.extractDealPageProductSignals);
+
+    const productCards = Array.from(
+      { length: 40 },
+      (_, i) => `<li class="product">
+  <a href="/product/haier-appliance-${i}/"><span class="onsale">-${10 + (i % 60)}%</span><img src="/img${i}.jpg"></a>
+  <h2><a href="/product/haier-appliance-${i}/">Haier Appliance ${i}</a></h2>
+  <span class="price"><del>RM ${(i + 1) * 100}.00</del> <ins>RM ${i * 80}.00</ins></span>
+</li>
+<li class="product"><a href="/product/haier-appliance-${i}/">Haier Appliance ${i} (also featured)</a></li>`
+    ).join("\n");
+
+    const campaignScripts = Array.from(
+      { length: 30 },
+      (_, i) => `<script>window.__merdeka${i} = { banner: "Impian Merdeka 2026", tier: ${i} };</script>`
+    ).join("\n");
+
+    const navNoise = Array.from({ length: 400 }, (_, i) => `<a href="/promo/related-${i}/">Related Merdeka deal ${i}</a>`).join("\n");
+
+    const html = `<!doctype html><html><head>
+<title>Haier Impian Merdeka Promotion 2026</title>
+${campaignScripts}
+</head><body>
+<div class="hero-banner">Impian Merdeka 2026 — up to 70% off Haier home appliances!</div>
+<ul class="products">
+${productCards}
+</ul>
+${navNoise}
+</body></html>`;
+
+    safeFetchTextMock.mockResolvedValue({ ok: true, text: html, url: MERDEKA_HUB_URL });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: null });
+
+    const merdekaTarget = { discoveredPageId: "page-merdeka", url: MERDEKA_HUB_URL, normalizedUrl: MERDEKA_HUB_URL };
+
+    const startedAt = Date.now();
+    const result = await checkDealWatchPage(CONTEXT, merdekaTarget);
+    const durationMs = Date.now() - startedAt;
+
+    // Generous CI-safe bound — a real regression here would take orders of
+    // magnitude longer (seconds to minutes), not milliseconds.
+    expect(durationMs).toBeLessThan(3000);
+    expect(["baseline", "changed", "unchanged"]).toContain(result.status);
+    if (result.status === "baseline") {
+      expect(result.productsSeen).toBeGreaterThan(0);
+    }
+  });
+});

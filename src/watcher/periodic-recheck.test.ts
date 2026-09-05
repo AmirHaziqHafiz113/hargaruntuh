@@ -69,7 +69,7 @@ describe("selectPeriodicRecheckCandidates — top priority: active/candidate dea
     expect(selected[0].url).toBe("https://www.example.com/product/has-deal");
   });
 
-  it("deal-status truth-refresh outranks discount and AI-scheduling tier WHEN the active/candidate deal is itself currently AI-unblocked", () => {
+  it("starvation-safe rotation follow-up: hasPriorityDealStatus no longer outranks a LOWER (more urgent) AI-scheduling tier — never-verified (tier 2) is tried before an active/candidate deal that is merely retry-due (tier 3), regardless of discount or deal status", () => {
     const candidates = [
       candidate({ url: "https://www.example.com/product/bigger-discount-never-verified", discountPercent: 40, hasPriorityDealStatus: false, aiVerification: null }),
       candidate({
@@ -82,7 +82,36 @@ describe("selectPeriodicRecheckCandidates — top priority: active/candidate dea
 
     const selected = selectPeriodicRecheckCandidates(candidates, 1, NOW);
 
-    expect(selected[0].url).toBe("https://www.example.com/product/has-deal-retry-due");
+    expect(selected[0].url).toBe("https://www.example.com/product/bigger-discount-never-verified");
+  });
+
+  it("production starvation regression (PROVEN in production — Midea vs. Haier): hasPriorityDealStatus no longer grants a permanent top rank within the SAME tier either — age (lastObservedAt) decides, so a repeatedly-unchanged active/candidate deal cannot monopolize the slot forever while an older, ordinary product in the SAME tier is starved", () => {
+    const candidates = [
+      // "Midea": stable active/candidate deal, VERIFIED-unblocked (tier 4),
+      // JUST refreshed — the exact repeating production shape.
+      candidate({
+        url: "https://www.senheng.com.my/product/midea-10kg-8kg-washer-dryer-inverter/",
+        discountPercent: 30,
+        hasPriorityDealStatus: true,
+        lastObservedAt: NOW.toISOString(),
+        aiVerification: aiState({ verdict: "VERIFIED", nextEligibleAt: null }),
+      }),
+      // "Haier": ordinary, ALSO VERIFIED-unblocked (SAME tier 4), but far
+      // older and no deal — under the OLD code this could never even be
+      // compared against Midea's own age because Midea's hasPriorityDealStatus
+      // forced it into a separate, always-lower rank number.
+      candidate({
+        url: "https://www.senheng.com.my/product/haier-20kg-top-load-washer-inverter/",
+        discountPercent: 15,
+        hasPriorityDealStatus: false,
+        lastObservedAt: "2020-01-01T00:00:00.000Z",
+        aiVerification: aiState({ verdict: "VERIFIED", nextEligibleAt: null }),
+      }),
+    ];
+
+    const selected = selectPeriodicRecheckCandidates(candidates, 1, NOW);
+
+    expect(selected[0].url).toBe("https://www.senheng.com.my/product/haier-20kg-top-load-washer-inverter/");
   });
 
   it("scarce-capacity refinement follow-up: an active/candidate deal with a KNOWN FUTURE cooldown no longer monopolizes the top slot — an ordinary, currently-actionable (never-verified) product is tried first instead", () => {
@@ -329,6 +358,39 @@ describe("selectPeriodicRecheckCandidates — deterministic rotation (task's own
     const secondTick = selectPeriodicRecheckCandidates(afterRecheck, 1);
 
     expect(secondTick[0].url).toBe("https://www.example.com/product/b");
+  });
+
+  it("exact production regression test (task item 5): A (Midea), B (Haier), C (another washer) on one hub, budget allows only ONE detail inspection per tick — B must win tick 2, C must eventually win, no permanent starvation of any of them", () => {
+    let candidates = [
+      // A (Midea) is currently the OLDEST — it legitimately wins tick 1 on
+      // age alone, exactly like the real system's own rotation would pick
+      // it first before ever refreshing it.
+      candidate({ url: "https://www.senheng.com.my/product/midea-10kg-8kg-washer-dryer-inverter/", discountPercent: 30, hasPriorityDealStatus: true, lastObservedAt: "2019-01-01T00:00:00.000Z" }),
+      candidate({ url: "https://www.senheng.com.my/product/haier-20kg-top-load-washer-inverter/", discountPercent: 15, hasPriorityDealStatus: false, lastObservedAt: "2019-06-01T00:00:00.000Z" }),
+      candidate({ url: "https://www.senheng.com.my/product/another-washer/", discountPercent: 5, hasPriorityDealStatus: false, lastObservedAt: "2020-01-01T00:00:00.000Z" }),
+    ];
+
+    // Tick 1: A (Midea) is selected and successfully inspected — its own
+    // observation timestamp advances to now, exactly what
+    // markProductPageObserved() does after ANY successful fetch (see
+    // process-watch-target.test.ts's own coverage of that call site).
+    const tick1 = selectPeriodicRecheckCandidates(candidates, 1);
+
+    expect(tick1[0].url).toBe("https://www.senheng.com.my/product/midea-10kg-8kg-washer-dryer-inverter/");
+    candidates = candidates.map((c) => (c.url === tick1[0].url ? { ...c, lastObservedAt: new Date().toISOString() } : c));
+
+    // Tick 2: B (Haier) — still the OLDEST remaining candidate — MUST win,
+    // never deferred forever behind a just-refreshed A.
+    const tick2 = selectPeriodicRecheckCandidates(candidates, 1);
+
+    expect(tick2[0].url).toBe("https://www.senheng.com.my/product/haier-20kg-top-load-washer-inverter/");
+    candidates = candidates.map((c) => (c.url === tick2[0].url ? { ...c, lastObservedAt: new Date().toISOString() } : c));
+
+    // Tick 3: C (another washer) is now the oldest remaining — it must
+    // eventually be selected too, never permanently starved by A/B.
+    const tick3 = selectPeriodicRecheckCandidates(candidates, 1);
+
+    expect(tick3[0].url).toBe("https://www.senheng.com.my/product/another-washer/");
   });
 });
 

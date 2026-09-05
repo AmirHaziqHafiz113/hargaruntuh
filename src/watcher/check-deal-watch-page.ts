@@ -101,6 +101,24 @@ function logPhaseTimings(watchUrl: string, outcome: string, timings: WatchPagePh
   );
 }
 
+/**
+ * Hub-CPU-runaway follow-up (production: the Worker was killed for
+ * "Exceeded CPU Limit" with NO `[watch-page-phase]` completion log at all —
+ * proof the kill happens mid-function, before that log's own `finish()` call
+ * could ever run). `logPhaseTimings` above is USELESS for locating a kill
+ * like that: it only ever logs once execution has already finished. These
+ * breadcrumbs are the fix — one tiny, synchronous `console.log` at each
+ * major step BOUNDARY, so the LAST one to appear in production logs before
+ * a kill tells us exactly which stage started but never completed. Bounded
+ * metadata only (url/lengths/counts) — never HTML, never secrets, never a
+ * payload dump.
+ */
+function logStep(step: string, url: string, extra?: Record<string, number>): void {
+  const extraFields = extra ? Object.entries(extra).map(([key, value]) => `${key}=${value}`).join(" ") : "";
+
+  console.log(`[watch-page-step] step=${step} url=${url}${extraFields ? ` ${extraFields}` : ""}`);
+}
+
 export async function checkDealWatchPage(
   context: DealWatchRetailerContext,
   target: WatchTarget
@@ -129,6 +147,8 @@ export async function checkDealWatchPage(
     const budget: FetchBudget = { remaining: 1 };
     const fetchStartedAt = Date.now();
 
+    logStep("fetch_start", target.normalizedUrl);
+
     const fetchResult = await safeFetchText({
       url: target.normalizedUrl,
       scopeHostname: context.hostname,
@@ -152,6 +172,8 @@ export async function checkDealWatchPage(
       return finish("error", { status: "error", watchUrl: target.normalizedUrl, reason: fetchResult.reason });
     }
 
+    logStep("fetch_done", target.normalizedUrl, { contentLength: fetchResult.text.length });
+
     // Hub-CPU-runaway follow-up: an explicit, independent ceiling on top of
     // (never a replacement for) safeFetchText's own maxResponseBytes byte
     // cap — see MAX_WATCH_PAGE_HTML_CHARS's own doc for why byte size alone
@@ -174,6 +196,8 @@ export async function checkDealWatchPage(
 
     const signalExtractionStartedAt = Date.now();
 
+    logStep("extract_start", target.normalizedUrl, { contentLength: fetchResult.text.length });
+
     const { signals, productLinkCount, structuredProductCount } = extractDealPageProductSignals(
       fetchResult.text,
       target.normalizedUrl,
@@ -181,6 +205,8 @@ export async function checkDealWatchPage(
     );
 
     timings.signalExtractionMs = Date.now() - signalExtractionStartedAt;
+
+    logStep("extract_done", target.normalizedUrl, { productsSeen: signals.length, productLinkCount, structuredProductCount });
 
     let pathname = "/";
 
@@ -204,6 +230,9 @@ export async function checkDealWatchPage(
 
     timings.fingerprintMs = Date.now() - fingerprintStartedAt;
 
+    logStep("fingerprint_done", target.normalizedUrl);
+    logStep("db_start", target.normalizedUrl);
+
     const lookup = await timedDb(() => loadWatchSnapshot(target.discoveredPageId));
 
     if (lookup.status === "error") {
@@ -213,6 +242,8 @@ export async function checkDealWatchPage(
       // see markWatchPageCheckFailed's own doc) so a persistent read
       // failure doesn't get retried every single tick either.
       await timedDb(() => markWatchPageCheckFailed(target.discoveredPageId));
+
+      logStep("db_done", target.normalizedUrl);
 
       return finish("error", { status: "error", watchUrl: target.normalizedUrl, reason: "snapshot_lookup_failed" });
     }
@@ -230,6 +261,8 @@ export async function checkDealWatchPage(
 
       await timedDb(() => saveWatchSnapshot(target.discoveredPageId, { fingerprint, changed: true }));
 
+      logStep("db_done", target.normalizedUrl);
+
       return finish("baseline", { status: "baseline", watchUrl: target.normalizedUrl, productsSeen: signals.length });
     }
 
@@ -240,6 +273,8 @@ export async function checkDealWatchPage(
 
     if (!changed) {
       // Do NOT inspect individual products — task item 3's own explicit rule.
+      logStep("db_done", target.normalizedUrl);
+
       return finish("unchanged", { status: "unchanged", watchUrl: target.normalizedUrl, productsSeen: signals.length });
     }
 
@@ -290,6 +325,8 @@ export async function checkDealWatchPage(
     // AND the periodic-recheck "largest discount" priority (periodic-recheck.ts)
     // fresh.
     await timedDb(() => saveKnownDiscountPercents(context.dataSourceId, discountEntriesFrom(signals)));
+
+    logStep("db_done", target.normalizedUrl);
 
     return finish("changed", {
       status: "changed",

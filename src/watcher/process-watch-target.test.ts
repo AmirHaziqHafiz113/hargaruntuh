@@ -284,6 +284,29 @@ describe("processOneWatchTarget — periodic-rotation follow-up: markProductPage
 
     expect(markProductPageObservedMock).toHaveBeenCalledWith("source-1", "https://www.example.com/product/rotating");
   });
+
+  it("skipped_unchanged-timestamp regression test (task item 8/10): a periodic candidate that returns outcome=skipped_unchanged still has its own discovered_pages.last_checked_at stamped — a successful fetch IS an observation regardless of whether AI was actually called", async () => {
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 1 });
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([recheckCandidate("https://www.senheng.com.my/product/midea-10kg-8kg-washer-dryer-inverter/")]);
+    inspectCandidateProductPageMock.mockResolvedValue(candidate({ productUrl: "https://www.senheng.com.my/product/midea-10kg-8kg-washer-dryer-inverter/" }));
+    createVerifiedWebsiteDealCandidateMock.mockResolvedValue({ status: "skipped_unchanged" });
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER);
+
+    expect(markProductPageObservedMock).toHaveBeenCalledWith("source-1", "https://www.senheng.com.my/product/midea-10kg-8kg-washer-dryer-inverter/");
+  });
+
+  it("deferred_budget-timestamp regression test (task item 7/9): a candidate deferred by the shared detail budget BEFORE any fetch is attempted never has its own observation timestamp advanced — it stays exactly as old/eligible as it already was", async () => {
+    checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 1 });
+    loadDealHubProductRecheckCandidatesMock.mockResolvedValue([recheckCandidate("https://www.senheng.com.my/product/haier-20kg-top-load-washer-inverter/")]);
+
+    const exhaustedBudget = createDetailInspectionBudget(0);
+
+    await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, undefined, undefined, exhaustedBudget);
+
+    expect(inspectCandidateProductPageMock).not.toHaveBeenCalled();
+    expect(markProductPageObservedMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("processOneWatchTarget — AI verifier gate (Step 1 Part 6/8)", () => {
@@ -579,7 +602,7 @@ describe("processOneWatchTarget — periodic recheck AI-scheduling prioritizatio
     expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/retry-due", CONTEXT, WATCH_URL, expect.any(Function));
   });
 
-  it("active/candidate truth-refresh with a currently-due retry still wins its scarce slot over an ordinary never-verified product", async () => {
+  it("starvation-safe rotation follow-up: an ordinary never-verified product (tier 2) now wins its scarce slot over an active/candidate deal that is merely retry-due (tier 3) — hasPriorityDealStatus no longer overrides tier ordering (production starvation regression)", async () => {
     checkDealWatchPageMock.mockResolvedValue({ status: "unchanged", watchUrl: WATCH_URL, productsSeen: 2 });
 
     const retryDueState = { version: 1, fingerprint: "fp", verdict: "UNCERTAIN", confidence: 60, reason: "x", verifiedAt: new Date().toISOString(), nextEligibleAt: new Date(Date.now() - 60_000).toISOString(), provider: "deepseek", model: "x" };
@@ -595,7 +618,7 @@ describe("processOneWatchTarget — periodic recheck AI-scheduling prioritizatio
     await processOneWatchTarget(CONTEXT, TARGET, FAKE_VERIFIER, undefined, undefined, detailInspectionBudget);
 
     expect(inspectCandidateProductPageMock).toHaveBeenCalledTimes(1);
-    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/active-deal", CONTEXT, WATCH_URL, expect.any(Function));
+    expect(inspectCandidateProductPageMock).toHaveBeenCalledWith("https://www.example.com/product/ordinary", CONTEXT, WATCH_URL, expect.any(Function));
   });
 
   it("scarce-capacity refinement follow-up: an active/candidate deal with a KNOWN FUTURE cooldown no longer monopolizes the scarce slot — an ordinary never-verified product is inspected first instead, the truth-refresh candidate deferred (never dropped) for a later tick", async () => {
