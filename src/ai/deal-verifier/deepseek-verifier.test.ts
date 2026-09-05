@@ -20,6 +20,7 @@ function makeInput(overrides: Partial<DealVerifierInput> = {}): DealVerifierInpu
     retailerName: "Senheng",
     productUrl: "https://www.senheng.com.my/product/samsung-65-tv",
     sourceDealHubUrl: "https://www.senheng.com.my/hot-deals/",
+    evidenceType: "RETAILER_REFERENCE",
     currentPrice: 3199,
     referencePrice: 4999,
     previousObservedPrice: null,
@@ -140,10 +141,10 @@ describe("createDeepSeekDealVerifier — retailer-reference-discount policy foll
 
     const call = callDeepSeekChatJSONMock.mock.calls[0][0];
 
-    expect(call.systemPrompt).toContain("RETAILER_REFERENCE_DISCOUNT");
+    expect(call.systemPrompt).toContain('evidenceType = "RETAILER_REFERENCE"');
     expect(call.systemPrompt).toContain("does NOT need its own prior price observation before verifying a retailer-reference discount");
     expect(call.systemPrompt).toContain("never sufficient grounds for UNCERTAIN");
-    expect(call.systemPrompt).toContain("OBSERVED_PRICE_DROP");
+    expect(call.systemPrompt).toContain('evidenceType = "OBSERVED_DROP"');
   });
 
   it("the system prompt instructs the model to never invent a cashback/voucher condition the supplied evidence does not itself mention", async () => {
@@ -162,20 +163,25 @@ describe("createDeepSeekDealVerifier — retailer-reference-discount policy foll
     expect(call.systemPrompt).toContain("do not downgrade a clean product-level price fact just because the surrounding hub also advertises unrelated promotions");
   });
 
-  it("production-shape test (Haier 20kg Top Load Washer Inverter): exact evidence shape — currentPrice=2199 SCHEMA_ORG_PRICE_SPECIFICATION, referencePrice=2999 SCHEMA_ORG_LIST_PRICE, no historical observation, valid deal-hub provenance, in_stock, MYR, no contradictions — is sent through unchanged and a VERIFIED/confidence>=75 response is parsed straight through (the adapter itself makes no verdict decision; this proves the plumbing supports the policy, and the prompt above tells the model this shape MAY verify)", async () => {
+  it("production-shape test (Haier 20kg Top Load Washer Inverter, EXACT production payload — previousObservedPrice=2199 equals currentPrice): evidenceType=RETAILER_REFERENCE is sent through unambiguously alongside a coincidentally-equal previousObservedPrice, and a VERIFIED/confidence>=75 response — never rejecting on that equality — is parsed straight through", async () => {
     callDeepSeekChatJSONMock.mockResolvedValue({
       status: "ok",
       content:
-        '{"verdict":"VERIFIED","confidence":80,"reason":"RM2,999 is the retailer\'s declared list/reference price, not proven prior selling history, but the retailer currently and consistently presents this exact in-stock product at RM2,199 against it with no contradicting evidence."}',
+        '{"verdict":"VERIFIED","confidence":90,"reason":"The retailer currently presents this exact in-stock product at RM2,199 against its declared list/reference price of RM2,999 with no contradicting evidence; previousObservedPrice is not the qualification basis for this RETAILER_REFERENCE candidate."}',
       usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
       latencyMs: 100,
     });
 
     const input = makeInput({
       productTitle: "Haier 20kg Top Load Washer Inverter",
+      evidenceType: "RETAILER_REFERENCE",
       currentPrice: 2199,
       referencePrice: 2999,
-      previousObservedPrice: null,
+      // The EXACT production shape: previousObservedPrice equals
+      // currentPrice — this is precisely what a coincidental "no history
+      // drop" reading previously caused the model to (wrongly) treat as
+      // disqualifying for a RETAILER_REFERENCE candidate.
+      previousObservedPrice: 2199,
       currency: "MYR",
       currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
       referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
@@ -185,7 +191,7 @@ describe("createDeepSeekDealVerifier — retailer-reference-discount policy foll
       evidence: {
         currentPriceObserved: true,
         referencePriceObserved: true,
-        previousPriceObserved: false,
+        previousPriceObserved: true,
         appearedOnValidatedDealHub: true,
         originalPriceLabelObserved: true,
       },
@@ -198,9 +204,10 @@ describe("createDeepSeekDealVerifier — retailer-reference-discount policy foll
 
     expect(sentInput).toMatchObject({
       productTitle: "Haier 20kg Top Load Washer Inverter",
+      evidenceType: "RETAILER_REFERENCE",
       currentPrice: 2199,
       referencePrice: 2999,
-      previousObservedPrice: null,
+      previousObservedPrice: 2199,
       currency: "MYR",
       currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
       referencePriceEvidence: "SCHEMA_ORG_LIST_PRICE",
@@ -212,6 +219,7 @@ describe("createDeepSeekDealVerifier — retailer-reference-discount policy foll
       expect(outcome.verdict.verdict).toBe("VERIFIED");
       expect(outcome.verdict.confidence).toBeGreaterThanOrEqual(75);
       expect(outcome.verdict.reason).toContain("list/reference price");
+      expect(outcome.verdict.reason.toLowerCase()).not.toContain("previously sold");
     }
   });
 
@@ -253,6 +261,97 @@ describe("createDeepSeekDealVerifier — retailer-reference-discount policy foll
     if (outcome.status === "ok") {
       expect(["UNCERTAIN", "INVALID"]).toContain(outcome.verdict.verdict);
     }
+  });
+
+  it("observed-drop regression test: evidenceType=OBSERVED_DROP with previousObservedPrice=2999 -> currentPrice=2199 still verifies normally — the qualification basis for THIS evidence type is unchanged", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"VERIFIED","confidence":92,"reason":"Cheapskit itself observed this exact product previously at RM2,999; the price genuinely dropped to RM2,199."}',
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      latencyMs: 100,
+    });
+
+    const input = makeInput({
+      evidenceType: "OBSERVED_DROP",
+      currentPrice: 2199,
+      referencePrice: null,
+      previousObservedPrice: 2999,
+      currentPriceEvidence: "SCHEMA_ORG_PRICE_SPECIFICATION",
+      referencePriceEvidence: "PREVIOUS_OBSERVED_PRICE",
+      evidence: {
+        currentPriceObserved: true,
+        referencePriceObserved: false,
+        previousPriceObserved: true,
+        appearedOnValidatedDealHub: true,
+        originalPriceLabelObserved: false,
+      },
+    });
+
+    const outcome = await createDeepSeekDealVerifier().verify(input);
+
+    const sentInput = JSON.parse(callDeepSeekChatJSONMock.mock.calls[0][0].userPrompt);
+
+    expect(sentInput).toMatchObject({ evidenceType: "OBSERVED_DROP", previousObservedPrice: 2999 });
+    expect(outcome.status).toBe("ok");
+    if (outcome.status === "ok") {
+      expect(outcome.verdict.verdict).toBe("VERIFIED");
+    }
+  });
+});
+
+describe("createDeepSeekDealVerifier — payload/prompt contract test (task item 10: mocking a VERIFIED response alone does not prove the input contract)", () => {
+  it("serializes an unambiguous evidenceType=RETAILER_REFERENCE for the production shape, and the system prompt itself states the strict RETAILER_REFERENCE contract in substance", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"VERIFIED","confidence":90,"reason":"ok"}',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    const input = makeInput({
+      evidenceType: "RETAILER_REFERENCE",
+      currentPrice: 2199,
+      referencePrice: 2999,
+      previousObservedPrice: 2199,
+    });
+
+    await createDeepSeekDealVerifier().verify(input);
+
+    const call = callDeepSeekChatJSONMock.mock.calls[0][0];
+    const sentInput = JSON.parse(call.userPrompt);
+
+    // Unambiguous, machine-readable qualification basis — never left for
+    // the model to infer from prices/evidence tiers alone.
+    expect(sentInput.evidenceType).toBe("RETAILER_REFERENCE");
+
+    // The prompt itself states the strict contract this production
+    // incident violated: referencePrice (never previousObservedPrice) is
+    // the qualification basis for this evidence type, and an equality
+    // between currentPrice and previousObservedPrice must never be treated
+    // as disqualifying.
+    expect(call.systemPrompt).toContain("referencePrice is the qualification basis");
+    expect(call.systemPrompt).toContain("previousObservedPrice, if supplied at all, is NOT the qualification basis");
+    expect(call.systemPrompt).toContain("do NOT reject or downgrade the deal because currentPrice happens to equal previousObservedPrice");
+    expect(call.systemPrompt).toContain("Do not describe or characterize this evidence as an \"observed price drop\"");
+    expect(call.systemPrompt).toContain("computed DETERMINISTICALLY by Cheapskit's code");
+  });
+
+  it("serializes an unambiguous evidenceType=OBSERVED_DROP, with previousObservedPrice present as the real qualification basis for that path", async () => {
+    callDeepSeekChatJSONMock.mockResolvedValue({
+      status: "ok",
+      content: '{"verdict":"VERIFIED","confidence":90,"reason":"ok"}',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      latencyMs: 10,
+    });
+
+    const input = makeInput({ evidenceType: "OBSERVED_DROP", previousObservedPrice: 2999, referencePriceEvidence: "PREVIOUS_OBSERVED_PRICE" });
+
+    await createDeepSeekDealVerifier().verify(input);
+
+    const sentInput = JSON.parse(callDeepSeekChatJSONMock.mock.calls[0][0].userPrompt);
+
+    expect(sentInput.evidenceType).toBe("OBSERVED_DROP");
+    expect(sentInput.previousObservedPrice).toBe(2999);
   });
 });
 

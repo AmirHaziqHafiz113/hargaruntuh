@@ -12,6 +12,7 @@
  */
 
 import type { CurrentPriceEvidence, ReferencePriceEvidence } from "@/ingestion/adapters/web-crawl/types";
+import type { DealEvidenceType } from "@/watcher/deal-filter";
 
 export const DEAL_VERIFIER_VERDICTS = ["VERIFIED", "UNCERTAIN", "INVALID"] as const;
 export type DealVerifierVerdictLabel = (typeof DEAL_VERIFIER_VERDICTS)[number];
@@ -42,10 +43,39 @@ export interface DealVerifierInput {
   productUrl: string;
   sourceDealHubUrl: string;
 
+  /**
+   * Production incident follow-up ("previousObservedPrice == currentPrice"
+   * misread as disqualifying a genuine RETAILER_REFERENCE discount): the
+   * DETERMINISTIC qualification basis — decided by CODE
+   * (src/watcher/deal-filter.ts), BEFORE this input is ever built, never
+   * inferred or re-derived by the model. "OBSERVED_DROP" means
+   * previousObservedPrice is the qualification basis (verify
+   * currentPrice < previousObservedPrice); "RETAILER_REFERENCE" means
+   * referencePrice is the qualification basis (verify
+   * currentPrice < referencePrice) and previousObservedPrice — even if
+   * supplied — is NOT relevant to that claim. See deepseek-verifier.ts's
+   * own system prompt for the full contract. CODE HANDLES FACTS, AI HANDLES
+   * MEANING: this field is that fact, never a question left open for AI
+   * judgment.
+   */
+  evidenceType: DealEvidenceType;
+
   currentPrice: number;
   /** The detail page's own explicit reference/original price — null when not observed. */
   referencePrice: number | null;
-  /** Cheapskit's own previously observed price for this exact listing — null when never observed before (cold start). */
+  /**
+   * Cheapskit's own previously observed price for this exact listing — null
+   * when never observed before (cold start), OR when evidenceType is
+   * "RETAILER_REFERENCE" (see this interface's own evidenceType doc):
+   * previousObservedPrice is not the qualification basis for that evidence
+   * type, so it is deliberately withheld from THIS call rather than sent
+   * alongside currentPrice/referencePrice as if it were an equally valid
+   * comparison target — the exact ambiguity that let a coincidental
+   * previousObservedPrice===currentPrice equality get misread as
+   * disqualifying. Cheapskit's real historical value is never lost: it
+   * remains persisted separately (deals.reason.previousObservedPrice) even
+   * when withheld here.
+   */
   previousObservedPrice: number | null;
   /** ISO 4217 currency code the two prices above are denominated in, when known — null when extraction never found one (Step 1 Part 4). */
   currency: string | null;

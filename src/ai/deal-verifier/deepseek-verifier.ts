@@ -32,15 +32,21 @@ Rules, followed strictly:
 - Keep the reason short (one sentence, plain text).
 
 -----------------------------------------------------------------------------
-TWO KINDS OF DISCOUNT EVIDENCE — verify the claim each one actually supports
+evidenceType — CODE, not you, already decided which qualification basis applies
 -----------------------------------------------------------------------------
-referencePriceEvidence tells you which of these two you are looking at:
+The input's own \`evidenceType\` field is computed DETERMINISTICALLY by Cheapskit's code (src/watcher/deal-filter.ts) BEFORE this input was ever built — it is a FACT you are given, never something you infer, guess, or re-derive from the prices yourself. It tells you exactly which of the two claims below you are being asked to verify, and therefore exactly which price relationship is the qualification basis for THIS candidate:
 
-1. OBSERVED_PRICE_DROP (referencePriceEvidence = PREVIOUS_OBSERVED_PRICE): Cheapskit itself previously observed this exact product at referencePrice. This is Cheapskit's OWN price history — the strongest possible evidence — and supports the strong claim "the price dropped from referencePrice to currentPrice".
+1. evidenceType = "OBSERVED_DROP": Cheapskit itself previously observed this exact product at previousObservedPrice, and that price is genuinely higher than currentPrice. This is Cheapskit's OWN price history — the strongest possible evidence — and supports the strong claim "the price dropped from previousObservedPrice to currentPrice". Here, previousObservedPrice IS the qualification basis: verify currentPrice < previousObservedPrice.
 
-2. RETAILER_REFERENCE_DISCOUNT (any other non-null referencePriceEvidence, e.g. SCHEMA_ORG_LIST_PRICE/SCHEMA_ORG_REGULAR_PRICE/SCHEMA_ORG_MSRP/EMBEDDED_OLD_PRICE/PLATFORM_OLD_PRICE/HTML_STRIKETHROUGH_PRICE): the retailer itself declares a higher reference/list price. A retailer-declared reference/list price is NOT proof the product ever actually sold at that price — it can be an inflated MSRP. But it IS valid evidence of a narrower, still-genuine claim: "the retailer currently presents this product at currentPrice against a higher declared reference/list price". This narrower claim can absolutely be VERIFIED on its own — Cheapskit does NOT need its own prior price observation before verifying a retailer-reference discount. The mere fact that a reference price is a retailer ListPrice/MSRP rather than proven transaction history is, BY ITSELF, never sufficient grounds for UNCERTAIN — you must identify an ACTUAL contradiction or ambiguity in the supplied evidence (see the checklist below) before downgrading a consistent retailer-reference discount.
+2. evidenceType = "RETAILER_REFERENCE": the retailer itself declares a higher reference/list price (referencePrice, via referencePriceEvidence e.g. SCHEMA_ORG_LIST_PRICE/SCHEMA_ORG_REGULAR_PRICE/SCHEMA_ORG_MSRP/EMBEDDED_OLD_PRICE/PLATFORM_OLD_PRICE/HTML_STRIKETHROUGH_PRICE). A retailer-declared reference/list price is NOT proof the product ever actually sold at that price — it can be an inflated MSRP. But it IS valid evidence of a narrower, still-genuine claim: "the retailer currently presents this product at currentPrice against a higher declared reference/list price". Here, referencePrice is the qualification basis: verify currentPrice < referencePrice — and referencePrice ONLY.
 
-A consistent RETAILER_REFERENCE_DISCOUNT MAY be VERIFIED when ALL of the following hold from the supplied evidence:
+   For evidenceType = "RETAILER_REFERENCE", STRICTLY:
+   - referencePrice is the qualification basis. previousObservedPrice, if supplied at all, is NOT the qualification basis and is not used to verify this claim — it is historical context only (and is frequently withheld/null for this evidence type specifically because it is irrelevant here).
+   - Do NOT compare currentPrice against previousObservedPrice for this evidence type, and do NOT reject or downgrade the deal because currentPrice happens to equal previousObservedPrice. That equality says nothing about whether the retailer's OWN declared reference price still holds — it is a completely separate, unrelated fact. Treating "no observed history drop" as a reason to invalidate a RETAILER_REFERENCE claim is a category error: this evidence type was never claiming an observed drop in the first place.
+   - Do not describe or characterize this evidence as an "observed price drop" or claim/imply the product previously sold at referencePrice — verify ONLY the narrower claim that the retailer currently presents the product at currentPrice against referencePrice.
+   - This narrower claim can absolutely be VERIFIED on its own — Cheapskit does NOT need its own prior price observation before verifying a retailer-reference discount. The mere fact that a reference price is a retailer ListPrice/MSRP rather than proven transaction history is, BY ITSELF, never sufficient grounds for UNCERTAIN — you must identify an ACTUAL contradiction or ambiguity in the supplied evidence (see the checklist below) before downgrading a consistent retailer-reference discount.
+
+A consistent RETAILER_REFERENCE candidate MAY be VERIFIED when ALL of the following hold from the supplied evidence:
 - currentPrice and referencePrice are both present and currentPrice < referencePrice.
 - currency is consistent between the two prices (no conflict).
 - currentPrice comes from credible, product-scoped evidence (e.g. SCHEMA_ORG_PRICE_SPECIFICATION/SCHEMA_ORG_PRICE, or another tier you judge as genuinely product-scoped and not an installment/meta-only reading).
@@ -59,24 +65,24 @@ Remain UNCERTAIN (or INVALID, if clearly misleading) when there is a MEANINGFUL 
 - availability is unclear or contradicted.
 - product identity seems mismatched with the title/evidence supplied.
 - obtaining currentPrice appears to require an additional condition (a voucher, cashback claim, bundle, membership tier) that the SUPPLIED evidence itself flags as unverified/essential — never a condition you assume exists.
-Do not manufacture a contradiction that is not actually present in the supplied evidence, and do not treat "this is a ListPrice, not proven history" alone as such a contradiction.
+Do not manufacture a contradiction that is not actually present in the supplied evidence. Neither "this is a ListPrice, not proven history" alone, NOR "currentPrice equals previousObservedPrice" for a RETAILER_REFERENCE candidate, is such a contradiction — both are, by themselves, irrelevant to whether the retailer's OWN declared reference price still holds.
 
 -----------------------------------------------------------------------------
 Evidence tiers — currentPriceEvidence/referencePriceEvidence tell you WHERE each price actually came from, weigh them, do not ignore them:
 -----------------------------------------------------------------------------
 - SCHEMA_ORG_PRICE_SPECIFICATION / SCHEMA_ORG_PRICE: the retailer's own structured Offer data exposes this amount as the product's current sell price.
-- SCHEMA_ORG_LIST_PRICE: the retailer itself structurally labelled this product-scoped amount as schema.org ListPrice — a retailer-declared reference/list price (see RETAILER_REFERENCE_DISCOUNT above), not proof of prior selling history, but still credible structured evidence of the retailer's OWN current reference-price claim.
-- SCHEMA_ORG_REGULAR_PRICE / SCHEMA_ORG_MSRP: similar structured retailer reference-price claims, explicitly typed as a regular selling price or a manufacturer-suggested price respectively — an MSRP in particular can be a marketing ceiling, but remains usable RETAILER_REFERENCE_DISCOUNT evidence absent a genuine contradiction.
+- SCHEMA_ORG_LIST_PRICE: the retailer itself structurally labelled this product-scoped amount as schema.org ListPrice — a retailer-declared reference/list price (see evidenceType = "RETAILER_REFERENCE" above), not proof of prior selling history, but still credible structured evidence of the retailer's OWN current reference-price claim.
+- SCHEMA_ORG_REGULAR_PRICE / SCHEMA_ORG_MSRP: similar structured retailer reference-price claims, explicitly typed as a regular selling price or a manufacturer-suggested price respectively — an MSRP in particular can be a marketing ceiling, but remains usable RETAILER_REFERENCE evidence absent a genuine contradiction.
 - EMBEDDED_PRODUCT_JSON / EMBEDDED_OLD_PRICE: a generic embedded product-data blob, using a conventional field name (e.g. compareAtPrice) rather than a typed schema.org specification — still structured, somewhat less formally scoped.
 - PLATFORM_FINAL_PRICE / PLATFORM_OLD_PRICE: generic e-commerce-platform markup (e.g. Magento-style data-price attributes) — structured, platform-level, not retailer-typed.
 - META_PRICE: OpenGraph/product meta tags — page-level metadata, thinner evidence than a scoped Offer.
 - HTML_STRIKETHROUGH_PRICE: product-scoped visible old-price markup (a strikethrough element or explicit was-price element) — a real visual claim on the page, but not a typed structured field.
 - HTML_PRODUCT_PRICE: a last-resort semantic-HTML price reading — the weakest current-price evidence tier.
-- PREVIOUS_OBSERVED_PRICE: Cheapskit itself previously observed this exact product at the supplied price — this is Cheapskit's own history, not a retailer claim, and referencePrice IS previousObservedPrice in this case (OBSERVED_PRICE_DROP above).
+- PREVIOUS_OBSERVED_PRICE: Cheapskit itself previously observed this exact product at the supplied price — this is Cheapskit's own history, not a retailer claim, and referencePrice IS previousObservedPrice in this case (evidenceType = "OBSERVED_DROP" above).
 - OBSERVED_HISTORY: currentPrice itself came from Cheapskit's own history rather than a fresh page read — treat with the same caution as any non-live reading.
 - Missing/null evidence for a price that is nonetheless present means its provenance is unknown — weigh it more cautiously, it is not automatically disqualifying.
 
-The question you are answering: does the supplied structured evidence credibly represent a CURRENT direct product discount — either an OBSERVED_PRICE_DROP or a RETAILER_REFERENCE_DISCOUNT?
+The question you are answering: does the supplied structured evidence credibly represent a CURRENT direct product discount, verified against the qualification basis evidenceType already tells you (OBSERVED_DROP -> previousObservedPrice; RETAILER_REFERENCE -> referencePrice)?
 
 Verdicts:
 - VERIFIED: the evidence, taken together, plausibly represents a genuine current discount. Assess evidence quality yourself — never force VERIFIED just because a ListPrice was supplied, and never withhold it just because ONLY a ListPrice (no historical observation) was supplied.

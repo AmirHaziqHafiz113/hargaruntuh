@@ -375,14 +375,35 @@ export async function createVerifiedWebsiteDealCandidate(
 
   input.expensiveWorkBudget?.recordEvaluation();
 
+  // Production incident follow-up: previousObservedPrice is NOT the
+  // qualification basis for a RETAILER_REFERENCE candidate (referencePrice
+  // is) — sending it anyway, sitting right next to currentPrice, is exactly
+  // what let a coincidental previousObservedPrice===currentPrice equality
+  // get misread by the model as "no observed drop, therefore invalid",
+  // even with the prose prompt explaining the distinction. Structurally
+  // removing the ambiguity (rather than relying on prose alone) by
+  // withholding it from THIS call for that evidence type — never a
+  // qualification input it, never used to verify that claim — while
+  // Cheapskit's own real historical value stays exactly where it already
+  // was: persisted separately (deals.reason.previousObservedPrice via
+  // patchDealReason below, and the fingerprint above, both still use the
+  // real input.previousObservedPrice, completely unaffected). OBSERVED_DROP
+  // is unchanged: previousObservedPrice remains the qualification basis
+  // there, so it is always sent for that evidence type.
+  const verifierPreviousObservedPrice = input.evidenceType === "OBSERVED_DROP" ? input.previousObservedPrice : null;
+
   const verifierInput: DealVerifierInput = {
     productTitle: candidate.title,
     retailerName: input.context.retailerName,
     productUrl: candidate.productUrl,
     sourceDealHubUrl: input.provenanceWatchUrl,
+    // CODE HANDLES FACTS, AI HANDLES MEANING: the deterministic evidence
+    // path deal-filter.ts already decided — never left for the model to
+    // infer from the prices/evidence tiers alone.
+    evidenceType: input.evidenceType,
     currentPrice: candidate.currentPrice,
     referencePrice: candidate.referencePrice,
-    previousObservedPrice: input.previousObservedPrice,
+    previousObservedPrice: verifierPreviousObservedPrice,
     currency: candidate.currency,
     currentPriceEvidence,
     referencePriceEvidence,
@@ -393,7 +414,7 @@ export async function createVerifiedWebsiteDealCandidate(
     evidence: {
       currentPriceObserved: true,
       referencePriceObserved: candidate.referencePrice !== null,
-      previousPriceObserved: input.previousObservedPrice !== null,
+      previousPriceObserved: verifierPreviousObservedPrice !== null,
       // Reachable only via a watch page that already passed
       // assessDealWatchTarget's deterministic qualification (Part D/H of
       // Promo Discovery) — always true at this call site.

@@ -284,6 +284,94 @@ describe("createVerifiedWebsiteDealCandidate — verifier input carries real evi
 
     expect(verifier.verify).toHaveBeenCalledWith(expect.objectContaining({ referencePriceEvidence: "PREVIOUS_OBSERVED_PRICE" }));
   });
+
+  it("threads the deterministic evidenceType into the verifier input — CODE decides, never left for AI to infer", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 90, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    await createVerifiedWebsiteDealCandidate({ ...BASE_INPUT, evidenceType: "RETAILER_REFERENCE", candidate: makeCandidate(), verifier });
+
+    expect(verifier.verify).toHaveBeenCalledWith(expect.objectContaining({ evidenceType: "RETAILER_REFERENCE" }));
+  });
+
+  it("production regression: for evidenceType=RETAILER_REFERENCE, previousObservedPrice is withheld (null) from the verifier input even when it genuinely equals currentPrice — the exact production shape that was misread as disqualifying", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 90, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    await createVerifiedWebsiteDealCandidate({
+      ...BASE_INPUT,
+      evidenceType: "RETAILER_REFERENCE",
+      // Cheapskit's own previously observed price — deliberately EQUAL to
+      // currentPrice (2199), exactly the production Haier washer shape.
+      previousObservedPrice: 2199,
+      candidate: makeCandidate({ currentPrice: 2199, referencePrice: 2999 }),
+      verifier,
+    });
+
+    const verifierInput = (verifier.verify as ReturnType<typeof vi.fn>).mock.calls[0][0];
+
+    expect(verifierInput.previousObservedPrice).toBeNull();
+    expect(verifierInput.evidence.previousPriceObserved).toBe(false);
+    expect(verifierInput.evidenceType).toBe("RETAILER_REFERENCE");
+    expect(verifierInput.currentPrice).toBe(2199);
+    expect(verifierInput.referencePrice).toBe(2999);
+  });
+
+  it("OBSERVED_DROP still sends the real previousObservedPrice to the verifier — that evidence type's own qualification basis is unchanged", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 90, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+    const candidate = makeCandidate({ referencePrice: null, referencePriceEvidence: null });
+
+    await createVerifiedWebsiteDealCandidate({
+      ...BASE_INPUT,
+      evidenceType: "OBSERVED_DROP",
+      previousObservedPrice: 4999,
+      candidate,
+      verifier,
+    });
+
+    expect(verifier.verify).toHaveBeenCalledWith(
+      expect.objectContaining({ evidenceType: "OBSERVED_DROP", previousObservedPrice: 4999 })
+    );
+  });
+
+  it("never corrupts or loses Cheapskit's real historical previousObservedPrice: the fingerprint and the persisted deal.reason both still use the REAL value even when the verifier input withholds it", async () => {
+    const verifier = fakeVerifier({
+      status: "ok",
+      verdict: { verdict: "VERIFIED", confidence: 90, reason: "ok" },
+      usage: { aiProvider: "deepseek", aiModel: "x", aiOperation: "deal_verifier", promptTokens: 1, completionTokens: 1, totalTokens: 2, latencyMs: 1 },
+    });
+
+    await createVerifiedWebsiteDealCandidate({
+      ...BASE_INPUT,
+      evidenceType: "RETAILER_REFERENCE",
+      previousObservedPrice: 2199,
+      candidate: makeCandidate({ currentPrice: 2199, referencePrice: 2999 }),
+      verifier,
+    });
+
+    // The verifier's own input withholds it (previous test)...
+    const verifierInput = (verifier.verify as ReturnType<typeof vi.fn>).mock.calls[0][0];
+
+    expect(verifierInput.previousObservedPrice).toBeNull();
+
+    // ...but the REAL value is still recorded in the deal's own persisted
+    // reason (deals.reason.previousObservedPrice) — nothing is deleted or
+    // corrupted, only withheld from the AI call that never needed it.
+    expect(patchDealReasonMock).toHaveBeenCalledWith(
+      "deal-1",
+      expect.objectContaining({ previousObservedPrice: 2199 })
+    );
+  });
 });
 
 describe("createVerifiedWebsiteDealCandidate — bounded [deal-verifier] decision sample (observability follow-up Part 2)", () => {
