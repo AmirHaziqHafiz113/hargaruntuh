@@ -21,6 +21,7 @@
 // vitest.
 import { extractShopeeProductFacts } from "./extract.js";
 import { extractShopeeIdentityFromUrl } from "./identity.js";
+import { extractShopeePriceBreakdown } from "./price-breakdown-extract.js";
 
 /** Grace period to let a Shopee SPA settle its own client-side route before concluding the page isn't a product page at all. Part of, not additional to, the overall poll budget. */
 export const UNSUPPORTED_PAGE_GRACE_MS = 1500;
@@ -67,9 +68,22 @@ export function decideCaptureTick({ expected, locationHref, doc, elapsedMs, budg
   }
 
   if (extraction.ready) {
+    // Best-effort, additive only: the Price Breakdown popup may not be
+    // open/rendered on this exact tick — when it isn't, `priceBreakdown` is
+    // simply omitted, never blocking or delaying the rest of a successful
+    // product capture (task Part A: "keep normal product capture" working
+    // exactly as before).
+    const priceBreakdown = extractShopeePriceBreakdown(doc);
+
     return {
       status: "ok",
-      facts: { ...extraction.facts, shopId: identity.shopId, itemId: identity.itemId, canonicalUrl: locationHref },
+      facts: {
+        ...extraction.facts,
+        shopId: identity.shopId,
+        itemId: identity.itemId,
+        canonicalUrl: locationHref,
+        ...(priceBreakdown.ready ? { priceBreakdown: priceBreakdown.facts } : {}),
+      },
     };
   }
 

@@ -12,6 +12,12 @@ const { persistNormalizedListingObservation, loadMarketplaceIds, findExistingDea
 vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation }));
 vi.mock("@/ingestion/repository", () => ({ loadMarketplaceIds }));
 vi.mock("./deal-write", () => ({ findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal }));
+// analyze.ts's default judge (market-deal-judge.ts) statically imports the
+// existing-data-provider, which imports the real supabaseAdmin singleton —
+// this throws at module-evaluation time without an env var these tests
+// never set. No test here relies on the market-aware judge actually
+// querying real data (they inject `judge` explicitly).
+vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 
 import { analyzeCartCapturedShopeeFacts } from "./analyze-cart-captured";
 import type { BoundedFetchResult } from "./http";

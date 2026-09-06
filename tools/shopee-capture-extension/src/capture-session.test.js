@@ -28,6 +28,33 @@ describe("decideCaptureTick", () => {
       status: "ok",
       facts: { title: "Haier 20KG Washer", currentPrice: 100, referencePrice: 150, shopId: "1782513713", itemId: "42534045317" },
     });
+    // No Price Breakdown popup in this fixture — never added when absent.
+    expect(result.facts).not.toHaveProperty("priceBreakdown");
+  });
+
+  it("attaches priceBreakdown to a successful capture when the popup is also open", () => {
+    const docWithBreakdown = parse(`
+      <h1>Razer BlackShark V2 X</h1>
+      <div class="price-current">RM88.91</div>
+      <div class="price-breakdown-popup">
+        <div class="row"><span>Original Price</span><span>RM649.00</span></div>
+        <div class="row"><span>Product Discount</span><span>-RM556.09</span></div>
+        <div class="row"><span>Shop Voucher Discount</span><span>-RM4.00</span></div>
+        <div class="row"><span>Estimated Price</span><span>RM88.91</span></div>
+      </div>
+    `);
+
+    const result = decideCaptureTick({
+      expected: { shopId: "1782513713", itemId: "42534045317" },
+      locationHref: "https://shopee.com.my/opaanlp/1782513713/42534045317",
+      doc: docWithBreakdown,
+      elapsedMs: 500,
+    });
+
+    expect(result).toMatchObject({
+      status: "ok",
+      facts: { priceBreakdown: { originalPrice: 649, productDiscount: 556.09, shopVoucherDiscount: 4, estimatedPrice: 88.91 } },
+    });
   });
 
   it("L: a shopId mismatch reports CAPTURE_IDENTITY_MISMATCH", () => {

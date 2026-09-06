@@ -34,18 +34,21 @@
 import "server-only";
 
 import { getAiDealJudgeMinScore } from "@/ai/deal-judge/config";
-import { createDeepSeekDealJudge } from "@/ai/deal-judge/deepseek-judge";
 import { persistNormalizedListingObservation } from "@/ingestion/observe-listing";
 import { loadMarketplaceIds } from "@/ingestion/repository";
 import { DEFAULT_VARIANT_ID, type NormalizedListing } from "@/ingestion/types";
 import { passesCheapDealFilter, type DealFilterRejectionReason } from "@/watcher/deal-filter";
 import type { DealJudge, DealJudgeInput } from "@/watcher/types";
 
-import { findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal } from "./deal-write";
+import { findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal, type UpsertManualShopeeDealInput } from "./deal-write";
 import { extractShopeeProductFacts } from "./extract-product-facts";
 import type { BoundedFetchResult } from "./http";
+import { buildShopeeMarketAwareJudge } from "./market-deal-judge";
 import { resolveShopeeAffiliateLink } from "./resolve-link";
 import type { AnalyzeShopeeLinkResult, ShopeeManualFactsWithPrice, ShopeeNotADealResult } from "./types";
+
+/** The shape both `deals.reason.marketBenchmark` (deal-write.ts) and the admin-facing result echo — admin transparency only (task section 17), never re-derived from this stored copy. */
+type ShopeeDealMarketBenchmark = NonNullable<UpsertManualShopeeDealInput["marketBenchmark"]>;
 
 const SHOPEE_MARKETPLACE_SLUG = "shopee";
 const SHOPEE_DEFAULT_CURRENCY = "MYR";
@@ -70,7 +73,7 @@ const AI_UNAVAILABLE_REASON_PREFIX = "AI Deal Judge unavailable";
  * voucher on top of the genuine product discount.
  */
 export interface ShopeeDealMetadata {
-  evidenceSource: "cart_discount";
+  evidenceSource: "cart_discount" | "price_breakdown";
   voucherPrice: number | null;
   voucherSavings: number | null;
 }
@@ -206,7 +209,47 @@ export async function runShopeeDealPipeline(
     eventType,
   };
 
-  const judge = options.judge ?? createDeepSeekDealJudge();
+  // Default judge is the Malaysia-market-aware adapter (task Part B section
+  // 14) — it computes the market benchmark/comparison itself (via product
+  // identity extracted from facts.title) and weighs it heavily alongside
+  // Shopee's own claimed discount, rather than judging Shopee's discount %
+  // in isolation. `options.judge` (tests, and any future evidence path that
+  // wants a plain judge) bypasses this entirely.
+  let marketBenchmark: ShopeeDealMarketBenchmark | null = null;
+
+  const judge: DealJudge =
+    options.judge ??
+    (await (async () => {
+      const marketAwareJudge = await buildShopeeMarketAwareJudge({
+        productTitle: facts.title,
+        shopeeEvidence: {
+          sellerOriginalPrice: referencePrice,
+          baseProductPrice: currentPrice,
+          sellerDiscountPercent: discountPercent,
+          voucherPrice: options.dealMetadata?.voucherPrice ?? null,
+          voucherSavings: options.dealMetadata?.voucherSavings ?? null,
+        },
+      });
+
+      if (marketAwareJudge.marketEvidence.status === "ok") {
+        marketBenchmark = {
+          officialRrp: marketAwareJudge.marketEvidence.officialRrp,
+          medianMarketPrice: marketAwareJudge.marketEvidence.medianMarketPrice,
+          lowestCrediblePrice: marketAwareJudge.marketEvidence.lowestCrediblePrice,
+          observationCount: marketAwareJudge.marketEvidence.observationCount,
+          confidence: marketAwareJudge.marketEvidence.confidence,
+          observations: marketAwareJudge.marketEvidence.observations.map((observation) => ({
+            merchant: observation.merchant,
+            url: observation.url,
+            price: observation.price,
+            capturedAt: observation.capturedAt,
+          })),
+        };
+      }
+
+      return marketAwareJudge;
+    })());
+
   const verdict = await judge.evaluate(judgeInput);
 
   if (verdict.score === 0 && verdict.reason.startsWith(AI_UNAVAILABLE_REASON_PREFIX)) {
@@ -242,6 +285,7 @@ export async function runShopeeDealPipeline(
         evidenceSource: options.dealMetadata?.evidenceSource,
         voucherPrice: options.dealMetadata?.voucherPrice,
         voucherSavings: options.dealMetadata?.voucherSavings,
+        marketBenchmark,
       },
       existingDeal
     );
@@ -257,6 +301,7 @@ export async function runShopeeDealPipeline(
       listingId: observation.listingId,
       ...(options.dealMetadata?.voucherPrice != null ? { voucherPrice: options.dealMetadata.voucherPrice } : {}),
       ...(options.dealMetadata?.voucherSavings != null ? { voucherSavings: options.dealMetadata.voucherSavings } : {}),
+      ...(marketBenchmark ? { marketBenchmark } : {}),
     };
   }
 
@@ -269,6 +314,7 @@ export async function runShopeeDealPipeline(
     verdictReason: verdict.reason,
     ...(options.dealMetadata?.voucherPrice != null ? { voucherPrice: options.dealMetadata.voucherPrice } : {}),
     ...(options.dealMetadata?.voucherSavings != null ? { voucherSavings: options.dealMetadata.voucherSavings } : {}),
+    ...(marketBenchmark ? { marketBenchmark } : {}),
   };
 }
 

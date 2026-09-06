@@ -31,6 +31,14 @@ const ACK_TIMEOUT_MS = 1800;
 /** Backstop only — the extension's own poll budget (~10s, src/capture-session.js) always resolves well before this. */
 const RESULT_TIMEOUT_MS = 20_000;
 
+export interface CapturedShopeePriceBreakdown {
+  originalPrice?: unknown;
+  productDiscount?: unknown;
+  shopVoucherDiscount?: unknown;
+  voucherDiscount?: unknown;
+  estimatedPrice?: unknown;
+}
+
 export interface CapturedShopeeFacts {
   shopId: string;
   itemId: string;
@@ -41,6 +49,8 @@ export interface CapturedShopeeFacts {
   availability: "in_stock" | "out_of_stock" | "unknown";
   imageUrl: string | null;
   canonicalUrl: string;
+  /** Present only when the product page's Price Breakdown popup was readable (task Part A) — passed through untouched to analyzeCapturedShopeeLinkAction, which re-validates every field server-side (validate-price-breakdown.ts) before trusting any of it. */
+  priceBreakdown?: CapturedShopeePriceBreakdown;
 }
 
 export const CAPTURE_FAILURE_REASONS = [

@@ -39,7 +39,8 @@
         "src/extract.js",
         "src/identity.js",
         "src/cart-extract.js",
-        "src/cart-capture-session.js"
+        "src/cart-capture-session.js",
+        "src/price-breakdown-extract.js"
       ],
       "matches": ["https://shopee.com.my/*", "https://*.shopee.com.my/*"]
     }

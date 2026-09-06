@@ -33,6 +33,18 @@ export interface RawCapturedShopeeFacts {
   availability?: unknown;
   imageUrl?: unknown;
   canonicalUrl?: unknown;
+  /**
+   * The product-page "Price Breakdown" popup, when the admin's capture saw
+   * one (task Part A) — intentionally left as `unknown` here and NOT
+   * validated by this function. `validateShopeePriceBreakdown` (its own
+   * module) is the one place that validates/derives numbers from it;
+   * keeping that a separate step lets analyze-captured.ts distinguish
+   * "no popup was present" (this field absent/undefined — fall back to the
+   * plain reference-price path) from "a popup was present but its own
+   * numbers don't add up" (present but fails validation — must be reported,
+   * never silently downgraded to the fallback).
+   */
+  priceBreakdown?: unknown;
 }
 
 export interface ValidatedCapturedShopeeFacts {

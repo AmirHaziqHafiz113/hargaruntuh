@@ -35,8 +35,9 @@ import type { DealJudge } from "@/watcher/types";
 
 import { resolveShopeeAffiliateLink, type ResolveShopeeLinkOptions } from "./resolve-link";
 import type { AnalyzeShopeeLinkResult, ShopeeManualFactsWithPrice } from "./types";
-import { runShopeeDealPipeline } from "./analyze";
+import { runShopeeDealPipeline, type ShopeeDealMetadata } from "./analyze";
 import { validateCapturedShopeeFacts, type RawCapturedShopeeFacts } from "./validate-captured-facts";
+import { validateShopeePriceBreakdown, type RawShopeePriceBreakdown } from "./validate-price-breakdown";
 
 export interface AnalyzeCapturedShopeeFactsInput {
   /** The SAME affiliate URL already held by the admin's form/session state — never re-typed, never taken from the captured payload. */
@@ -100,6 +101,47 @@ export async function analyzeCapturedShopeeFacts(
     };
   }
 
+  // Step 4 (task Part A): the product-page Price Breakdown popup, when
+  // captured, is the PREFERRED reference-price evidence — it PROVES a
+  // genuine Product Discount rather than merely a struck-through display
+  // price. Absent entirely (the extension never attaches this field unless
+  // its own `originalPrice` was readable) -> fall back to the plain
+  // currentPrice/referencePrice above, unchanged from before this feature.
+  // Present but arithmetically broken on re-validation -> reported directly,
+  // NEVER silently downgraded to the fallback (a captured-but-broken
+  // breakdown is a data-integrity problem worth surfacing, not hiding).
+  let currentPrice = validated.value.currentPrice;
+  let referencePrice = validated.value.referencePrice;
+  let dealMetadata: ShopeeDealMetadata | undefined;
+
+  if (input.capture.priceBreakdown !== undefined && input.capture.priceBreakdown !== null) {
+    const breakdown = validateShopeePriceBreakdown(input.capture.priceBreakdown as RawShopeePriceBreakdown);
+
+    if (!breakdown.ok) {
+      return {
+        status: breakdown.code,
+        reason: breakdown.reason,
+        // Identity already resolved successfully above (same convention as
+        // every other NEEDS_PRODUCT_DATA return in this file) — lets the
+        // admin UI offer "Capture from Shopee" again without re-submitting
+        // the link.
+        ...(breakdown.code === "NEEDS_PRODUCT_DATA" ? { shopId: resolution.shopId, itemId: resolution.itemId } : {}),
+      };
+    }
+
+    // marketplaceBasePrice (never conditionalCheckoutPrice) is the FACTUAL
+    // deal-evidence price — see validate-price-breakdown.ts's own doc for
+    // why (the Razer worked example: RM649 -> RM92.91, not the
+    // voucher-conditional RM88.91).
+    currentPrice = breakdown.value.marketplaceBasePrice;
+    referencePrice = breakdown.value.marketplaceReferencePrice;
+    dealMetadata = {
+      evidenceSource: "price_breakdown",
+      voucherPrice: breakdown.value.conditionalCheckoutPrice,
+      voucherSavings: breakdown.value.conditionalVoucherSavings,
+    };
+  }
+
   const facts: ShopeeManualFactsWithPrice = {
     marketplace: "shopee",
     itemId: resolution.itemId,
@@ -112,12 +154,12 @@ export async function analyzeCapturedShopeeFacts(
     // The admin's original link, preserved verbatim.
     affiliateUrl,
     imageUrl: validated.value.imageUrl,
-    currentPrice: validated.value.currentPrice,
-    referencePrice: validated.value.referencePrice,
+    currentPrice,
+    referencePrice,
     currency: validated.value.currency,
     availability: validated.value.availability,
     shopName: null,
   };
 
-  return runShopeeDealPipeline(facts, { judge: options.judge });
+  return runShopeeDealPipeline(facts, { judge: options.judge, dealMetadata });
 }

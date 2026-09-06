@@ -134,6 +134,35 @@ describe("upsertManualShopeeDeal", () => {
     });
   });
 
+  it("stores marketBenchmark in the deal's reason JSONB when the market-aware judge ran with real observations", async () => {
+    const insertChain = makeChain({ data: { id: "deal-new" }, error: null });
+
+    fromSpy.mockReturnValueOnce(insertChain);
+
+    const marketBenchmark = {
+      officialRrp: null,
+      medianMarketPrice: 299,
+      lowestCrediblePrice: 289,
+      observationCount: 3,
+      confidence: "HIGH",
+      observations: [{ merchant: "Retailer A", url: "https://retailer.my/a", price: 289, capturedAt: "2026-01-01T00:00:00.000Z" }],
+    };
+
+    await upsertManualShopeeDeal({ ...baseInput, marketBenchmark }, null);
+
+    expect((insertChain.insertPayload as { reason: { marketBenchmark: unknown } }).reason.marketBenchmark).toEqual(marketBenchmark);
+  });
+
+  it("omits marketBenchmark from reason entirely when it was not supplied (INSUFFICIENT_EVIDENCE case)", async () => {
+    const insertChain = makeChain({ data: { id: "deal-new" }, error: null });
+
+    fromSpy.mockReturnValueOnce(insertChain);
+
+    await upsertManualShopeeDeal(baseInput, null);
+
+    expect((insertChain.insertPayload as { reason: Record<string, unknown> }).reason).not.toHaveProperty("marketBenchmark");
+  });
+
   it("takes over an existing (even automated) deal, forcing management_source to 'manual'", async () => {
     const updateChain = makeChain({ error: null });
 

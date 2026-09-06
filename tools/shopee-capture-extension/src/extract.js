@@ -368,6 +368,47 @@ function parsePriceAmount(text) {
 }
 
 /**
+ * A candidate price is excluded when a SIBLING leaf (same immediate parent
+ * — a "row") reads as one of the Shopee Price Breakdown popup's own labels
+ * (Original Price / Product Discount / Shop Voucher Discount / Voucher
+ * Discount / Estimated Price — see price-breakdown-extract.js). Without
+ * this, a bare positive value like "RM649.00" or "RM88.91" inside that
+ * popup — which is read separately and more precisely by
+ * price-breakdown-extract.js's own label-value association — would ALSO
+ * look like an ordinary product price to this generic scanner, and a
+ * SECOND distinct value alongside the real `.price-current` reading would
+ * make `extractShopeeProductFacts` report a false "ambiguous multi-variant
+ * price" the moment the popup is open. This check can only ever REMOVE a
+ * candidate, never add one, so it cannot change any existing fixture's
+ * result unless that fixture's markup itself contains one of these five
+ * labels as a sibling of a price node (none of extract.test.js's fixtures
+ * do — verified by the full suite staying green).
+ */
+const PRICE_BREAKDOWN_LABEL_PATTERN = /original\s*price|product\s*discount|voucher\s*discount|estimated\s*price/i;
+
+function isSiblingOfPriceBreakdownLabel(el) {
+  const parent = el.parentElement;
+
+  if (!isElement(parent)) {
+    return false;
+  }
+
+  for (const sibling of parent.children) {
+    // Only a LEAF sibling's text counts — a big, non-leaf container sibling
+    // (e.g. the whole Price Breakdown popup, if it happens to share a
+    // grandparent with an unrelated price) would otherwise leak its ENTIRE
+    // recursive text content ("Original Price RM649.00 Product Discount
+    // ...") onto a price that has nothing to do with it. Same reasoning as
+    // hasExcludedTextNearby's own "direct text only" rule above.
+    if (sibling !== el && sibling.children.length === 0 && PRICE_BREAKDOWN_LABEL_PATTERN.test((sibling.textContent ?? "").trim())) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Collects every leaf-ish element whose OWN trimmed text is a bare Ringgit
  * price token, splitting them into current-price vs reference-price
  * candidates and dropping anything inside an excluded subtree or near
@@ -399,7 +440,7 @@ function collectPriceCandidates(doc) {
       continue;
     }
 
-    if (isInExcludedSubtree(el) || hasExcludedTextNearby(el)) {
+    if (isInExcludedSubtree(el) || hasExcludedTextNearby(el) || isSiblingOfPriceBreakdownLabel(el)) {
       continue;
     }
 

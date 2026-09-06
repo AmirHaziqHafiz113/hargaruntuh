@@ -130,15 +130,26 @@ export interface UpsertManualShopeeDealInput {
   aiScore: number;
   aiReason: string;
   /**
-   * Present only when this deal came from the cart-discount evidence path
-   * (analyze-cart-captured.ts) — admin-facing/social-copy CONTEXT stored in
+   * Present only when this deal came from a voucher-aware evidence path —
+   * the product-page Price Breakdown popup (analyze-captured.ts, PREFERRED)
+   * or the cart-discount fallback (analyze-cart-captured.ts, DEMOTED — see
+   * that module's own doc) — admin-facing/social-copy CONTEXT stored in
    * `deals.reason` only, never sent to DealJudge (see runShopeeDealPipeline's
    * own doc: currentPrice/referencePrice above already reflect the genuine
    * PRODUCT discount alone; voucher figures are conditional and additional).
    */
-  evidenceSource?: "cart_discount";
+  evidenceSource?: "cart_discount" | "price_breakdown";
   voucherPrice?: number | null;
   voucherSavings?: number | null;
+  /** Present only when the market-aware judge (src/shopee/market-deal-judge.ts) ran with real observations — admin transparency only (task section 17), never re-derived from this stored copy. */
+  marketBenchmark?: {
+    officialRrp: number | null;
+    medianMarketPrice: number | null;
+    lowestCrediblePrice: number | null;
+    observationCount: number;
+    confidence: string;
+    observations: Array<{ merchant: string; url: string; price: number; capturedAt: string }>;
+  } | null;
 }
 
 export interface UpsertManualShopeeDealResult {
@@ -176,6 +187,7 @@ export async function upsertManualShopeeDeal(
     evidenceSource: input.evidenceSource ?? "product_page",
     ...(input.voucherPrice != null ? { voucherPrice: input.voucherPrice } : {}),
     ...(input.voucherSavings != null ? { voucherSavings: input.voucherSavings } : {}),
+    ...(input.marketBenchmark ? { marketBenchmark: input.marketBenchmark } : {}),
     aiJudge: { verdict: input.aiVerdict, score: input.aiScore, reason: input.aiReason, judgedAt: now },
   };
 

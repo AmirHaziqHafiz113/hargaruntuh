@@ -70,7 +70,16 @@ export type ShopeeAnalysisFailureStatus =
   /** Subtotal / Product Discount / Voucher Discount / Saved / Total Amount do not arithmetically agree (beyond a small rounding tolerance). */
   | "CART_CAPTURE_INCONSISTENT"
   /** Product Discount was zero (or absent) — any apparent "discount" is voucher-only, which must never be presented as a genuine product markdown. */
-  | "NO_PRODUCT_DISCOUNT";
+  | "NO_PRODUCT_DISCOUNT"
+  /**
+   * The product-page Price Breakdown popup WAS captured, but its own
+   * numbers do not arithmetically agree (see validate-price-breakdown.ts) —
+   * e.g. Estimated Price does not match Original Price minus the shown
+   * discounts within tolerance. Never silently falls back to a plain
+   * struck-through price in this case (task Part A: a captured-but-broken
+   * breakdown must be reported, not quietly ignored).
+   */
+  | "PRICE_BREAKDOWN_INCONSISTENT";
 
 export interface ShopeeAnalysisFailure {
   status: ShopeeAnalysisFailureStatus;
@@ -118,6 +127,22 @@ export interface ShopeeJudgedResult {
    */
   voucherPrice?: number;
   voucherSavings?: number;
+  /**
+   * Present only when the market-aware judge ran with product-identity
+   * confidence high enough to query for Malaysia market observations (task
+   * Part B section 16's "MALAYSIA MARKET" admin display section) — omitted
+   * (not merely empty) when the benchmark had `INSUFFICIENT_EVIDENCE`, so
+   * the admin UI can distinguish "we checked and found nothing" naturally
+   * via absence rather than a separate flag.
+   */
+  marketBenchmark?: {
+    officialRrp: number | null;
+    medianMarketPrice: number | null;
+    lowestCrediblePrice: number | null;
+    observationCount: number;
+    confidence: string;
+    observations: Array<{ merchant: string; url: string; price: number; capturedAt: string }>;
+  };
 }
 
 export type AnalyzeShopeeLinkResult = ShopeeAnalysisFailure | ShopeeNotADealResult | ShopeeJudgedResult;

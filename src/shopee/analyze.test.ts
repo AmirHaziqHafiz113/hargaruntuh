@@ -1,17 +1,34 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { persistNormalizedListingObservation, loadMarketplaceIds, findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal } =
-  vi.hoisted(() => ({
-    persistNormalizedListingObservation: vi.fn(),
-    loadMarketplaceIds: vi.fn(),
-    findExistingDeal: vi.fn(),
-    loadExistingShopeeDealSnapshot: vi.fn(),
-    upsertManualShopeeDeal: vi.fn(),
-  }));
+const {
+  persistNormalizedListingObservation,
+  loadMarketplaceIds,
+  findExistingDeal,
+  loadExistingShopeeDealSnapshot,
+  upsertManualShopeeDeal,
+  buildShopeeMarketAwareJudgeMock,
+} = vi.hoisted(() => ({
+  persistNormalizedListingObservation: vi.fn(),
+  loadMarketplaceIds: vi.fn(),
+  findExistingDeal: vi.fn(),
+  loadExistingShopeeDealSnapshot: vi.fn(),
+  upsertManualShopeeDeal: vi.fn(),
+  buildShopeeMarketAwareJudgeMock: vi.fn(),
+}));
 
 vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation }));
 vi.mock("@/ingestion/repository", () => ({ loadMarketplaceIds }));
 vi.mock("./deal-write", () => ({ findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal }));
+// analyze.ts's default judge (market-deal-judge.ts) statically imports the
+// existing-data-provider, which imports the real supabaseAdmin singleton —
+// this throws at module-evaluation time without an env var these tests
+// never set. No test here relies on the market-aware judge actually
+// querying real data (they inject `judge` explicitly).
+vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
+// Only the "default judge" describe block below exercises this — every
+// other test in this file passes `judge` explicitly, short-circuiting
+// analyze.ts's call to buildShopeeMarketAwareJudge entirely.
+vi.mock("./market-deal-judge", () => ({ buildShopeeMarketAwareJudge: buildShopeeMarketAwareJudgeMock }));
 
 import { analyzeShopeeAffiliateLink } from "./analyze";
 import type { BoundedFetchResult } from "./http";
@@ -241,5 +258,96 @@ describe("analyzeShopeeAffiliateLink", () => {
 
     expect(result).toMatchObject({ status: "NOT_A_DEAL", reason: "UNAVAILABLE" });
     expect(judge.evaluate).not.toHaveBeenCalled();
+  });
+});
+
+describe("analyzeShopeeAffiliateLink — default judge is Malaysia-market-aware", () => {
+  it("builds the market-aware judge from facts.title/currentPrice/referencePrice and threads a real marketBenchmark through to both the persisted deal and the returned result", async () => {
+    const marketAwareEvaluate = vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 91, reason: "Well below the typical Malaysian price." });
+
+    buildShopeeMarketAwareJudgeMock.mockResolvedValue({
+      evaluate: marketAwareEvaluate,
+      marketEvidence: {
+        status: "ok",
+        officialRrp: null,
+        medianMarketPrice: 299,
+        lowestCrediblePrice: 289,
+        observationCount: 3,
+        confidence: "HIGH",
+        observations: [
+          {
+            merchant: "Retailer A",
+            url: "https://retailer.my/a",
+            price: 289,
+            referencePrice: null,
+            availability: "in_stock",
+            sourceType: "MARKETPLACE_CURRENT_PRICE",
+            capturedAt: "2026-01-01T00:00:00.000Z",
+            identityConfidence: "HIGH",
+          },
+        ],
+      },
+      comparison: {
+        sellerClaimedDiscountPercent: 33.33,
+        marketSavingsAmount: 199,
+        marketSavingsPercent: 66.55,
+        officialRrpSavingsPercent: null,
+        vsLowestCredibleSavingsPercent: 65.4,
+      },
+    });
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+    });
+
+    expect(buildShopeeMarketAwareJudgeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        productTitle: "Haier 20KG Washer",
+        shopeeEvidence: expect.objectContaining({ sellerOriginalPrice: 150, baseProductPrice: 100, voucherPrice: null, voucherSavings: null }),
+      })
+    );
+    expect(marketAwareEvaluate).toHaveBeenCalledTimes(1);
+
+    const expectedMarketBenchmark = {
+      officialRrp: null,
+      medianMarketPrice: 299,
+      lowestCrediblePrice: 289,
+      observationCount: 3,
+      confidence: "HIGH",
+      observations: [{ merchant: "Retailer A", url: "https://retailer.my/a", price: 289, capturedAt: "2026-01-01T00:00:00.000Z" }],
+    };
+
+    expect(result).toMatchObject({ status: "STRONG_DEAL", marketBenchmark: expectedMarketBenchmark });
+    expect(upsertManualShopeeDeal).toHaveBeenCalledWith(expect.objectContaining({ marketBenchmark: expectedMarketBenchmark }), null);
+  });
+
+  it("omits marketBenchmark from the persisted deal and the result when market evidence is INSUFFICIENT_EVIDENCE", async () => {
+    buildShopeeMarketAwareJudgeMock.mockResolvedValue({
+      evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 70, reason: "ok" }),
+      marketEvidence: {
+        status: "INSUFFICIENT_EVIDENCE",
+        officialRrp: null,
+        medianMarketPrice: null,
+        lowestCrediblePrice: null,
+        observationCount: 0,
+        confidence: "INSUFFICIENT_EVIDENCE",
+        observations: [],
+      },
+      comparison: {
+        sellerClaimedDiscountPercent: 33.33,
+        marketSavingsAmount: null,
+        marketSavingsPercent: null,
+        officialRrpSavingsPercent: null,
+        vsLowestCredibleSavingsPercent: null,
+      },
+    });
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+    });
+
+    expect(result.status).toBe("STRONG_DEAL");
+    expect(result).not.toHaveProperty("marketBenchmark");
+    expect(upsertManualShopeeDeal).toHaveBeenCalledWith(expect.objectContaining({ marketBenchmark: null }), null);
   });
 });
