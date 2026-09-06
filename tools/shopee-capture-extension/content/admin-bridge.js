@@ -21,10 +21,17 @@
 
 const PAGE_MESSAGE_SOURCE = "cheapskit-admin";
 const EXTENSION_MESSAGE_SOURCE = "cheapskit-extension";
+const LOG_PREFIX = "[cheapskit-shopee-capture]";
+
+function log(...args) {
+  console.log(LOG_PREFIX, ...args);
+}
 
 function postToPage(payload) {
   window.postMessage({ source: EXTENSION_MESSAGE_SOURCE, ...payload }, window.location.origin);
 }
+
+log("admin_bridge_ready");
 
 window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== window.location.origin) {
@@ -38,6 +45,8 @@ window.addEventListener("message", (event) => {
   }
 
   const { captureId, shopId, itemId, affiliateUrl } = data;
+
+  log("capture_request_received");
 
   // Immediate ack, BEFORE talking to the background worker at all — this is
   // what lets the page reliably detect "the extension is installed and
@@ -60,6 +69,8 @@ chrome.runtime.onMessage.addListener((message) => {
   if (!message || message.type !== "CAPTURE_RESULT") {
     return;
   }
+
+  log("result_forwarded_to_admin");
 
   postToPage({
     type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT",

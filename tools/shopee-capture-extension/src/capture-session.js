@@ -12,8 +12,15 @@
  * anything without a session already having been supplied by the caller.
  */
 
-import { extractShopeeProductFacts } from "./extract";
-import { extractShopeeIdentityFromUrl } from "./identity";
+// Explicit ".js" extensions are required here — not a style choice.
+// Browser ES module resolution (unlike Node/Vite's test resolution) does
+// NOT append an extension to an extensionless relative specifier; this
+// file is loaded for real via a browser `import()` from
+// content/shopee-capture.js, so an extensionless specifier here would
+// throw a module-resolution error at runtime despite working fine under
+// vitest.
+import { extractShopeeProductFacts } from "./extract.js";
+import { extractShopeeIdentityFromUrl } from "./identity.js";
 
 /** Grace period to let a Shopee SPA settle its own client-side route before concluding the page isn't a product page at all. Part of, not additional to, the overall poll budget. */
 export const UNSUPPORTED_PAGE_GRACE_MS = 1500;

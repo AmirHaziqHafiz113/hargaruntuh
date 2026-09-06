@@ -1,100 +1,108 @@
 /* global chrome */
 
 /**
- * Shopee-tab content script — thin browser glue around the pure decision
- * logic in ../src/capture-session.js (unit tested there; this file is the
- * untestable timer/messaging wiring around it).
+ * Shopee-tab content script — thin browser glue around the pure,
+ * unit-tested logic in ../src/{identity,extract,capture-session,bootstrap}.js.
  *
- * Does ABSOLUTELY NOTHING — no polling, no DOM reads beyond the one
- * existence check below, no messages to the background worker beyond the
- * initial query — unless CAPTURE_QUERY confirms an active, user-initiated
- * capture session for this exact tab (task section 4/16: never acts on
- * arbitrary Shopee browsing). Loaded as an ES module (see manifest.json's
- * `"type": "module"` on this content script) purely so it can import the
- * shared, unit-tested decision modules directly rather than duplicating
- * their logic inline.
+ * MUST be a classic (non-module) script: Manifest V3's `content_scripts`
+ * manifest key has NO `"type": "module"` option — that key only exists for
+ * the BACKGROUND service worker (see background.js's own doc). An earlier
+ * version of this file used a top-level `import` statement while declaring
+ * `"type": "module"` on this content-script entry; Chrome silently ignored
+ * the unrecognised key, injected this file as an ordinary classic script,
+ * and its `import` threw `Uncaught SyntaxError: Cannot use import
+ * statement outside a module` immediately — meaning this script never ran
+ * AT ALL. That is the confirmed root cause of every production
+ * CAPTURE_TIMEOUT: the admin-bridge ack (a separate, import-free classic
+ * script) always worked, but nothing on the Shopee tab side ever executed
+ * to query a session, poll the page, or report a result.
+ *
+ * The fix: stay a classic script, and load the real ES modules with a
+ * DYNAMIC `import()` of their `chrome.runtime.getURL(...)` address — this
+ * works from any script (module or not) per the JS spec, and is Chrome's
+ * documented mechanism for a content script to use extension-packaged ES
+ * modules. The three files it loads are declared in `web_accessible_resources`,
+ * scoped to Shopee page matches only (see manifest.json).
  */
 
-import { DEFAULT_CAPTURE_BUDGET_MS, runCaptureTick } from "../src/capture-session.js";
+const LOG_PREFIX = "[cheapskit-shopee-capture]";
 
-const POLL_INTERVAL_MS = 400;
-const QUERY_RETRY_ATTEMPTS = 6;
-const QUERY_RETRY_DELAY_MS = 250;
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function log(...args) {
+  console.log(LOG_PREFIX, ...args);
 }
 
-function queryActiveSession() {
+function sendMessage(message) {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: "CAPTURE_QUERY" }, (response) => {
+    chrome.runtime.sendMessage(message, (response) => {
       resolve(chrome.runtime.lastError ? null : response);
     });
   });
 }
 
-/** Retries the query briefly — closes the small window between chrome.tabs.create() resolving in the background worker and this tab's own content script starting up. */
-async function findActiveSessionWithRetry() {
-  for (let attempt = 0; attempt < QUERY_RETRY_ATTEMPTS; attempt += 1) {
-    const response = await queryActiveSession();
+async function loadModules() {
+  const [bootstrap, captureSession] = await Promise.all([
+    import(chrome.runtime.getURL("src/bootstrap.js")),
+    import(chrome.runtime.getURL("src/capture-session.js")),
+  ]);
 
-    if (response && response.active) {
-      return { captureId: response.captureId, shopId: response.shopId, itemId: response.itemId };
-    }
-
-    await sleep(QUERY_RETRY_DELAY_MS);
-  }
-
-  return null;
+  return { ...bootstrap, ...captureSession };
 }
 
-function reportResult(captureId, status, facts) {
-  chrome.runtime.sendMessage({ type: "CAPTURE_RESULT", captureId, status, facts });
-}
+async function main() {
+  log("content_script_loaded");
 
-async function runCaptureLoop(session) {
-  const startedAt = Date.now();
-  let reported = false;
+  const { findActiveSessionWithRetry, startCaptureLoop, runCaptureTick, DEFAULT_CAPTURE_BUDGET_MS } = await loadModules();
 
-  const tick = () => {
-    if (reported) {
-      return;
-    }
+  log("session_lookup_start");
 
-    const decision = runCaptureTick(session, {
-      locationHref: window.location.href,
-      doc: document,
-      elapsedMs: Date.now() - startedAt,
-      budgetMs: DEFAULT_CAPTURE_BUDGET_MS,
-    });
-
-    if (!decision || decision.status === "pending") {
-      return;
-    }
-
-    reported = true;
-    clearInterval(intervalId);
-
-    if (decision.status === "ok") {
-      reportResult(session.captureId, "ok", decision.facts);
-    } else {
-      reportResult(session.captureId, decision.status);
-    }
-  };
-
-  const intervalId = setInterval(tick, POLL_INTERVAL_MS);
-
-  // One immediate check too — no reason to wait a full interval before the
-  // first look when the page happened to already be ready.
-  tick();
-}
-
-(async () => {
-  const session = await findActiveSessionWithRetry();
+  const session = await findActiveSessionWithRetry({ sendMessage });
 
   if (!session) {
+    log("session_missing");
+
     return;
   }
 
-  await runCaptureLoop(session);
-})();
+  log("session_found");
+
+  let pollAttempt = 0;
+
+  startCaptureLoop({
+    session,
+    now: Date.now,
+    decide: (elapsedMs) => {
+      pollAttempt += 1;
+      log("poll_tick", "attempt=" + pollAttempt);
+
+      if (pollAttempt === 1) {
+        log("identity_check");
+        log("poll_start");
+      }
+
+      return runCaptureTick(
+        { captureId: session.captureId, shopId: session.shopId, itemId: session.itemId },
+        { locationHref: window.location.href, doc: document, elapsedMs, budgetMs: DEFAULT_CAPTURE_BUDGET_MS }
+      );
+    },
+    onTerminal: (decision) => {
+      if (decision.status === "ok") {
+        log("capture_success");
+        chrome.runtime.sendMessage({ type: "CAPTURE_RESULT", captureId: session.captureId, status: "ok", facts: decision.facts });
+
+        return;
+      }
+
+      if (decision.status === "CAPTURE_INCOMPLETE") {
+        log("capture_incomplete");
+      } else if (decision.status === "CAPTURE_TIMEOUT") {
+        log("capture_timeout");
+      } else {
+        log("capture_" + decision.status.toLowerCase());
+      }
+
+      chrome.runtime.sendMessage({ type: "CAPTURE_RESULT", captureId: session.captureId, status: decision.status });
+    },
+  });
+}
+
+main();

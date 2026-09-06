@@ -11,7 +11,8 @@
     "http://localhost:3000/admin/sources/shopee*"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "content_scripts": [
     {
@@ -22,8 +23,13 @@
     {
       "matches": ["https://shopee.com.my/*", "https://*.shopee.com.my/*"],
       "js": ["content/shopee-capture.js"],
-      "type": "module",
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/bootstrap.js", "src/capture-session.js", "src/extract.js", "src/identity.js"],
+      "matches": ["https://shopee.com.my/*", "https://*.shopee.com.my/*"]
     }
   ]
 }

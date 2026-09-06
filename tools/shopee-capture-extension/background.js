@@ -1,5 +1,4 @@
 /* global chrome */
-"use strict";
 
 /**
  * Background service worker — the one place that opens the Shopee tab and
@@ -12,10 +11,26 @@
  * Holds the affiliate URL only for the single moment it takes to call
  * chrome.tabs.create() with it — never stored, never logged, never
  * included in any console output anywhere in this file.
+ *
+ * Declared as an ES module in manifest.json (`"background": {"service_worker":
+ * "background.js", "type": "module"}`) — a real, documented MV3 capability
+ * for the background service worker specifically (unlike `content_scripts`
+ * entries, which have NO such key — see content/shopee-capture.js's own
+ * doc for why THAT file stays a classic script). Being a module is what
+ * lets this file both `import` the pure session-store logic AND `export`
+ * its own handlers for direct unit testing.
  */
 
+import {
+  attachShopeeTabId,
+  buildSession,
+  findSessionByShopeeTabId,
+  pruneStaleSessions,
+  removeSession,
+} from "./src/session-store.js";
+
 const STORAGE_KEY = "cheapskitShopeeCaptures";
-const SESSION_MAX_AGE_MS = 2 * 60 * 1000;
+const LOG_PREFIX = "[cheapskit-shopee-capture]";
 
 async function readSessions() {
   const stored = await chrome.storage.session.get(STORAGE_KEY);
@@ -27,22 +42,10 @@ async function writeSessions(sessions) {
   await chrome.storage.session.set({ [STORAGE_KEY]: sessions });
 }
 
-/** Drops any capture session older than SESSION_MAX_AGE_MS — defensive tidy-up only; every normal session is already deleted as soon as its result is delivered. */
-function pruneStaleSessions(sessions) {
-  const now = Date.now();
-  const fresh = {};
-
-  for (const [captureId, session] of Object.entries(sessions)) {
-    if (now - session.createdAt < SESSION_MAX_AGE_MS) {
-      fresh[captureId] = session;
-    }
-  }
-
-  return fresh;
-}
-
-async function handleCaptureStart(message, sender, sendResponse) {
+export async function handleCaptureStart(message, sender, sendResponse) {
   const { captureId, shopId, itemId, affiliateUrl } = message;
+
+  console.log(LOG_PREFIX, "capture_request_received");
 
   if (typeof captureId !== "string" || typeof shopId !== "string" || typeof itemId !== "string" || typeof affiliateUrl !== "string") {
     sendResponse({ ok: false, reason: "Malformed capture-start message." });
@@ -58,24 +61,28 @@ async function handleCaptureStart(message, sender, sendResponse) {
     return;
   }
 
+  // Section 5 fix: the session MUST exist in storage BEFORE the Shopee tab
+  // is created — otherwise the new tab's content script can query for an
+  // active session (immediately on injection) before this write has
+  // completed, and find nothing. `shopeeTabId` starts null here precisely
+  // because we don't have it yet; it is attached in a SECOND write right
+  // after chrome.tabs.create() resolves, below.
+  let sessions = pruneStaleSessions(await readSessions());
+
+  sessions[captureId] = buildSession({ shopId, itemId, adminTabId });
+  await writeSessions(sessions);
+  console.log(LOG_PREFIX, "session_saved");
+
   const tab = await chrome.tabs.create({ url: affiliateUrl });
+  console.log(LOG_PREFIX, "shopee_tab_created", "tabId=" + tab.id);
 
-  const sessions = pruneStaleSessions(await readSessions());
-
-  sessions[captureId] = {
-    shopId,
-    itemId,
-    adminTabId,
-    shopeeTabId: tab.id,
-    createdAt: Date.now(),
-  };
-
+  sessions = attachShopeeTabId(await readSessions(), captureId, tab.id);
   await writeSessions(sessions);
 
   sendResponse({ ok: true });
 }
 
-async function handleCaptureQuery(_message, sender, sendResponse) {
+export async function handleCaptureQuery(_message, sender, sendResponse) {
   const tabId = sender.tab && sender.tab.id;
 
   if (typeof tabId !== "number") {
@@ -85,33 +92,41 @@ async function handleCaptureQuery(_message, sender, sendResponse) {
   }
 
   const sessions = await readSessions();
-  const entry = Object.entries(sessions).find(([, session]) => session.shopeeTabId === tabId);
+  const found = findSessionByShopeeTabId(sessions, tabId);
 
-  if (!entry) {
+  if (!found) {
     sendResponse({ active: false });
 
     return;
   }
 
-  const [captureId, session] = entry;
-
-  sendResponse({ active: true, captureId, shopId: session.shopId, itemId: session.itemId });
+  sendResponse({
+    active: true,
+    captureId: found.captureId,
+    shopId: found.session.shopId,
+    itemId: found.session.itemId,
+    createdAt: found.session.createdAt,
+  });
 }
 
-async function handleCaptureResult(message, _sender, sendResponse) {
+export async function handleCaptureResult(message, _sender, sendResponse) {
   const { captureId, status, facts } = message;
+
+  console.log(LOG_PREFIX, "capture_result_received", "status=" + status);
 
   const sessions = await readSessions();
   const session = sessions[captureId];
 
   if (!session) {
+    // Already delivered (or expired) — a duplicate report from a second
+    // content-script instance (e.g. a stray tick racing the terminal one)
+    // is a safe no-op, never a second delivery to the admin tab.
     sendResponse({ ok: false, reason: "No matching capture session (already completed or expired)." });
 
     return;
   }
 
-  delete sessions[captureId];
-  await writeSessions(sessions);
+  await writeSessions(removeSession(sessions, captureId));
 
   try {
     await chrome.tabs.sendMessage(session.adminTabId, { type: "CAPTURE_RESULT", captureId, status, facts });
@@ -143,5 +158,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     default:
       return false;
+  }
+});
+
+/**
+ * Diagnostic only (task section 4's `shopee_tab_updated status=...`
+ * breadcrumb) — never used for capture logic itself (the content script's
+ * own polling, timed from session.createdAt, is what actually decides
+ * readiness). Lets a developer see in the service worker console whether
+ * the Shopee tab is navigating/redirecting at all, independent of whether
+ * the content script ever reports back.
+ */
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (!changeInfo.status) {
+    return;
+  }
+
+  const sessions = await readSessions();
+
+  if (findSessionByShopeeTabId(sessions, tabId)) {
+    console.log(LOG_PREFIX, "shopee_tab_updated", "status=" + changeInfo.status);
   }
 });
