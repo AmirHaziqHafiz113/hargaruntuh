@@ -85,6 +85,26 @@ export interface ShopeeAnalysisFailure {
   itemId?: string;
 }
 
+/**
+ * The link resolved to a REAL, recognised Shopee page — this is NOT an
+ * error, and the admin UI must never show it with the same alarming
+ * styling as `ShopeeAnalysisFailure` — but Shopee's own server-side
+ * redirect exposed no identifiable product identity (e.g. a category page
+ * carrying only affiliate-attribution query state such as `mmp_pid`/
+ * `utm_*` — none of which are ever interpreted as a product id). Recovered
+ * by browser capture in DISCOVER_IDENTITY_CAPTURE mode
+ * (analyze-captured.ts): the admin opens the ORIGINAL affiliate URL in
+ * their own browser, Shopee's client-rendered SPA flow settles on the real
+ * product page, and the extension discovers shopId/itemId from THAT page's
+ * own URL instead.
+ */
+export interface ShopeeBrowserResolutionRequired {
+  status: "BROWSER_RESOLUTION_REQUIRED";
+  reason: string;
+  /** Safe (no tracking values) hostname/path/query-key-NAME facts about the page the server actually landed on — never the affiliate URL, never a query VALUE. */
+  diagnostic?: ShopeeResolutionDiagnostic;
+}
+
 /** A factually qualifying deal that the deterministic filter rejected — never reached AI. */
 export interface ShopeeNotADealResult {
   status: "NOT_A_DEAL";
@@ -132,4 +152,8 @@ export interface ShopeeJudgedResult {
   };
 }
 
-export type AnalyzeShopeeLinkResult = ShopeeAnalysisFailure | ShopeeNotADealResult | ShopeeJudgedResult;
+export type AnalyzeShopeeLinkResult =
+  | ShopeeAnalysisFailure
+  | ShopeeBrowserResolutionRequired
+  | ShopeeNotADealResult
+  | ShopeeJudgedResult;

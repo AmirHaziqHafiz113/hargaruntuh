@@ -97,6 +97,33 @@ describe("handleCaptureStart", () => {
     expect(chromeMock.tabs.create).not.toHaveBeenCalled();
     expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
   });
+
+  it("D: accepts a DISCOVER_IDENTITY_CAPTURE start (shopId/itemId both null) and opens the original affiliate URL", async () => {
+    const sendResponse = vi.fn();
+
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: null, itemId: null, affiliateUrl: "https://s.shopee.com.my/9zxWtA5oTZ" },
+      makeSender(1),
+      sendResponse
+    );
+
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: "https://s.shopee.com.my/9zxWtA5oTZ" });
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+    expect(sessionStorage.cheapskitShopeeCaptures.cap1).toMatchObject({ shopId: null, itemId: null });
+  });
+
+  it("rejects a mixed-identity start — one of shopId/itemId present, the other missing", async () => {
+    const sendResponse = vi.fn();
+
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: null, affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      sendResponse
+    );
+
+    expect(chromeMock.tabs.create).not.toHaveBeenCalled();
+    expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  });
 });
 
 describe("handleCaptureQuery", () => {

@@ -220,6 +220,34 @@ describe("analyzeShopeeAffiliateLink", () => {
     expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
   });
 
+  // A/B/C: the exact production case — https://s.shopee.com.my/9zxWtA5oTZ
+  // resolves to a REAL Shopee category page carrying only affiliate
+  // attribution query state (mmp_pid/uls_trackid/utm_*) and a category
+  // number (11000168) — none of which are ever a product item/shop id.
+  it("A/B/C: a real Shopee page with only affiliate-attribution/category query state returns BROWSER_RESOLUTION_REQUIRED, never guessing mmp_pid/utm_*/the category number as an id — no persistence, no AI", async () => {
+    const judge = { evaluate: vi.fn() };
+    const productionAffiliateUrl = "https://s.shopee.com.my/9zxWtA5oTZ";
+    const resolvedCategoryUrl =
+      "https://shopee.com.my/Health-Beauty-cat.11000168?mmp_pid=affiliate_int_1-13022017&uls_trackid=5clf00v900cj&utm_campaign=id_lh8ipa42tw&utm_content=affiliate_int_1-13022017&utm_medium=affiliates&utm_source=an_18332983801&utm_term=9zxWtA5oTZ";
+
+    const result = await analyzeShopeeAffiliateLink(productionAffiliateUrl, {
+      fetcher: fetcherFor(resolvedCategoryUrl, "<html></html>"),
+      judge,
+    });
+
+    expect(result).toMatchObject({ status: "BROWSER_RESOLUTION_REQUIRED" });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
+    expect(upsertManualShopeeDeal).not.toHaveBeenCalled();
+
+    if (result.status === "BROWSER_RESOLUTION_REQUIRED") {
+      expect(result.diagnostic?.resolvedPathPattern).toBe("/Health-Beauty-cat.11000168");
+      // The diagnostic is host/path/query-KEY-name only — never a value,
+      // never the tracking ids themselves.
+      expect(JSON.stringify(result.diagnostic)).not.toContain("5clf00v900cj");
+    }
+  });
+
   it("reports IGNORE without writing a deal when the judge says IGNORE", async () => {
     const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "IGNORE", score: 20, reason: "Trivial saving." }) };
 

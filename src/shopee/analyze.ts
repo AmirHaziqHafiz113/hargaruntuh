@@ -336,6 +336,22 @@ export async function analyzeShopeeAffiliateLink(
     return { status: "RESOLUTION_FAILED", reason: resolution.reason, diagnostic: resolution.diagnostic };
   }
 
+  if (resolution.status === "IDENTITY_UNRESOLVED") {
+    // A REAL, recognised Shopee page — not a broken link — that simply
+    // carries no identifiable product identity (e.g. a category/landing
+    // page an affiliate redirect can legitimately land on). Not an error:
+    // the admin can still recover this via browser capture, which
+    // discovers the real product identity from Shopee's own client-side
+    // SPA flow instead (analyze-captured.ts's DISCOVER_IDENTITY_CAPTURE
+    // path). Never persists a listing, never calls AI, never guesses.
+    return {
+      status: "BROWSER_RESOLUTION_REQUIRED",
+      reason:
+        "Cheapskit could not identify the product from Shopee's server redirect. Open the link in your browser to capture the actual product.",
+      diagnostic: resolution.diagnostic,
+    };
+  }
+
   const extracted = extractShopeeProductFacts(resolution.html);
 
   if (!extracted.title || extracted.currentPrice === null) {

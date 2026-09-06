@@ -153,7 +153,15 @@ export function useShopeeCapture() {
   useEffect(() => clearTimers, [clearTimers]);
 
   const startCapture = useCallback(
-    (affiliateUrl: string, shopId: string, itemId: string) => {
+    /**
+     * `shopId`/`itemId` are `null` for DISCOVER_IDENTITY_CAPTURE (task:
+     * "extend capture to support two modes") — the server could not
+     * resolve product identity from its own redirect-following
+     * (BROWSER_RESOLUTION_REQUIRED) and the extension instead discovers it
+     * from wherever Shopee's own browser/SPA flow settles. Non-null values
+     * are the existing VERIFIED_IDENTITY_CAPTURE behaviour, unchanged.
+     */
+    (affiliateUrl: string, shopId: string | null, itemId: string | null) => {
       clearTimers();
 
       const captureId = crypto.randomUUID();

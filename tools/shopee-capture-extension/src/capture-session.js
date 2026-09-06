@@ -39,6 +39,26 @@
  * owned by the CALLER (content/shopee-capture.js) across ticks, exactly
  * like `elapsedMs` itself already is — this keeps every branch here
  * testable with a plain object in, plain object out.
+ *
+ * -----------------------------------------------------------------------------
+ * Two capture modes (task: "extend capture to support two modes")
+ * -----------------------------------------------------------------------------
+ *   VERIFIED_IDENTITY_CAPTURE — `expected.shopId`/`expected.itemId` are
+ *     known non-null strings (the server already resolved identity before
+ *     opening the tab). A page whose OWN identity resolves to a DIFFERENT
+ *     shopId/itemId is refused as CAPTURE_IDENTITY_MISMATCH — unchanged
+ *     behaviour.
+ *
+ *   DISCOVER_IDENTITY_CAPTURE — `expected.shopId`/`expected.itemId` are
+ *     both `null` (the server could not resolve identity from its own
+ *     redirect-following at all; see analyze.ts's BROWSER_RESOLUTION_REQUIRED).
+ *     There is nothing to mismatch against — the FIRST recognised product
+ *     identity the browser's own navigation/SPA settles on becomes the
+ *     ground truth from that tick onward, exactly as if it had been known
+ *     from the start. A category/search/store page never produces a
+ *     recognised identity at all (task section 4), so it is handled by the
+ *     EXISTING `!identity` grace-period path below — never mistaken for a
+ *     product.
  */
 
 // Explicit ".js" extensions are required here — not a style choice.
@@ -64,16 +84,20 @@ export const DEFAULT_BREAKDOWN_REVEAL_WAIT_MS = 2000;
 
 /**
  * True only for a well-formed, non-expired active session — the single
- * gate `runCaptureTick` checks before doing anything else at all.
+ * gate `runCaptureTick` checks before doing anything else at all. Accepts
+ * EITHER known-identity sessions (both shopId/itemId non-empty strings —
+ * VERIFIED_IDENTITY_CAPTURE) OR discover-identity sessions (both `null` —
+ * DISCOVER_IDENTITY_CAPTURE); never a mix of one known and one missing.
  */
 export function hasActiveCaptureSession(session) {
-  return (
-    !!session &&
-    typeof session.captureId === "string" &&
-    session.captureId.length > 0 &&
-    typeof session.shopId === "string" &&
-    typeof session.itemId === "string"
-  );
+  if (!session || typeof session.captureId !== "string" || session.captureId.length === 0) {
+    return false;
+  }
+
+  const hasKnownIdentity = typeof session.shopId === "string" && session.shopId.length > 0 && typeof session.itemId === "string" && session.itemId.length > 0;
+  const isDiscoverIdentity = session.shopId === null && session.itemId === null;
+
+  return hasKnownIdentity || isDiscoverIdentity;
 }
 
 function buildFacts(extractionFacts, identity, locationHref, priceBreakdownFacts) {
@@ -101,11 +125,16 @@ export function decideCaptureTick({
   breakdownWaitBudgetMs = DEFAULT_BREAKDOWN_REVEAL_WAIT_MS,
 }) {
   const identity = extractShopeeIdentityFromUrl(locationHref);
+  // DISCOVER_IDENTITY_CAPTURE: nothing was known ahead of time, so there is
+  // nothing to mismatch against — the first identity the browser's own
+  // navigation settles on becomes the ground truth (see this module's own
+  // "Two capture modes" doc above).
+  const isDiscoverIdentityCapture = expected.shopId === null && expected.itemId === null;
 
   // Section 5: "This is critical" — checked BEFORE any extraction attempt,
   // and as soon as identity is knowable at all, never waiting out the full
   // budget on a page that has already proven itself to be the wrong product.
-  if (identity && (identity.shopId !== expected.shopId || identity.itemId !== expected.itemId)) {
+  if (identity && !isDiscoverIdentityCapture && (identity.shopId !== expected.shopId || identity.itemId !== expected.itemId)) {
     return { status: "CAPTURE_IDENTITY_MISMATCH" };
   }
 

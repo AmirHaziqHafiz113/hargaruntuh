@@ -298,3 +298,114 @@ describe("analyzeCapturedShopeeFacts", () => {
     });
   });
 });
+
+describe("analyzeCapturedShopeeFacts — DISCOVER_IDENTITY_CAPTURE (server could not resolve identity at all)", () => {
+  // The exact production case: https://s.shopee.com.my/9zxWtA5oTZ resolves
+  // (server-side) to a Shopee category page with no identifiable product —
+  // BROWSER_RESOLUTION_REQUIRED from analyze.ts. The admin's browser
+  // capture separately discovered the real product page.
+  const PRODUCTION_AFFILIATE_URL = "https://s.shopee.com.my/9zxWtA5oTZ";
+  const CATEGORY_URL =
+    "https://shopee.com.my/Health-Beauty-cat.11000168?mmp_pid=affiliate_int_1-13022017&utm_source=an_18332983801";
+  const DISCOVERED_PRODUCT_URL = "https://shopee.com.my/product/1782513713/42534045317";
+
+  const DISCOVERED_CAPTURE: RawCapturedShopeeFacts = {
+    shopId: "1782513713",
+    itemId: "42534045317",
+    title: "Razer BlackShark V2 X",
+    currentPrice: 92.91,
+    referencePrice: 649,
+    currency: "MYR",
+    availability: "in_stock",
+    imageUrl: null,
+    canonicalUrl: DISCOVERED_PRODUCT_URL,
+  };
+
+  it("G: accepts a captured canonicalUrl of /product/{shopId}/{itemId} whose independently-parsed ids exactly match the captured ids", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 90, reason: "ok" }) };
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: PRODUCTION_AFFILIATE_URL, capture: DISCOVERED_CAPTURE },
+      { fetcher: fetcherFor(CATEGORY_URL), judge }
+    );
+
+    expect(result.status).toBe("STRONG_DEAL");
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(
+      expect.objectContaining({ externalProductId: "42534045317", externalMerchantId: "1782513713", productUrl: DISCOVERED_PRODUCT_URL })
+    );
+  });
+
+  it("H: a captured canonicalUrl whose independently-parsed ids do NOT match the captured shopId/itemId is refused as CAPTURE_IDENTITY_MISMATCH", async () => {
+    const judge = { evaluate: vi.fn() };
+    const mismatchedCapture: RawCapturedShopeeFacts = { ...DISCOVERED_CAPTURE, shopId: "999999999" };
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: PRODUCTION_AFFILIATE_URL, capture: mismatchedCapture },
+      { fetcher: fetcherFor(CATEGORY_URL), judge }
+    );
+
+    expect(result).toMatchObject({ status: "CAPTURE_IDENTITY_MISMATCH" });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
+  });
+
+  it("rejects a captured canonicalUrl that doesn't even parse to a recognised Shopee product pattern — never trusts the extension's bare claimed ids", async () => {
+    const judge = { evaluate: vi.fn() };
+    const badUrlCapture: RawCapturedShopeeFacts = { ...DISCOVERED_CAPTURE, canonicalUrl: "https://shopee.com.my/some-random-page" };
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: PRODUCTION_AFFILIATE_URL, capture: badUrlCapture },
+      { fetcher: fetcherFor(CATEGORY_URL), judge }
+    );
+
+    expect(result).toMatchObject({ status: "CAPTURE_IDENTITY_MISMATCH" });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("rejects a captured canonicalUrl on a non-recognised (non-Shopee) hostname", async () => {
+    const judge = { evaluate: vi.fn() };
+    const foreignUrlCapture: RawCapturedShopeeFacts = { ...DISCOVERED_CAPTURE, canonicalUrl: "https://evil.example.com/product/1782513713/42534045317" };
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: PRODUCTION_AFFILIATE_URL, capture: foreignUrlCapture },
+      { fetcher: fetcherFor(CATEGORY_URL), judge }
+    );
+
+    expect(result).toMatchObject({ status: "CAPTURE_IDENTITY_MISMATCH" });
+  });
+
+  it("J: the original affiliate URL is preserved byte-for-byte, never replaced by the discovered product page's own URL", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 90, reason: "ok" }) };
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: PRODUCTION_AFFILIATE_URL, capture: DISCOVERED_CAPTURE },
+      { fetcher: fetcherFor(CATEGORY_URL), judge }
+    );
+
+    expect(result.status).toBe("STRONG_DEAL");
+
+    if (result.status === "STRONG_DEAL") {
+      expect(result.facts.affiliateUrl).toBe(PRODUCTION_AFFILIATE_URL);
+      expect(result.facts.canonicalUrl).toBe(DISCOVERED_PRODUCT_URL);
+    }
+
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(expect.objectContaining({ affiliateUrl: PRODUCTION_AFFILIATE_URL }));
+  });
+
+  it("structurally invalid captured facts still report NEEDS_PRODUCT_DATA, with shopId/itemId omitted (the server never had a prior identity to echo)", async () => {
+    const judge = { evaluate: vi.fn() };
+    const brokenCapture: RawCapturedShopeeFacts = { ...DISCOVERED_CAPTURE, currentPrice: "not-a-number" };
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: PRODUCTION_AFFILIATE_URL, capture: brokenCapture },
+      { fetcher: fetcherFor(CATEGORY_URL), judge }
+    );
+
+    expect(result.status).toBe("NEEDS_PRODUCT_DATA");
+
+    if (result.status === "NEEDS_PRODUCT_DATA") {
+      expect(result.shopId).toBeUndefined();
+      expect(result.itemId).toBeUndefined();
+    }
+  });
+});

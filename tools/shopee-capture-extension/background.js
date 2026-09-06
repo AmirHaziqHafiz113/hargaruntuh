@@ -42,12 +42,27 @@ async function writeSessions(sessions, key = STORAGE_KEY) {
   await chrome.storage.session.set({ [key]: sessions });
 }
 
+/**
+ * `shopId`/`itemId` may be EITHER a pair of non-empty strings
+ * (VERIFIED_IDENTITY_CAPTURE — the server already resolved identity) OR
+ * both `null`/absent (DISCOVER_IDENTITY_CAPTURE — the server's own
+ * redirect-following could not; see analyze.ts's BROWSER_RESOLUTION_REQUIRED
+ * and capture-session.js's own "Two capture modes" doc). Never a mix of one
+ * known and one missing.
+ */
+function isValidCaptureIdentity(shopId, itemId) {
+  const hasKnownIdentity = typeof shopId === "string" && shopId.length > 0 && typeof itemId === "string" && itemId.length > 0;
+  const hasNoIdentity = (shopId === null || shopId === undefined) && (itemId === null || itemId === undefined);
+
+  return hasKnownIdentity || hasNoIdentity;
+}
+
 export async function handleCaptureStart(message, sender, sendResponse) {
   const { captureId, shopId, itemId, affiliateUrl } = message;
 
   console.log(LOG_PREFIX, "capture_request_received");
 
-  if (typeof captureId !== "string" || typeof shopId !== "string" || typeof itemId !== "string" || typeof affiliateUrl !== "string") {
+  if (typeof captureId !== "string" || typeof affiliateUrl !== "string" || !isValidCaptureIdentity(shopId, itemId)) {
     sendResponse({ ok: false, reason: "Malformed capture-start message." });
 
     return;
@@ -69,7 +84,7 @@ export async function handleCaptureStart(message, sender, sendResponse) {
   // after chrome.tabs.create() resolves, below.
   let sessions = pruneStaleSessions(await readSessions());
 
-  sessions[captureId] = buildSession({ shopId, itemId, adminTabId });
+  sessions[captureId] = buildSession({ shopId: shopId ?? null, itemId: itemId ?? null, adminTabId });
   await writeSessions(sessions);
   console.log(LOG_PREFIX, "session_saved");
 

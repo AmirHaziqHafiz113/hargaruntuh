@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { BoundedFetchResult, RedirectHopTrace } from "./http";
-import { resolveShopeeAffiliateLink } from "./resolve-link";
+import { parseShopeeProductIdentityFromUrl, resolveShopeeAffiliateLink } from "./resolve-link";
 
 function traceOf(url: string): RedirectHopTrace {
   const parsed = new URL(url);
@@ -102,7 +102,7 @@ describe("resolveShopeeAffiliateLink", () => {
       fetcher: okFetcher(`https://shopee.com.my/universal-link?link=${nested}`),
     });
 
-    expect(result.status).toBe("RESOLUTION_FAILED");
+    expect(result.status).toBe("IDENTITY_UNRESOLVED");
   });
 
   // E. Random numbers in the title/path must never be treated as ids.
@@ -111,7 +111,10 @@ describe("resolveShopeeAffiliateLink", () => {
       fetcher: okFetcher("https://shopee.com.my/2024-New-Model-100-Pieces-Bundle?ref=fb&campaign=99"),
     });
 
-    expect(result.status).toBe("RESOLUTION_FAILED");
+    // A real, recognised Shopee page with no identifiable id is
+    // IDENTITY_UNRESOLVED (recoverable via browser capture), never the
+    // "genuinely broken link" RESOLUTION_FAILED state.
+    expect(result.status).toBe("IDENTITY_UNRESOLVED");
   });
 
   // F. Non-Shopee final destination.
@@ -131,15 +134,15 @@ describe("resolveShopeeAffiliateLink", () => {
     expect(result).toMatchObject({ status: "RESOLUTION_FAILED" });
   });
 
-  // H. Unknown Shopee URL -> RESOLUTION_FAILED with a safe diagnostic, no tracking values leaked.
+  // H. Unknown Shopee URL -> IDENTITY_UNRESOLVED with a safe diagnostic, no tracking values leaked.
   it("H: reports a safe diagnostic (host/path/query-key NAMES only) when a Shopee page has no identifiable id", async () => {
     const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
       fetcher: okFetcher("https://shopee.com.my/search?keyword=washer&aff_sub=SECRET_TRACKING_TOKEN"),
     });
 
-    expect(result.status).toBe("RESOLUTION_FAILED");
+    expect(result.status).toBe("IDENTITY_UNRESOLVED");
 
-    if (result.status === "RESOLUTION_FAILED") {
+    if (result.status === "IDENTITY_UNRESOLVED") {
       expect(result.diagnostic).toEqual({
         resolvedHost: "shopee.com.my",
         resolvedPathPattern: "/search",
@@ -149,6 +152,88 @@ describe("resolveShopeeAffiliateLink", () => {
       // The diagnostic must never carry the actual tracking VALUE.
       expect(JSON.stringify(result.diagnostic)).not.toContain("SECRET_TRACKING_TOKEN");
     }
+  });
+
+  // C. The exact production case: a category page carrying only affiliate
+  // attribution query state — mmp_pid/uls_trackid/utm_* must NEVER be
+  // interpreted as a product item/shop id.
+  it("C: a category page with only affiliate-attribution query state is IDENTITY_UNRESOLVED, never guessing an id from mmp_pid/utm_*/the category number", async () => {
+    const result = await resolveShopeeAffiliateLink("https://s.shopee.com.my/9zxWtA5oTZ", {
+      fetcher: okFetcher(
+        "https://shopee.com.my/Health-Beauty-cat.11000168?mmp_pid=affiliate_int_1-13022017&uls_trackid=5clf00v900cj&utm_campaign=id_lh8ipa42tw&utm_content=affiliate_int_1-13022017&utm_medium=affiliates&utm_source=an_18332983801&utm_term=9zxWtA5oTZ"
+      ),
+    });
+
+    expect(result.status).toBe("IDENTITY_UNRESOLVED");
+
+    if (result.status === "IDENTITY_UNRESOLVED") {
+      expect(result.diagnostic.resolvedPathPattern).toBe("/Health-Beauty-cat.11000168");
+    }
+  });
+});
+
+describe("resolveShopeeAffiliateLink — /product/{shopId}/{itemId} path shape (server/extension parity)", () => {
+  it("I: resolves the /product/{shopId}/{itemId} path — server now matches the extension's own identity parser", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shopee.com.my/product/1782513713/42534045317", {
+      fetcher: okFetcher("https://shopee.com.my/product/1782513713/42534045317"),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "1782513713", itemId: "42534045317" });
+  });
+
+  it("resolves the same path with a trailing slash", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shopee.com.my/product/1782513713/42534045317/", {
+      fetcher: okFetcher("https://shopee.com.my/product/1782513713/42534045317/"),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "1782513713", itemId: "42534045317" });
+  });
+
+  it("does not resolve a lookalike path whose segment is not exactly 'product'", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shopee.com.my/products/1782513713/42534045317", {
+      fetcher: okFetcher("https://shopee.com.my/products/1782513713/42534045317"),
+    });
+
+    expect(result.status).toBe("IDENTITY_UNRESOLVED");
+  });
+});
+
+describe("parseShopeeProductIdentityFromUrl", () => {
+  it("parses the canonical -i.{shopId}.{itemId} path directly", () => {
+    expect(parseShopeeProductIdentityFromUrl("https://shopee.com.my/Test-Product-i.12345.987654321")).toEqual({
+      shopId: "12345",
+      itemId: "987654321",
+    });
+  });
+
+  it("parses /opaanlp/{shopId}/{itemId}", () => {
+    expect(parseShopeeProductIdentityFromUrl("https://shopee.com.my/opaanlp/1782513713/42534045317")).toEqual({
+      shopId: "1782513713",
+      itemId: "42534045317",
+    });
+  });
+
+  it("parses /product/{shopId}/{itemId}", () => {
+    expect(parseShopeeProductIdentityFromUrl("https://shopee.com.my/product/1782513713/42534045317")).toEqual({
+      shopId: "1782513713",
+      itemId: "42534045317",
+    });
+  });
+
+  it("returns null for a non-Shopee hostname — never trusts an arbitrary URL", () => {
+    expect(parseShopeeProductIdentityFromUrl("https://example.com/product/1/2")).toBeNull();
+  });
+
+  it("returns null for a Shopee category page with no identifiable id", () => {
+    expect(parseShopeeProductIdentityFromUrl("https://shopee.com.my/Health-Beauty-cat.11000168")).toBeNull();
+  });
+
+  it("returns null for a malformed URL string rather than throwing", () => {
+    expect(parseShopeeProductIdentityFromUrl("not a url")).toBeNull();
+  });
+
+  it("rejects a non-https URL", () => {
+    expect(parseShopeeProductIdentityFromUrl("http://shopee.com.my/product/1782513713/42534045317")).toBeNull();
   });
 });
 
@@ -190,7 +275,7 @@ describe("resolveShopeeAffiliateLink — /opaanlp/{shopId}/{itemId} path shape",
       fetcher: okFetcher("https://shopee.com.my/random/1782513713/42534045317"),
     });
 
-    expect(result.status).toBe("RESOLUTION_FAILED");
+    expect(result.status).toBe("IDENTITY_UNRESOLVED");
   });
 
   // E. Malformed: non-numeric shopId.
@@ -199,7 +284,7 @@ describe("resolveShopeeAffiliateLink — /opaanlp/{shopId}/{itemId} path shape",
       fetcher: okFetcher("https://shopee.com.my/opaanlp/foo/42534045317"),
     });
 
-    expect(result.status).toBe("RESOLUTION_FAILED");
+    expect(result.status).toBe("IDENTITY_UNRESOLVED");
   });
 
   // F. Malformed: non-numeric itemId.
@@ -208,7 +293,7 @@ describe("resolveShopeeAffiliateLink — /opaanlp/{shopId}/{itemId} path shape",
       fetcher: okFetcher("https://shopee.com.my/opaanlp/1782513713/bar"),
     });
 
-    expect(result.status).toBe("RESOLUTION_FAILED");
+    expect(result.status).toBe("IDENTITY_UNRESOLVED");
   });
 
   // G. Original affiliate URL preserved byte-for-byte (resolver level: the

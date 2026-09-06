@@ -18,11 +18,12 @@
  * page) that carries the real destination as a query parameter instead of
  * in its own path. `extractShopeeIdentity` below tries, in order:
  *
- *   1. a PATH pattern — either the canonical `-i.{shopId}.{itemId}` marker,
- *      or the `/opaanlp/{shopId}/{itemId}` path shape (confirmed from a
- *      real production redirect) — checked against the pathname only,
- *      never the full href, so a numeric-looking substring sitting inside
- *      an unrelated query value can never produce a false match;
+ *   1. a PATH pattern — the canonical `-i.{shopId}.{itemId}` marker, the
+ *      `/opaanlp/{shopId}/{itemId}` path shape, or `/product/{shopId}/{itemId}`
+ *      (all three confirmed from real production redirects/captures) —
+ *      checked against the pathname only, never the full href, so a
+ *      numeric-looking substring sitting inside an unrelated query value
+ *      can never produce a false match;
  *   2. explicit numeric `itemid`/`shopid` QUERY parameters (any of the
  *      itemid/item_id/itemId case/underscore variants Shopee's own pages
  *      use), each individually validated as digits-only — never a bare
@@ -87,6 +88,18 @@ const ITEM_SHOP_PATH_PATTERN = /-i\.(\d+)\.(\d+)(?:\/|$)/;
  */
 const OPAANLP_PATH_PATTERN = /^\/opaanlp\/(\d+)\/(\d+)\/?$/;
 
+/**
+ * Server-side parity fix: the browser extension
+ * (tools/shopee-capture-extension/src/identity.js) has recognised this
+ * shape since a real production capture landed on it, but this server
+ * resolver was deliberately left without it pending an explicit decision —
+ * this is that decision. Anchored to the whole pathname and requiring the
+ * literal "product" segment specifically — never a generic "two numeric
+ * path segments" rule, so `/random/{digits}/{digits}` is never mistaken
+ * for this shape. An optional trailing slash is tolerated.
+ */
+const PRODUCT_PATH_PATTERN = /^\/product\/(\d+)\/(\d+)\/?$/;
+
 /** Digits only — never a decimal, never a value with surrounding text. */
 const NUMERIC_ID_PATTERN = /^\d+$/;
 
@@ -138,6 +151,14 @@ function extractFromPath(url: URL): ShopeeIdentity | null {
 
   if (opaanlpMatch) {
     const [, shopId, itemId] = opaanlpMatch;
+
+    return { shopId, itemId };
+  }
+
+  const productMatch = PRODUCT_PATH_PATTERN.exec(url.pathname);
+
+  if (productMatch) {
+    const [, shopId, itemId] = productMatch;
 
     return { shopId, itemId };
   }
@@ -197,6 +218,37 @@ function extractShopeeIdentity(url: URL): ShopeeIdentity | null {
   return extractDirect(url) ?? extractFromNestedUrl(url);
 }
 
+/**
+ * Parses `{shopId, itemId}` directly from a URL string already known to be
+ * a FINAL, rendered Shopee page — never a redirector. Used when the
+ * server's own redirect-following could not resolve identity
+ * (`IDENTITY_UNRESOLVED`, e.g. an affiliate link that lands on a category
+ * page with tracking-only query state) but a browser capture
+ * (tools/shopee-capture-extension/) reached a real product page and
+ * reported its own final URL — this independently RE-parses that URL
+ * server-side rather than ever trusting the extension's claimed identity
+ * outright (see analyze-captured.ts's own trust-boundary doc).
+ *
+ * Deliberately excludes strategy 3 (a redirector page's own "nested
+ * destination URL" trick) — by construction this is only ever called on an
+ * ALREADY-final page a real browser actually rendered, never a wrapper.
+ */
+export function parseShopeeProductIdentityFromUrl(rawUrl: string): ShopeeIdentity | null {
+  let url: URL;
+
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+
+  if (url.protocol !== "https:" || !isRecognisedShopeeHostname(url.hostname)) {
+    return null;
+  }
+
+  return extractDirect(url);
+}
+
 /** Safe, redacted description of why identity extraction failed — hostname/pathname/query-parameter NAMES only, never a value (that is exactly where affiliate tracking tokens and any nested-URL payload live). */
 export interface ShopeeResolutionDiagnostic {
   resolvedHost: string;
@@ -212,6 +264,17 @@ export type ResolveShopeeLinkResult =
   | { status: "INVALID_URL" }
   | { status: "NOT_SHOPEE" }
   | { status: "RESOLUTION_FAILED"; reason: string; diagnostic?: ShopeeResolutionDiagnostic }
+  /**
+   * The link resolved successfully to a REAL, recognised Shopee page — this
+   * is not a broken/unusable link — but that page's own URL carries no
+   * identifiable product identity (e.g. a category/landing page an
+   * affiliate redirect can legitimately land on, carrying only tracking
+   * query state). NOT the same as RESOLUTION_FAILED: the caller
+   * (analyze.ts) maps this to BROWSER_RESOLUTION_REQUIRED — an admin can
+   * still recover this via browser capture, discovering the real product
+   * identity from Shopee's own client-rendered SPA flow.
+   */
+  | { status: "IDENTITY_UNRESOLVED"; diagnostic: ShopeeResolutionDiagnostic }
   | { status: "ok"; finalUrl: string; shopId: string; itemId: string; html: string };
 
 export interface ResolveShopeeLinkOptions {
@@ -278,11 +341,7 @@ export async function resolveShopeeAffiliateLink(
       queryKeys: [...finalUrlObject.searchParams.keys()],
     };
 
-    return {
-      status: "RESOLUTION_FAILED",
-      reason: "Could not identify a Shopee item/shop id in the resolved product URL",
-      diagnostic: toDiagnostic(lastHop),
-    };
+    return { status: "IDENTITY_UNRESOLVED", diagnostic: toDiagnostic(lastHop) };
   }
 
   return { status: "ok", finalUrl: result.finalUrl, shopId: identity.shopId, itemId: identity.itemId, html: result.html };

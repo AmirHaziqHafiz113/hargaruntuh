@@ -141,6 +141,79 @@ describe("decideCaptureTick", () => {
   });
 });
 
+describe("decideCaptureTick — DISCOVER_IDENTITY_CAPTURE (expected shopId/itemId null)", () => {
+  const DISCOVER_EXPECTED = { shopId: null, itemId: null };
+
+  it("D: an expected identity of null/null never mismatches, regardless of what the page resolves to", () => {
+    const result = decideCaptureTick({
+      expected: DISCOVER_EXPECTED,
+      locationHref: "https://shopee.com.my/opaanlp/1782513713/42534045317",
+      doc: PRODUCT_DOC,
+      elapsedMs: 500,
+    });
+
+    expect(result.status).not.toBe("CAPTURE_IDENTITY_MISMATCH");
+  });
+
+  it("E: the browser eventually reaches /product/{shopId}/{itemId} — discovers that identity and captures normally", () => {
+    const result = decideCaptureTick({
+      expected: DISCOVER_EXPECTED,
+      locationHref: "https://shopee.com.my/product/1782513713/42534045317",
+      doc: PRODUCT_DOC,
+      elapsedMs: 500,
+    });
+
+    expect(result).toMatchObject({
+      status: "ok",
+      facts: { title: "Haier 20KG Washer", currentPrice: 100, shopId: "1782513713", itemId: "42534045317" },
+    });
+  });
+
+  it("F: the browser stays on a category/search page with no recognisable product identity — CAPTURE_UNSUPPORTED_PAGE once the grace period elapses", () => {
+    const result = decideCaptureTick({
+      expected: DISCOVER_EXPECTED,
+      locationHref: "https://shopee.com.my/Health-Beauty-cat.11000168?mmp_pid=affiliate_int_1&utm_source=an_1",
+      doc: parse(`<h1>Health & Beauty</h1><div class="price-current">RM50</div>`),
+      elapsedMs: UNSUPPORTED_PAGE_GRACE_MS + 1,
+    });
+
+    expect(result).toEqual({ status: "CAPTURE_UNSUPPORTED_PAGE" });
+  });
+
+  it("stays pending on a category page within the grace period, never guessing an identity from mmp_pid/utm_*/the category number", () => {
+    const result = decideCaptureTick({
+      expected: DISCOVER_EXPECTED,
+      locationHref: "https://shopee.com.my/Health-Beauty-cat.11000168?mmp_pid=affiliate_int_1&utm_source=an_1",
+      doc: parse(`<h1>Health & Beauty</h1>`),
+      elapsedMs: UNSUPPORTED_PAGE_GRACE_MS - 1,
+    });
+
+    expect(result).toEqual({ status: "pending" });
+  });
+
+  it("L: a normal VERIFIED_IDENTITY_CAPTURE session is completely unaffected by discover-mode support", () => {
+    const result = decideCaptureTick({
+      expected: { shopId: "1782513713", itemId: "42534045317" },
+      locationHref: "https://shopee.com.my/opaanlp/000000/42534045317",
+      doc: PRODUCT_DOC,
+      elapsedMs: 500,
+    });
+
+    expect(result).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH" });
+  });
+});
+
+describe("hasActiveCaptureSession — discover-identity sessions", () => {
+  it("accepts a session with both shopId/itemId null (discover mode)", () => {
+    expect(hasActiveCaptureSession({ captureId: "cap-1", shopId: null, itemId: null })).toBe(true);
+  });
+
+  it("rejects a session with only ONE of shopId/itemId null — never a mixed state", () => {
+    expect(hasActiveCaptureSession({ captureId: "cap-1", shopId: null, itemId: "123" })).toBe(false);
+    expect(hasActiveCaptureSession({ captureId: "cap-1", shopId: "123", itemId: null })).toBe(false);
+  });
+});
+
 describe("decideCaptureTick — automatic Price Breakdown reveal (task Part 2)", () => {
   const EXPECTED = { shopId: "1782513713", itemId: "42534045317" };
   const LOCATION_HREF = "https://shopee.com.my/opaanlp/1782513713/42534045317";

@@ -88,19 +88,36 @@ function isFailureResult(result: AnalyzeShopeeLinkResult): result is Extract<Ana
 
 interface CaptureFromShopeeSectionProps {
   affiliateUrl: string;
-  shopId: string;
-  itemId: string;
+  /**
+   * `null` for DISCOVER_IDENTITY_CAPTURE (task: BROWSER_RESOLUTION_REQUIRED)
+   * — the server could not resolve product identity from its own redirect,
+   * so the extension discovers shopId/itemId from wherever Shopee's own
+   * browser/SPA flow settles instead. Non-null is the existing
+   * VERIFIED_IDENTITY_CAPTURE behaviour.
+   */
+  shopId: string | null;
+  itemId: string | null;
+  /** Tailors the idle-phase description to why browser capture is being offered here — defaults to the NEEDS_PRODUCT_DATA wording. */
+  idleMessage?: string;
 }
 
 /**
  * The "Capture from Shopee" browser-capture bridge (task section 2/10) —
- * shown only under a NEEDS_PRODUCT_DATA result. Owns its own capture state
+ * shown under a NEEDS_PRODUCT_DATA result (known identity,
+ * VERIFIED_IDENTITY_CAPTURE) or a BROWSER_RESOLUTION_REQUIRED result
+ * (identity unknown, DISCOVER_IDENTITY_CAPTURE — the extension discovers
+ * it from Shopee's own browser/SPA flow). Owns its own capture state
  * (useShopeeCapture) and, once facts are captured, its own review +
  * "Analyse Captured Deal" submission — kept separate from the main
  * ShopeeIntakeForm state so re-analysing the same link doesn't need to
  * reset an unrelated capture in progress.
  */
-function CaptureFromShopeeSection({ affiliateUrl, shopId, itemId }: CaptureFromShopeeSectionProps) {
+function CaptureFromShopeeSection({
+  affiliateUrl,
+  shopId,
+  itemId,
+  idleMessage = "Shopee does not expose enough product information to Cheapskit's server.",
+}: CaptureFromShopeeSectionProps) {
   const { state: captureState, startCapture, reset } = useShopeeCapture();
   const [analysisState, setAnalysisState] = useState<ShopeeIntakeActionState>(IDLE_SHOPEE_INTAKE_STATE);
   const [isPending, startTransition] = useTransition();
@@ -120,7 +137,7 @@ function CaptureFromShopeeSection({ affiliateUrl, shopId, itemId }: CaptureFromS
   if (captureState.phase === "idle") {
     return (
       <div className="space-y-2 rounded-xl border border-line bg-surface p-4">
-        <p className="text-sm text-ink-700">Shopee does not expose enough product information to Cheapskit&apos;s server.</p>
+        <p className="text-sm text-ink-700">{idleMessage}</p>
         <button
           type="button"
           onClick={() => startCapture(affiliateUrl, shopId, itemId)}
@@ -171,8 +188,12 @@ function CaptureFromShopeeSection({ affiliateUrl, shopId, itemId }: CaptureFromS
   const hasReadableBreakdown = breakdownOriginalPrice !== null && breakdownProductDiscount !== null && breakdownProductDiscount > 0;
   const effectiveCurrentPrice = hasReadableBreakdown ? breakdownOriginalPrice! - breakdownProductDiscount! : facts.currentPrice;
   const effectiveReferencePrice = hasReadableBreakdown ? breakdownOriginalPrice : facts.referencePrice;
-  const savingsAmount = effectiveReferencePrice !== null ? effectiveReferencePrice - effectiveCurrentPrice : null;
-  const discountPercent = effectiveReferencePrice !== null ? (savingsAmount! / effectiveReferencePrice) * 100 : null;
+  const productDiscountAmount = effectiveReferencePrice !== null ? effectiveReferencePrice - effectiveCurrentPrice : null;
+  // The voucher-conditional price Shopee's own popup shows ("Estimated
+  // Price") — display-only preview, never used to qualify the deal itself
+  // (see validate-price-breakdown.ts's own doc: marketplaceBasePrice above
+  // is the factual price, this is CONTEXT only).
+  const voucherPricePreview = toPreviewNumber(facts.priceBreakdown?.estimatedPrice);
 
   return (
     <div className="space-y-3 rounded-xl border border-line bg-surface p-4">
@@ -183,14 +204,18 @@ function CaptureFromShopeeSection({ affiliateUrl, shopId, itemId }: CaptureFromS
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-500">
         <dt>Product</dt>
         <dd className="truncate text-right text-ink-900">{facts.title}</dd>
-        <dt>Current Price</dt>
-        <dd className="text-right text-ink-900">{formatPrice(effectiveCurrentPrice)}</dd>
-        <dt>Reference Price</dt>
+        <dt>Original Price</dt>
         <dd className="text-right text-ink-900">{effectiveReferencePrice !== null ? formatPrice(effectiveReferencePrice) : "—"}</dd>
-        <dt>Savings</dt>
-        <dd className="text-right text-ink-900">{savingsAmount !== null ? formatPrice(savingsAmount) : "—"}</dd>
-        <dt>Discount %</dt>
-        <dd className="text-right text-ink-900">{discountPercent !== null ? `${Math.round(discountPercent)}%` : "—"}</dd>
+        <dt>Product Price</dt>
+        <dd className="text-right text-ink-900">{formatPrice(effectiveCurrentPrice)}</dd>
+        <dt>Product Discount</dt>
+        <dd className="text-right text-ink-900">{productDiscountAmount !== null ? formatPrice(productDiscountAmount) : "—"}</dd>
+        {voucherPricePreview !== null ? (
+          <>
+            <dt>Voucher Price</dt>
+            <dd className="text-right text-ink-900">{formatPrice(voucherPricePreview)}</dd>
+          </>
+        ) : null}
         <dt>Availability</dt>
         <dd className="text-right text-ink-900">{facts.availability.replace(/_/g, " ")}</dd>
       </dl>
@@ -224,6 +249,32 @@ function CaptureFromShopeeSection({ affiliateUrl, shopId, itemId }: CaptureFromS
 }
 
 function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult; affiliateUrl: string }) {
+  if (result.status === "BROWSER_RESOLUTION_REQUIRED") {
+    // NOT an error (task: "Do not show the scary red RESOLUTION_FAILED
+    // state for this normal case") — a real, recognised Shopee page simply
+    // exposed no product identity over its server redirect (e.g. a
+    // category/landing page carrying only affiliate-attribution query
+    // state). Recoverable via DISCOVER_IDENTITY_CAPTURE: the extension
+    // opens the ORIGINAL affiliate URL and discovers identity from
+    // wherever Shopee's own browser/SPA flow actually settles.
+    return (
+      <div className="space-y-2 rounded-xl border border-line bg-surface p-4">
+        <StatusBadge tone="neutral">Needs Browser Capture</StatusBadge>
+        <p className="text-sm text-ink-700">
+          Shopee&apos;s server redirect did not expose the product identity. Cheapskit can resolve it from the product page in your browser.
+        </p>
+        <div className="border-t border-line pt-3">
+          <CaptureFromShopeeSection
+            affiliateUrl={affiliateUrl}
+            shopId={null}
+            itemId={null}
+            idleMessage="Shopee's server redirect did not expose the product identity."
+          />
+        </div>
+      </div>
+    );
+  }
+
   if (isFailureResult(result)) {
     return (
       <div className="space-y-2 rounded-xl border border-line bg-surface p-4">

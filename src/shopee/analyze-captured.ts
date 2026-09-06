@@ -3,20 +3,42 @@
  * browser-capture bridge (task: "Browser-captured facts are NOT
  * automatically trusted").
  *
- * Used ONLY when analyzeShopeeAffiliateLink (analyze.ts) already returned
- * NEEDS_PRODUCT_DATA for this affiliate link — server-side extraction could
- * not read Shopee's client-rendered page, so the admin explicitly opened it
- * in their own browser and Cheapskit's dev-only capture extension
- * (tools/shopee-capture-extension/) read the rendered DOM instead.
+ * Used in TWO situations, both driven entirely by what
+ * analyzeShopeeAffiliateLink (analyze.ts) already returned for this
+ * affiliate link:
  *
- * The extension's own output is treated exactly like any other untrusted
- * external input:
+ *   VERIFIED_IDENTITY_CAPTURE — analyze.ts returned NEEDS_PRODUCT_DATA:
+ *     the server's OWN resolver already confirmed shopId/itemId, but
+ *     server-side extraction couldn't read Shopee's client-rendered page
+ *     facts. The admin's browser capture is only trusted once it AGREES
+ *     with that already-known identity.
+ *
+ *   DISCOVER_IDENTITY_CAPTURE — analyze.ts returned BROWSER_RESOLUTION_REQUIRED:
+ *     the server's redirect-following resolved to a real Shopee page but
+ *     could not identify a product at all (e.g. a category/landing page
+ *     carrying only affiliate-attribution query state). The admin's own
+ *     browser followed the ORIGINAL affiliate URL through Shopee's normal
+ *     SPA flow and landed on a genuine product page; the extension read
+ *     shopId/itemId from THAT page's URL. Since the server never had a
+ *     prior identity to compare against, trust instead comes from
+ *     independently re-parsing the captured page's OWN final URL
+ *     server-side (parseShopeeProductIdentityFromUrl) and requiring it to
+ *     agree EXACTLY with what the extension separately derived — two
+ *     independent parses of the same evidence agreeing, never the
+ *     extension's bare claim taken at face value.
+ *
+ * Either way, the extension's own output is treated exactly like any other
+ * untrusted external input:
  *   1. the ORIGINAL affiliate URL is resolved AGAIN, from scratch, using the
  *      SAME unmodified resolve-link.ts this whole flow already relies on —
  *      never the extension's own claimed canonicalUrl;
- *   2. the server's OWN freshly-resolved shopId/itemId must exactly match
- *      what the extension captured — any mismatch is refused
- *      (CAPTURE_IDENTITY_MISMATCH), nothing is analyzed or persisted;
+ *   2. if the server's fresh resolution DID find an identity, the browser
+ *      capture's own claimed identity must exactly match it
+ *      (CAPTURE_IDENTITY_MISMATCH otherwise); if the server STILL can't
+ *      resolve one, the captured canonicalUrl is independently re-parsed
+ *      server-side and must exactly match the captured shopId/itemId
+ *      (CAPTURE_IDENTITY_MISMATCH otherwise) — nothing is ever accepted on
+ *      the extension's bare word alone;
  *   3. every captured scalar is re-validated/re-normalized
  *      (validate-captured-facts.ts) — never trusted as already-clean;
  *   4. from there, the EXACT same deterministic filter / DealJudge /
@@ -33,7 +55,7 @@ import "server-only";
 
 import type { DealJudge } from "@/watcher/types";
 
-import { resolveShopeeAffiliateLink, type ResolveShopeeLinkOptions } from "./resolve-link";
+import { parseShopeeProductIdentityFromUrl, resolveShopeeAffiliateLink, type ResolveShopeeLinkOptions } from "./resolve-link";
 import type { AnalyzeShopeeLinkResult, ShopeeManualFactsWithPrice } from "./types";
 import { runShopeeDealPipeline, type ShopeeDealMetadata } from "./analyze";
 import { validateCapturedShopeeFacts, type RawCapturedShopeeFacts } from "./validate-captured-facts";
@@ -51,6 +73,11 @@ export interface AnalyzeCapturedShopeeFactsOptions {
   /** Overridable for tests. Defaults to createDeepSeekDealJudge() inside runShopeeDealPipeline. */
   judge?: DealJudge;
 }
+
+const IDENTITY_MISMATCH_RESULT: AnalyzeShopeeLinkResult = {
+  status: "CAPTURE_IDENTITY_MISMATCH",
+  reason: "The captured Shopee page did not match this affiliate link's resolved product. Re-open the link and try Capture from Shopee again.",
+};
 
 export async function analyzeCapturedShopeeFacts(
   input: AnalyzeCapturedShopeeFactsInput,
@@ -86,19 +113,53 @@ export async function analyzeCapturedShopeeFacts(
       reason: `The captured product data was incomplete or invalid: ${validated.reason}`,
       // Identity already resolved successfully above — lets the admin UI
       // offer "Capture from Shopee" again without re-submitting the link.
-      shopId: resolution.shopId,
-      itemId: resolution.itemId,
+      // Absent (undefined, never guessed) in DISCOVER_IDENTITY_CAPTURE,
+      // where the server never had a prior identity to echo.
+      ...(resolution.status === "ok" ? { shopId: resolution.shopId, itemId: resolution.itemId } : {}),
     };
   }
 
-  // Step 2: identity must match EXACTLY — the server's own resolution is
-  // authoritative, never the browser's.
-  if (validated.value.shopId !== resolution.shopId || validated.value.itemId !== resolution.itemId) {
-    return {
-      status: "CAPTURE_IDENTITY_MISMATCH",
-      reason:
-        "The captured Shopee page did not match this affiliate link's resolved product. Re-open the link and try Capture from Shopee again.",
-    };
+  // Step 2: resolve trusted identity, one of two ways.
+  let shopId: string;
+  let itemId: string;
+  let canonicalUrl: string;
+
+  if (resolution.status === "ok") {
+    // VERIFIED_IDENTITY_CAPTURE — the server's own fresh resolution is
+    // authoritative; the browser's own claimed identity is only ever a
+    // cross-check, never trusted on its own.
+    if (validated.value.shopId !== resolution.shopId || validated.value.itemId !== resolution.itemId) {
+      return IDENTITY_MISMATCH_RESULT;
+    }
+
+    shopId = resolution.shopId;
+    itemId = resolution.itemId;
+    // The server's OWN resolved URL is the canonical identity URL — never
+    // the extension's claimed canonicalUrl, which is discarded once
+    // identity is confirmed this way.
+    canonicalUrl = resolution.finalUrl;
+  } else {
+    // DISCOVER_IDENTITY_CAPTURE (resolution.status === "IDENTITY_UNRESOLVED")
+    // — the server's own redirect-following still could not identify a
+    // product. The only trust path left: independently re-parse the
+    // captured page's OWN final URL server-side and require it to agree
+    // EXACTLY with what the extension separately derived. Never accepts
+    // the extension's claimed shopId/itemId on their own — a captured
+    // canonicalUrl that doesn't even parse to a recognised Shopee product
+    // pattern, or one whose parsed ids disagree with what was captured, is
+    // refused exactly like a genuine mismatch.
+    const parsed = validated.value.canonicalUrl ? parseShopeeProductIdentityFromUrl(validated.value.canonicalUrl) : null;
+
+    if (!parsed || parsed.shopId !== validated.value.shopId || parsed.itemId !== validated.value.itemId) {
+      return IDENTITY_MISMATCH_RESULT;
+    }
+
+    shopId = parsed.shopId;
+    itemId = parsed.itemId;
+    // The captured URL IS the only canonical identity URL available here —
+    // it was independently re-parsed and confirmed immediately above, so
+    // it is no longer merely "the extension's claim".
+    canonicalUrl = validated.value.canonicalUrl as string;
   }
 
   // Step 4 (task Part A): the product-page Price Breakdown popup, when
@@ -121,11 +182,9 @@ export async function analyzeCapturedShopeeFacts(
       return {
         status: breakdown.code,
         reason: breakdown.reason,
-        // Identity already resolved successfully above (same convention as
-        // every other NEEDS_PRODUCT_DATA return in this file) — lets the
-        // admin UI offer "Capture from Shopee" again without re-submitting
-        // the link.
-        ...(breakdown.code === "NEEDS_PRODUCT_DATA" ? { shopId: resolution.shopId, itemId: resolution.itemId } : {}),
+        // Identity is now confirmed either way — lets the admin UI offer
+        // "Capture from Shopee" again without re-submitting the link.
+        ...(breakdown.code === "NEEDS_PRODUCT_DATA" ? { shopId, itemId } : {}),
       };
     }
 
@@ -144,14 +203,12 @@ export async function analyzeCapturedShopeeFacts(
 
   const facts: ShopeeManualFactsWithPrice = {
     marketplace: "shopee",
-    itemId: resolution.itemId,
-    shopId: resolution.shopId,
+    itemId,
+    shopId,
     title: validated.value.title,
-    // The server's OWN resolved URL is the canonical identity URL — never
-    // the extension's claimed canonicalUrl, which is discarded once
-    // identity is confirmed.
-    canonicalUrl: resolution.finalUrl,
-    // The admin's original link, preserved verbatim.
+    canonicalUrl,
+    // The admin's original link, preserved verbatim — NEVER the browser's
+    // final/canonical URL, in either identity path above.
     affiliateUrl,
     imageUrl: validated.value.imageUrl,
     currentPrice,
