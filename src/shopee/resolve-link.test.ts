@@ -151,3 +151,80 @@ describe("resolveShopeeAffiliateLink", () => {
     }
   });
 });
+
+describe("resolveShopeeAffiliateLink — /opaanlp/{shopId}/{itemId} path shape", () => {
+  const PRODUCTION_PATH = "/opaanlp/1782513713/42534045317";
+
+  // A. The exact production shape.
+  it("A: resolves the production /opaanlp/{shopId}/{itemId} path", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher(`https://shopee.com.my${PRODUCTION_PATH}`),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "1782513713", itemId: "42534045317" });
+  });
+
+  // B. Optional trailing slash.
+  it("B: resolves the same path with a trailing slash", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher(`https://shopee.com.my${PRODUCTION_PATH}/`),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "1782513713", itemId: "42534045317" });
+  });
+
+  // C. Tracking query params present — resolved using pathname only.
+  it("C: resolves using pathname only when Shopee tracking query params are present", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher(
+        `https://shopee.com.my${PRODUCTION_PATH}?smtt=0.0.0&utm_source=affiliate&aff_sub=SECRET_TRACKING_TOKEN`
+      ),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "1782513713", itemId: "42534045317" });
+  });
+
+  // D. A different (non-"opaanlp") segment must not be treated as this shape.
+  it("D: does not resolve a lookalike path whose segment is not exactly 'opaanlp'", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher("https://shopee.com.my/random/1782513713/42534045317"),
+    });
+
+    expect(result.status).toBe("RESOLUTION_FAILED");
+  });
+
+  // E. Malformed: non-numeric shopId.
+  it("E: fails when the shopId segment is not digits-only", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher("https://shopee.com.my/opaanlp/foo/42534045317"),
+    });
+
+    expect(result.status).toBe("RESOLUTION_FAILED");
+  });
+
+  // F. Malformed: non-numeric itemId.
+  it("F: fails when the itemId segment is not digits-only", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher("https://shopee.com.my/opaanlp/1782513713/bar"),
+    });
+
+    expect(result.status).toBe("RESOLUTION_FAILED");
+  });
+
+  // G. Original affiliate URL preserved byte-for-byte (resolver level: the
+  // input string is never echoed into the result at all — only finalUrl is).
+  it("G: never echoes the original affiliate URL into the resolved identity result", async () => {
+    const originalAffiliateUrl = "https://shp.ee/abc123?aff_sub=CampaignX&aff_sub2=Bot";
+
+    const result = await resolveShopeeAffiliateLink(originalAffiliateUrl, {
+      fetcher: okFetcher(`https://shopee.com.my${PRODUCTION_PATH}?smtt=0.0.0`),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "1782513713", itemId: "42534045317" });
+
+    if (result.status === "ok") {
+      expect(result.finalUrl).not.toBe(originalAffiliateUrl);
+      expect(result.finalUrl.startsWith("https://shopee.com.my")).toBe(true);
+    }
+  });
+});

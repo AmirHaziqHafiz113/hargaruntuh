@@ -18,10 +18,11 @@
  * page) that carries the real destination as a query parameter instead of
  * in its own path. `extractShopeeIdentity` below tries, in order:
  *
- *   1. the canonical PATH pattern (`-i.{shopId}.{itemId}`), checked against
- *      the pathname only — never the full href — so a numeric-looking
- *      substring sitting inside an unrelated query value can never produce
- *      a false match;
+ *   1. a PATH pattern — either the canonical `-i.{shopId}.{itemId}` marker,
+ *      or the `/opaanlp/{shopId}/{itemId}` path shape (confirmed from a
+ *      real production redirect) — checked against the pathname only,
+ *      never the full href, so a numeric-looking substring sitting inside
+ *      an unrelated query value can never produce a false match;
  *   2. explicit numeric `itemid`/`shopid` QUERY parameters (any of the
  *      itemid/item_id/itemId case/underscore variants Shopee's own pages
  *      use), each individually validated as digits-only — never a bare
@@ -72,6 +73,20 @@ function isRecognisedShopeeHostname(hostname: string): boolean {
 /** Shopee's canonical product-path pattern: `...-i.{shopId}.{itemId}` (see src/ingestion/adapters/shopee-my/url.ts's own construction of the same pattern). Matched against `pathname` only. */
 const ITEM_SHOP_PATH_PATTERN = /-i\.(\d+)\.(\d+)(?:\/|$)/;
 
+/**
+ * A real production Shopee affiliate redirect (confirmed from a live
+ * failure) can also land on a path-only product identity shape with no
+ * `-i.` marker at all: an exact `opaanlp` segment followed by two
+ * digits-only path segments (shopId then itemId), e.g.
+ * `/opaanlp/1782513713/42534045317`. Anchored to the START of the
+ * pathname and requiring the literal `opaanlp` segment specifically —
+ * never a generic "two numeric path segments" rule, so an unrelated path
+ * like `/random/1782513713/42534045317` is never mistaken for an identity.
+ * An optional trailing slash is tolerated; query parameters are never
+ * consulted for this shape.
+ */
+const OPAANLP_PATH_PATTERN = /^\/opaanlp\/(\d+)\/(\d+)\/?$/;
+
 /** Digits only — never a decimal, never a value with surrounding text. */
 const NUMERIC_ID_PATTERN = /^\d+$/;
 
@@ -109,17 +124,25 @@ function extractFromQueryParams(url: URL): ShopeeIdentity | null {
   return itemId && shopId ? { shopId, itemId } : null;
 }
 
-/** Strategy 1: the canonical `-i.{shopId}.{itemId}` path segment. */
+/** Strategy 1: the canonical `-i.{shopId}.{itemId}` path segment, or the `/opaanlp/{shopId}/{itemId}` path shape. Both matched against `pathname` only. */
 function extractFromPath(url: URL): ShopeeIdentity | null {
-  const match = ITEM_SHOP_PATH_PATTERN.exec(url.pathname);
+  const canonicalMatch = ITEM_SHOP_PATH_PATTERN.exec(url.pathname);
 
-  if (!match) {
-    return null;
+  if (canonicalMatch) {
+    const [, shopId, itemId] = canonicalMatch;
+
+    return { shopId, itemId };
   }
 
-  const [, shopId, itemId] = match;
+  const opaanlpMatch = OPAANLP_PATH_PATTERN.exec(url.pathname);
 
-  return { shopId, itemId };
+  if (opaanlpMatch) {
+    const [, shopId, itemId] = opaanlpMatch;
+
+    return { shopId, itemId };
+  }
+
+  return null;
 }
 
 /** Strategies 1+2 together, against one URL. */

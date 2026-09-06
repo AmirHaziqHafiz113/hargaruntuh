@@ -73,6 +73,34 @@ describe("analyzeShopeeAffiliateLink", () => {
     );
   });
 
+  it("opaanlp path shape: resolves identity and preserves the affiliate URL byte-for-byte end-to-end", async () => {
+    const productionAffiliateUrl =
+      "https://s.shopee.com.my/an.abcXYZ?smtt=0.0.0&utm_source=affiliate&aff_sub=CampaignX&aff_sub2=Bot";
+    const resolvedProductUrl = "https://shopee.com.my/opaanlp/1782513713/42534045317?smtt=0.0.0";
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 88, reason: "Strong discount." }) };
+
+    const result = await analyzeShopeeAffiliateLink(productionAffiliateUrl, {
+      fetcher: fetcherFor(resolvedProductUrl, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result.status).toBe("STRONG_DEAL");
+
+    if (result.status !== "STRONG_DEAL") {
+      throw new Error("expected STRONG_DEAL");
+    }
+
+    expect(result.facts.itemId).toBe("42534045317");
+    expect(result.facts.shopId).toBe("1782513713");
+    // Affiliate URL preserved byte-for-byte — never rewritten to the resolved/canonical URL.
+    expect(result.facts.affiliateUrl).toBe(productionAffiliateUrl);
+    expect(result.facts.canonicalUrl).toBe(resolvedProductUrl);
+
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(
+      expect.objectContaining({ affiliateUrl: productionAffiliateUrl, productUrl: resolvedProductUrl })
+    );
+  });
+
   it("G: resolves identity from a query-param-style Shopee URL and preserves the affiliate URL byte-for-byte", async () => {
     const messyAffiliateUrl =
       "https://s.shopee.com.my/redirect?aff_id=99&aff_sub1=CampaignX&aff_sub2=Bot&sub=abc%20123&somethingElse=Value";
