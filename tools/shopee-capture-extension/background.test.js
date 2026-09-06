@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let handleCaptureStart;
 let handleCaptureQuery;
 let handleCaptureResult;
+let handleCartCaptureStart;
+let handleCartCaptureQuery;
+let handleCartCaptureResult;
 let chromeMock;
 let sessionStorage;
 
@@ -32,7 +35,8 @@ async function loadBackground() {
 
   const backgroundModule = await import("./background.js");
 
-  ({ handleCaptureStart, handleCaptureQuery, handleCaptureResult } = backgroundModule);
+  ({ handleCaptureStart, handleCaptureQuery, handleCaptureResult, handleCartCaptureStart, handleCartCaptureQuery, handleCartCaptureResult } =
+    backgroundModule);
 }
 
 beforeEach(async () => {
@@ -178,5 +182,102 @@ describe("handleCaptureResult", () => {
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), vi.fn());
 
     expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
+  });
+});
+
+describe("handleCartCaptureStart", () => {
+  it("saves the cart session BEFORE opening a tab, and opens Shopee's own generic cart URL (never the affiliate link)", async () => {
+    const sendResponse = vi.fn();
+
+    await handleCartCaptureStart({ captureId: "cart1", shopId: "123", itemId: "456" }, makeSender(1), sendResponse);
+
+    const setOrder = chromeMock.storage.session.set.mock.invocationCallOrder[0];
+    const createOrder = chromeMock.tabs.create.mock.invocationCallOrder[0];
+
+    expect(setOrder).toBeLessThan(createOrder);
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: "https://shopee.com.my/cart" });
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it("associates the resolved tab id in a separate cart-capture storage key, never colliding with product captures", async () => {
+    chromeMock.tabs.create.mockResolvedValueOnce({ id: 777 });
+
+    await handleCartCaptureStart({ captureId: "cart1", shopId: "123", itemId: "456" }, makeSender(1), vi.fn());
+
+    expect(sessionStorage.cheapskitShopeeCartCaptures.cart1).toMatchObject({ shopeeTabId: 777, adminTabId: 1 });
+    expect(sessionStorage.cheapskitShopeeCaptures).toBeUndefined();
+  });
+
+  it("accepts a missing shopId/itemId — identity is best-effort only for cart capture", async () => {
+    const sendResponse = vi.fn();
+
+    await handleCartCaptureStart({ captureId: "cart1" }, makeSender(1), sendResponse);
+
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it("rejects a malformed message without opening a tab", async () => {
+    const sendResponse = vi.fn();
+
+    await handleCartCaptureStart({}, makeSender(1), sendResponse);
+
+    expect(chromeMock.tabs.create).not.toHaveBeenCalled();
+    expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  });
+});
+
+describe("handleCartCaptureQuery / handleCartCaptureResult", () => {
+  async function startCartSession(captureId, shopeeTabId, adminTabId) {
+    chromeMock.tabs.create.mockResolvedValueOnce({ id: shopeeTabId });
+    await handleCartCaptureStart({ captureId, shopId: "123", itemId: "456" }, makeSender(adminTabId), vi.fn());
+  }
+
+  it("reports the active cart session for its associated tab", async () => {
+    await startCartSession("cart1", 777, 1);
+
+    const sendResponse = vi.fn();
+    await handleCartCaptureQuery({}, makeSender(777), sendResponse);
+
+    expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({ active: true, captureId: "cart1" }));
+  });
+
+  it("forwards a successful cart-capture result to the original admin tab as CART_CAPTURE_RESULT", async () => {
+    await startCartSession("cart1", 777, 1);
+
+    await handleCartCaptureResult({ captureId: "cart1", status: "ok", facts: { subtotal: 300 } }, makeSender(777), vi.fn());
+
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(1, {
+      type: "CART_CAPTURE_RESULT",
+      captureId: "cart1",
+      status: "ok",
+      facts: { subtotal: 300 },
+    });
+  });
+
+  it("never produces a duplicate delivery for a repeated cart-capture result", async () => {
+    await startCartSession("cart1", 777, 1);
+
+    await handleCartCaptureResult({ captureId: "cart1", status: "ok", facts: {} }, makeSender(777), vi.fn());
+    const secondResponse = vi.fn();
+    await handleCartCaptureResult({ captureId: "cart1", status: "ok", facts: {} }, makeSender(777), secondResponse);
+
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledTimes(1);
+    expect(secondResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  });
+
+  it("a product capture session and a cart capture session for the same tab id never collide", async () => {
+    chromeMock.tabs.create.mockResolvedValueOnce({ id: 777 });
+    await handleCaptureStart({ captureId: "prod1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" }, makeSender(1), vi.fn());
+
+    chromeMock.tabs.create.mockResolvedValueOnce({ id: 777 });
+    await handleCartCaptureStart({ captureId: "cart1", shopId: "123", itemId: "456" }, makeSender(2), vi.fn());
+
+    const productResponse = vi.fn();
+    await handleCaptureQuery({}, makeSender(777), productResponse);
+    expect(productResponse).toHaveBeenCalledWith(expect.objectContaining({ captureId: "prod1" }));
+
+    const cartResponse = vi.fn();
+    await handleCartCaptureQuery({}, makeSender(777), cartResponse);
+    expect(cartResponse).toHaveBeenCalledWith(expect.objectContaining({ captureId: "cart1" }));
   });
 });

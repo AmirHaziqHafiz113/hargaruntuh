@@ -14,10 +14,12 @@
 import { revalidatePath } from "next/cache";
 
 import { requireAdmin } from "@/lib/auth/admin";
+import { analyzeCartCapturedShopeeFacts } from "@/shopee/analyze-cart-captured";
 import { analyzeCapturedShopeeFacts } from "@/shopee/analyze-captured";
 import { analyzeShopeeAffiliateLink } from "@/shopee/analyze";
 import type { AnalyzeShopeeLinkResult } from "@/shopee/types";
 import type { RawCapturedShopeeFacts } from "@/shopee/validate-captured-facts";
+import type { RawShopeeCartFacts } from "@/shopee/validate-cart-facts";
 
 import { type ShopeeIntakeActionState } from "./types";
 
@@ -98,4 +100,50 @@ export async function analyzeCapturedShopeeLinkAction(
   }
 
   return { status: "result", result };
+}
+
+/**
+ * Server-side trust boundary for the CART-DISCOUNT evidence path (task:
+ * "we discovered an IMPORTANT real Shopee pricing case") — used only when
+ * the product-page evidence path already reported NOT_A_DEAL /
+ * NO_REFERENCE_PRICE. `title`/`imageUrl` are passed straight through from
+ * whatever the admin's client already established in that earlier step
+ * (never re-read from the cart); `cart` is passed straight through to
+ * analyzeCartCapturedShopeeFacts, which re-validates every field and
+ * re-derives every arithmetic relationship itself (never trusting the
+ * extension's own conclusions).
+ */
+export async function analyzeCartCapturedShopeeLinkAction(
+  affiliateUrl: string,
+  title: string,
+  imageUrl: string | null,
+  cart: RawShopeeCartFacts
+): Promise<ShopeeIntakeActionState> {
+  await requireAdmin();
+
+  const trimmedUrl = typeof affiliateUrl === "string" ? affiliateUrl.trim() : "";
+
+  if (trimmedUrl.length === 0) {
+    return { status: "error", message: "Missing affiliate link — start the analysis again." };
+  }
+
+  if (trimmedUrl.length > MAX_URL_LENGTH) {
+    return { status: "error", message: "That link is too long." };
+  }
+
+  let cartResult: AnalyzeShopeeLinkResult;
+
+  try {
+    cartResult = await analyzeCartCapturedShopeeFacts({ affiliateUrl: trimmedUrl, title, imageUrl, cart });
+  } catch (error) {
+    console.error("[admin-shopee] cart-captured-facts analysis threw unexpectedly:", error);
+
+    return { status: "error", message: "Something went wrong analysing the cart discount. Please try again." };
+  }
+
+  if (cartResult.status === "STRONG_DEAL" || cartResult.status === "ALREADY_EXISTS") {
+    revalidatePath("/admin/deals");
+  }
+
+  return { status: "result", result: cartResult };
 }

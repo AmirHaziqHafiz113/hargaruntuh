@@ -40,42 +40,71 @@ window.addEventListener("message", (event) => {
 
   const data = event.data;
 
-  if (!data || data.source !== PAGE_MESSAGE_SOURCE || data.type !== "CHEAPSKIT_SHOPEE_CAPTURE_START") {
+  if (!data || data.source !== PAGE_MESSAGE_SOURCE) {
     return;
   }
 
-  const { captureId, shopId, itemId, affiliateUrl } = data;
+  if (data.type === "CHEAPSKIT_SHOPEE_CAPTURE_START") {
+    const { captureId, shopId, itemId, affiliateUrl } = data;
 
-  log("capture_request_received");
+    log("capture_request_received");
 
-  // Immediate ack, BEFORE talking to the background worker at all — this is
-  // what lets the page reliably detect "the extension is installed and
-  // enabled" within a short timeout (task section 13), independent of how
-  // long opening the Shopee tab itself takes.
-  postToPage({ type: "CHEAPSKIT_SHOPEE_CAPTURE_ACK", captureId });
+    // Immediate ack, BEFORE talking to the background worker at all — this is
+    // what lets the page reliably detect "the extension is installed and
+    // enabled" within a short timeout (task section 13), independent of how
+    // long opening the Shopee tab itself takes.
+    postToPage({ type: "CHEAPSKIT_SHOPEE_CAPTURE_ACK", captureId });
 
-  chrome.runtime.sendMessage({ type: "CAPTURE_START", captureId, shopId, itemId, affiliateUrl }, (response) => {
-    if (chrome.runtime.lastError || !response || !response.ok) {
-      postToPage({
-        type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT",
-        captureId,
-        status: "CAPTURE_EXTENSION_NOT_FOUND",
-      });
-    }
-  });
+    chrome.runtime.sendMessage({ type: "CAPTURE_START", captureId, shopId, itemId, affiliateUrl }, (response) => {
+      if (chrome.runtime.lastError || !response || !response.ok) {
+        postToPage({ type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT", captureId, status: "CAPTURE_EXTENSION_NOT_FOUND" });
+      }
+    });
+
+    return;
+  }
+
+  if (data.type === "CHEAPSKIT_SHOPEE_CART_CAPTURE_START") {
+    const { captureId, shopId, itemId } = data;
+
+    log("cart_capture_request_received");
+
+    postToPage({ type: "CHEAPSKIT_SHOPEE_CART_CAPTURE_ACK", captureId });
+
+    chrome.runtime.sendMessage({ type: "CART_CAPTURE_START", captureId, shopId, itemId }, (response) => {
+      if (chrome.runtime.lastError || !response || !response.ok) {
+        postToPage({ type: "CHEAPSKIT_SHOPEE_CART_CAPTURE_RESULT", captureId, status: "CART_EXTENSION_NOT_FOUND" });
+      }
+    });
+  }
 });
 
 chrome.runtime.onMessage.addListener((message) => {
-  if (!message || message.type !== "CAPTURE_RESULT") {
+  if (!message) {
     return;
   }
 
-  log("result_forwarded_to_admin");
+  if (message.type === "CAPTURE_RESULT") {
+    log("result_forwarded_to_admin");
 
-  postToPage({
-    type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT",
-    captureId: message.captureId,
-    status: message.status,
-    facts: message.facts,
-  });
+    postToPage({
+      type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT",
+      captureId: message.captureId,
+      status: message.status,
+      facts: message.facts,
+    });
+
+    return;
+  }
+
+  if (message.type === "CART_CAPTURE_RESULT") {
+    log("cart_result_forwarded_to_admin");
+
+    postToPage({
+      type: "CHEAPSKIT_SHOPEE_CART_CAPTURE_RESULT",
+      captureId: message.captureId,
+      status: message.status,
+      facts: message.facts,
+    });
+  }
 });

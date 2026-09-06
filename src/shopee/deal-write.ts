@@ -129,6 +129,16 @@ export interface UpsertManualShopeeDealInput {
   aiVerdict: string;
   aiScore: number;
   aiReason: string;
+  /**
+   * Present only when this deal came from the cart-discount evidence path
+   * (analyze-cart-captured.ts) — admin-facing/social-copy CONTEXT stored in
+   * `deals.reason` only, never sent to DealJudge (see runShopeeDealPipeline's
+   * own doc: currentPrice/referencePrice above already reflect the genuine
+   * PRODUCT discount alone; voucher figures are conditional and additional).
+   */
+  evidenceSource?: "cart_discount";
+  voucherPrice?: number | null;
+  voucherSavings?: number | null;
 }
 
 export interface UpsertManualShopeeDealResult {
@@ -163,6 +173,9 @@ export async function upsertManualShopeeDeal(
     evidenceType: input.evidenceType,
     eventType: input.eventType,
     source: "shopee-manual-affiliate",
+    evidenceSource: input.evidenceSource ?? "product_page",
+    ...(input.voucherPrice != null ? { voucherPrice: input.voucherPrice } : {}),
+    ...(input.voucherSavings != null ? { voucherSavings: input.voucherSavings } : {}),
     aiJudge: { verdict: input.aiVerdict, score: input.aiScore, reason: input.aiReason, judgedAt: now },
   };
 

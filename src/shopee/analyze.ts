@@ -61,9 +61,24 @@ const SHOPEE_RETAILER_SOURCE_ID = "shopee-manual-affiliate";
  */
 const AI_UNAVAILABLE_REASON_PREFIX = "AI Deal Judge unavailable";
 
+/**
+ * Optional, admin/social-display-only context carried through to
+ * `deals.reason` (and echoed back on the returned result for the admin
+ * review UI) — never seen by DealJudge, never used in the deterministic
+ * filter above. Currently produced only by the cart-discount evidence path
+ * (analyze-cart-captured.ts) when Shopee's cart shows a conditional
+ * voucher on top of the genuine product discount.
+ */
+export interface ShopeeDealMetadata {
+  evidenceSource: "cart_discount";
+  voucherPrice: number | null;
+  voucherSavings: number | null;
+}
+
 export interface ShopeeDealPipelineOptions {
   /** Overridable for tests. Defaults to createDeepSeekDealJudge(). */
   judge?: DealJudge;
+  dealMetadata?: ShopeeDealMetadata;
 }
 
 export interface AnalyzeShopeeLinkOptions extends ShopeeDealPipelineOptions {
@@ -224,6 +239,9 @@ export async function runShopeeDealPipeline(
         aiVerdict: verdict.verdict,
         aiScore: verdict.score,
         aiReason: verdict.reason,
+        evidenceSource: options.dealMetadata?.evidenceSource,
+        voucherPrice: options.dealMetadata?.voucherPrice,
+        voucherSavings: options.dealMetadata?.voucherSavings,
       },
       existingDeal
     );
@@ -237,6 +255,8 @@ export async function runShopeeDealPipeline(
       verdictReason: verdict.reason,
       dealId: upserted.dealId,
       listingId: observation.listingId,
+      ...(options.dealMetadata?.voucherPrice != null ? { voucherPrice: options.dealMetadata.voucherPrice } : {}),
+      ...(options.dealMetadata?.voucherSavings != null ? { voucherSavings: options.dealMetadata.voucherSavings } : {}),
     };
   }
 
@@ -247,6 +267,8 @@ export async function runShopeeDealPipeline(
     savingsAmount,
     score: verdict.score,
     verdictReason: verdict.reason,
+    ...(options.dealMetadata?.voucherPrice != null ? { voucherPrice: options.dealMetadata.voucherPrice } : {}),
+    ...(options.dealMetadata?.voucherSavings != null ? { voucherSavings: options.dealMetadata.voucherSavings } : {}),
   };
 }
 

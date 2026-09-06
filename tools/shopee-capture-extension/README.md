@@ -1,12 +1,23 @@
 # Cheapskit Shopee Capture (dev/private extension)
 
-A minimal Manifest V3 Chrome/Chromium extension that captures conservative
-product facts from a Shopee product page the **admin explicitly opens**, for
-Cheapskit's manual Shopee affiliate-link intake flow
-(`/admin/sources/shopee`). It exists only for the case where Cheapskit's
-server-side fetch returns `NEEDS_PRODUCT_DATA` — Shopee's product pages are a
-client-rendered SPA, so a plain server-side HTTP GET often cannot see price
-data that the admin's own browser renders normally.
+A minimal Manifest V3 Chrome/Chromium extension with TWO user-initiated
+capture flows for Cheapskit's manual Shopee affiliate-link intake flow
+(`/admin/sources/shopee`):
+
+1. **Product capture** — reads conservative product facts (title, price,
+   reference price, availability, image) from a Shopee product page the
+   **admin explicitly opens**, for when Cheapskit's server-side fetch
+   returns `NEEDS_PRODUCT_DATA` (Shopee's product pages are a
+   client-rendered SPA; a plain server-side HTTP GET often can't see price
+   data the admin's own browser renders normally).
+2. **Cart-discount capture** — reads Shopee's own cart "Discount Detail"
+   breakdown when the product page has NO struck-through reference price at
+   all, but Shopee's cart still proves a genuine PRODUCT-level markdown
+   exists (as opposed to a conditional voucher). Used only when product
+   capture already reported `NOT_A_DEAL` / `NO_REFERENCE_PRICE`. See
+   `src/shopee/validate-cart-facts.ts` for the exact pricing semantics
+   (referencePrice / productDiscount / baseProductPrice / voucherDiscount /
+   checkoutPrice).
 
 This is **not** a crawler, **not** a scraper, and **not** published to the
 Chrome Web Store. It only ever reads the one page the admin explicitly
@@ -25,14 +36,19 @@ opened, for the one product the admin is trying to analyze, once.
 - No Cheapskit admin credential is ever stored in the extension. The
   extension never talks to Cheapskit's database directly; it only ever hands
   facts to the admin's own already-authenticated browser tab.
+- Cart capture NEVER adds items to cart, changes quantities, selects
+  variants, applies vouchers, removes items, or proceeds to checkout. The
+  admin does all of that manually; the extension only reads the visible
+  "Discount Detail" panel and cart-item selection state the admin already
+  produced.
 
 ## Permissions
 
 | Permission | Why |
 | --- | --- |
-| `storage` | `chrome.storage.session` — an in-memory-only, per-browser-session store for the temporary capture context (shopId/itemId/tab ids). Never written to disk, never a credential. |
+| `storage` | `chrome.storage.session` — an in-memory-only, per-browser-session store for the temporary capture context (shopId/itemId/tab ids). Never written to disk, never a credential. Product and cart captures use SEPARATE storage keys so they never collide. |
 | `tabs` | Open the Shopee tab (`chrome.tabs.create`) and message a specific tab by id (`chrome.tabs.sendMessage`). |
-| `host_permissions`: `https://shopee.com.my/*`, `https://*.shopee.com.my/*` | Where the content script that reads the rendered product page runs. |
+| `host_permissions`: `https://shopee.com.my/*`, `https://*.shopee.com.my/*` | Where the content scripts that read the rendered product/cart pages run. |
 | `host_permissions`: `https://cheapskit.com/admin/sources/shopee*`, `http://localhost:3000/admin/sources/shopee*` | Where the content script that bridges the Admin page and the extension runs. Scoped to this one route, not the whole site. |
 
 ## Architecture
@@ -71,6 +87,36 @@ API key, or a persistent credential. The affiliate URL exists in memory only
 for the moment it takes `background.js` to call `chrome.tabs.create()` — it
 is never logged and never written to `chrome.storage`.
 
+### Cart-discount capture (second flow)
+
+```
+Cheapskit Admin tab — "Check Cart Discount" clicked
+  │  window.postMessage({..., type:"CHEAPSKIT_SHOPEE_CART_CAPTURE_START", shopId, itemId})
+  ▼
+content/admin-bridge.js  →  chrome.runtime.sendMessage({type:"CART_CAPTURE_START", ...})
+  ▼
+background.js
+  │  saves session to a SEPARATE storage key (never affiliateUrl — there isn't one here)
+  │  chrome.tabs.create({url: "https://shopee.com.my/cart"})  <- Shopee's OWN generic cart page, nothing else
+  ▼
+Admin manually: selects the item in cart, opens "Discount Detail"
+  ▼
+content/shopee-cart-capture.js  (classic script, matches .../cart* only)
+  │  dynamically imports src/bootstrap.js + src/cart-capture-session.js
+  │  polls src/cart-extract.js's extractShopeeCartFacts() for up to ~90s
+  │  chrome.runtime.sendMessage({type:"CART_CAPTURE_RESULT", captureId, status, facts?})
+  ▼
+background.js  →  chrome.tabs.sendMessage(adminTabId, {type:"CART_CAPTURE_RESULT", ...})
+  ▼
+content/admin-bridge.js  →  window.postMessage({..., type:"CHEAPSKIT_SHOPEE_CART_CAPTURE_RESULT", ...})
+  ▼
+Cheapskit Admin tab — review panel, then "Analyse Cart Discount"
+  → analyzeCartCapturedShopeeLinkAction → src/shopee/analyze-cart-captured.ts
+  → re-resolves the affiliate URL, re-validates every cart number
+    (src/shopee/validate-cart-facts.ts), then the SAME deterministic
+    filter → DealJudge → deal-write pipeline every other Shopee path uses.
+```
+
 ## Pure logic vs. browser glue
 
 The actual extraction/decision rules live in plain, unit-tested ES modules
@@ -85,13 +131,24 @@ under `src/`:
   decision (`pending` / `ok` / `CAPTURE_IDENTITY_MISMATCH` /
   `CAPTURE_INCOMPLETE` / `CAPTURE_UNSUPPORTED_PAGE` / `CAPTURE_TIMEOUT`), and
   refuses to do anything at all without an active, user-initiated session.
-- `src/bootstrap.js` — the content script's own orchestration (retry the
+- `src/bootstrap.js` — the content scripts' own orchestration (retry the
   "is there an active session" query; poll on an interval until a terminal
   decision), factored out so it's testable with fake timers instead of a
-  real tab.
+  real tab. Shared by BOTH product and cart capture.
 - `src/session-store.js` — background.js's session bookkeeping (create /
   attach tab id / prune / look up / remove), as plain synchronous map
   transforms so it's testable without a real `chrome.storage.session`.
+  Shared by both capture flows (each uses its own storage key).
+- `src/cart-extract.js` — conservative extraction of Shopee's cart
+  "Discount Detail" breakdown (Subtotal / Product Discount / Voucher
+  Discount / Saved / Total Amount) plus cart-selection attribution signals
+  (`payableSelectedCount`, quantity, best-effort item identity). Returns
+  RAW numbers only — no arithmetic, no ambiguous/inconsistent judgment;
+  see `src/shopee/validate-cart-facts.ts` for the authoritative,
+  server-side re-derivation.
+- `src/cart-capture-session.js` — the cart-page counterpart to
+  `capture-session.js`, with a much longer (~90s) poll budget since
+  capturing Discount Detail requires real manual admin interaction.
 
 `background.js` (a real ES module — see "Module loading" below) `export`s
 its message handlers directly for unit testing (`background.test.js`);
@@ -169,17 +226,25 @@ Cheapskit admin page's own console — always check ALL THREE of these:
 2. **"Inspect views: service worker"** on the same card — opens DevTools
    attached to `background.js`. Every `[cheapskit-shopee-capture]` log from
    `background.js` (`capture_request_received`, `session_saved`,
-   `shopee_tab_created`, `shopee_tab_updated`, `capture_result_received`)
-   appears here. If the service worker shows as "inactive", click it once
-   to wake it and retry.
+   `shopee_tab_created`, `shopee_tab_updated`, `capture_result_received`,
+   and the cart-capture equivalents `cart_capture_request_received`,
+   `cart_session_saved`, `cart_tab_created`, `cart_tab_updated`,
+   `cart_capture_result_received`) appears here. If the service worker
+   shows as "inactive", click it once to wake it and retry.
 3. **The Shopee tab's own DevTools Console** (F12 on that tab, not the
    admin tab) — every `[cheapskit-shopee-capture]` log from
    `content/shopee-capture.js` (`content_script_loaded`,
    `session_lookup_start`, `session_found`/`session_missing`,
    `identity_check`, `poll_start`, `poll_tick attempt=N`,
    `capture_success`/`capture_incomplete`/`capture_timeout`/
-   `capture_identity_mismatch`/`capture_unsupported_page`) appears here.
-   **If `content_script_loaded` never appears at all**, the content script
+   `capture_identity_mismatch`/`capture_unsupported_page`,
+   `availability_result=...`) — or, on the cart page,
+   `content/shopee-cart-capture.js`'s `cart_content_script_loaded`,
+   `cart_session_lookup_start`, `cart_session_found`/`cart_session_missing`,
+   `cart_poll_tick attempt=N`, `cart_capture_success`/`cart_capture_timeout`/
+   `cart_capture_identity_mismatch` — appears here.
+   **If `content_script_loaded`/`cart_content_script_loaded` never appears
+   at all**, the content script
    failed to even start — check this same console for a syntax/resolution
    error first (this is exactly how the module-loading bug above showed
    itself).
@@ -226,3 +291,52 @@ Common error strings and what they mean here:
 7. To test identity-mismatch handling: after clicking Capture, manually
    navigate the opened Shopee tab to a DIFFERENT product before it finishes
    capturing — the Admin tab should report `CAPTURE_IDENTITY_MISMATCH`.
+
+## Manual test: the Razer RM300 → RM119.99 → RM109.99 cart-discount example
+
+This is the exact real-world case that motivated cart-discount capture: a
+Shopee product page shows only `RM109.99` labeled "After Voucher", with no
+struck-through reference price anywhere.
+
+1. Paste the affiliate link and click **Analyse Deal**. Server-side
+   extraction should report `NOT_A_DEAL` with reason `NO_REFERENCE_PRICE`
+   (current price RM109.99, reference price `—`).
+2. The Admin page now shows **Check Cart Discount** under that result.
+   Click it.
+3. A new tab opens on Shopee's own `https://shopee.com.my/cart` — never the
+   affiliate link. In the service worker console, confirm
+   `cart_capture_request_received` → `cart_session_saved` →
+   `cart_tab_created`.
+4. **Manually**, in that cart tab: add the Razer product to cart yourself
+   (or select it if already there) with quantity 1, ensure no OTHER payable
+   product is also selected, and open the cart's **Discount Detail** view.
+   It should show:
+   ```
+   Subtotal            RM300.00
+   Voucher Discount    -RM10.00
+   Product Discount    -RM180.01
+   Saved               -RM190.01
+   Total Amount        RM109.99
+   ```
+5. Within a few seconds, the cart tab's console should log
+   `cart_content_script_loaded` → `cart_session_found` →
+   `cart_poll_tick attempt=N` (repeating) → `cart_capture_success`, and the
+   Admin tab should show a **Cart Discount Detail** review panel:
+   - Subtotal (reference): RM300.00
+   - Product Discount: RM180.01
+   - Base Product Price: **RM119.99**
+   - Voucher Discount: RM10.00
+   - With applicable voucher: RM109.99
+6. Click **Analyse Cart Discount**. This calls
+   `analyzeCartCapturedShopeeLinkAction`, which re-resolves the affiliate
+   URL, re-derives/re-validates every number itself
+   (`src/shopee/validate-cart-facts.ts`), and runs the normal deterministic
+   filter → DealJudge → deal-write pipeline using **currentPrice = 119.99,
+   referencePrice = 300** — never 109.99. On a STRONG_DEAL verdict, the
+   deal appears in Admin → Deals Worth Publishing with the exact original
+   affiliate URL as its CTA, and the review panel shows "RM109.99 with
+   applicable voucher" as separate, conditional context.
+7. To confirm voucher-only "discounts" are rejected: repeat with a product
+   whose cart shows `Product Discount RM0.00` and only a `Voucher Discount`
+   — the Admin page should report `NO_PRODUCT_DISCOUNT`, and DealJudge
+   should never be called (check the server logs / no new deal appears).
