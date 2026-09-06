@@ -24,11 +24,6 @@
       "matches": ["https://shopee.com.my/*", "https://*.shopee.com.my/*"],
       "js": ["content/shopee-capture.js"],
       "run_at": "document_idle"
-    },
-    {
-      "matches": ["https://shopee.com.my/cart*", "https://*.shopee.com.my/cart*"],
-      "js": ["content/shopee-cart-capture.js"],
-      "run_at": "document_idle"
     }
   ],
   "web_accessible_resources": [
@@ -38,9 +33,8 @@
         "src/capture-session.js",
         "src/extract.js",
         "src/identity.js",
-        "src/cart-extract.js",
-        "src/cart-capture-session.js",
-        "src/price-breakdown-extract.js"
+        "src/price-breakdown-extract.js",
+        "src/price-breakdown-reveal.js"
       ],
       "matches": ["https://shopee.com.my/*", "https://*.shopee.com.my/*"]
     }

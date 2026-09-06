@@ -68,12 +68,12 @@ const AI_UNAVAILABLE_REASON_PREFIX = "AI Deal Judge unavailable";
  * Optional, admin/social-display-only context carried through to
  * `deals.reason` (and echoed back on the returned result for the admin
  * review UI) — never seen by DealJudge, never used in the deterministic
- * filter above. Currently produced only by the cart-discount evidence path
- * (analyze-cart-captured.ts) when Shopee's cart shows a conditional
- * voucher on top of the genuine product discount.
+ * filter above. Produced by the Price Breakdown evidence path
+ * (analyze-captured.ts) when Shopee's popup shows a conditional voucher on
+ * top of the genuine product discount.
  */
 export interface ShopeeDealMetadata {
-  evidenceSource: "cart_discount" | "price_breakdown";
+  evidenceSource: "price_breakdown";
   voucherPrice: number | null;
   voucherSavings: number | null;
 }

@@ -10,6 +10,35 @@
  * anything", "only user-initiated capture session activates extraction").
  * There is no code path in this module that reads the page or reports
  * anything without a session already having been supplied by the caller.
+ *
+ * -----------------------------------------------------------------------------
+ * Automatic Price Breakdown reveal (task Part 2)
+ * -----------------------------------------------------------------------------
+ * Once the normal product facts (title/price/availability/image) are
+ * ready, this module ALSO tries to obtain the Price Breakdown popup
+ * automatically, in strict priority order, all within the SAME overall
+ * capture budget (never a separate/unbounded wait):
+ *
+ *   1. Read without interaction (extractShopeePriceBreakdown itself tries
+ *      an already-visible OR product-scoped-hidden popup first) — if that
+ *      already succeeds, done, no hover needed at all.
+ *   2. Otherwise, locate the exact price-breakdown trigger
+ *      (findPriceBreakdownTrigger) and dispatch ONE bounded hover
+ *      (dispatchHoverReveal) — never more than once per content-script
+ *      instance (`breakdownRevealAttempted`, task section 9).
+ *   3. Poll for the popup to materialize for a short bounded period
+ *      (DEFAULT_BREAKDOWN_REVEAL_WAIT_MS, task section 5) — never beyond
+ *      the overall capture budget.
+ *   4. If no trigger was found, or the popup never appears within the
+ *      bounded wait, the capture still finalizes as `ok` WITHOUT a
+ *      priceBreakdown (task section 11) — this can never turn into
+ *      CAPTURE_TIMEOUT on its own.
+ *
+ * `decideCaptureTick` stays pure (no chrome.* access, no console output):
+ * the `breakdownRevealAttempted`/`breakdownRevealAttemptedAtMs` state is
+ * owned by the CALLER (content/shopee-capture.js) across ticks, exactly
+ * like `elapsedMs` itself already is — this keeps every branch here
+ * testable with a plain object in, plain object out.
  */
 
 // Explicit ".js" extensions are required here — not a style choice.
@@ -22,12 +51,16 @@
 import { extractShopeeProductFacts } from "./extract.js";
 import { extractShopeeIdentityFromUrl } from "./identity.js";
 import { extractShopeePriceBreakdown } from "./price-breakdown-extract.js";
+import { dispatchHoverReveal, findPriceBreakdownTrigger } from "./price-breakdown-reveal.js";
 
 /** Grace period to let a Shopee SPA settle its own client-side route before concluding the page isn't a product page at all. Part of, not additional to, the overall poll budget. */
 export const UNSUPPORTED_PAGE_GRACE_MS = 1500;
 
-/** Default overall capture budget — "wait a short bounded period... maximum ~10 seconds" (task section 4). */
+/** Default overall capture budget — "wait a short bounded period... maximum ~10 seconds" (task section 4). Every breakdown-reveal wait below stays strictly inside this same clock. */
 export const DEFAULT_CAPTURE_BUDGET_MS = 10_000;
+
+/** Bounded wait for the Price Breakdown popup to materialize after a hover reveal attempt (task Part 2 section 5: "poll every ~100-200ms, maximum ~2 seconds"). */
+export const DEFAULT_BREAKDOWN_REVEAL_WAIT_MS = 2000;
 
 /**
  * True only for a well-formed, non-expired active session — the single
@@ -43,11 +76,30 @@ export function hasActiveCaptureSession(session) {
   );
 }
 
+function buildFacts(extractionFacts, identity, locationHref, priceBreakdownFacts) {
+  return {
+    ...extractionFacts,
+    shopId: identity.shopId,
+    itemId: identity.itemId,
+    canonicalUrl: locationHref,
+    ...(priceBreakdownFacts ? { priceBreakdown: priceBreakdownFacts } : {}),
+  };
+}
+
 /**
  * One poll tick's decision, GIVEN an already-confirmed active session.
  * Never called directly by the content script — see runCaptureTick.
  */
-export function decideCaptureTick({ expected, locationHref, doc, elapsedMs, budgetMs = DEFAULT_CAPTURE_BUDGET_MS }) {
+export function decideCaptureTick({
+  expected,
+  locationHref,
+  doc,
+  elapsedMs,
+  budgetMs = DEFAULT_CAPTURE_BUDGET_MS,
+  breakdownRevealAttempted = false,
+  breakdownRevealAttemptedAtMs = null,
+  breakdownWaitBudgetMs = DEFAULT_BREAKDOWN_REVEAL_WAIT_MS,
+}) {
   const identity = extractShopeeIdentityFromUrl(locationHref);
 
   // Section 5: "This is critical" — checked BEFORE any extraction attempt,
@@ -68,22 +120,65 @@ export function decideCaptureTick({ expected, locationHref, doc, elapsedMs, budg
   }
 
   if (extraction.ready) {
-    // Best-effort, additive only: the Price Breakdown popup may not be
-    // open/rendered on this exact tick — when it isn't, `priceBreakdown` is
-    // simply omitted, never blocking or delaying the rest of a successful
-    // product capture (task Part A: "keep normal product capture" working
-    // exactly as before).
-    const priceBreakdown = extractShopeePriceBreakdown(doc);
+    const existingBreakdown = extractShopeePriceBreakdown(doc);
+
+    if (existingBreakdown.ready) {
+      return {
+        status: "ok",
+        breakdownDiagnostic: breakdownRevealAttempted ? "popup_found_after_hover" : "found_existing",
+        facts: buildFacts(extraction.facts, identity, locationHref, existingBreakdown.facts),
+      };
+    }
+
+    if (!breakdownRevealAttempted) {
+      // First (and only) reveal attempt for this content-script instance
+      // (task section 9) — whether or not a trigger is actually found, we
+      // never try again on a later tick.
+      let trigger = null;
+
+      try {
+        trigger = findPriceBreakdownTrigger(doc, extraction.facts.currentPrice);
+      } catch {
+        trigger = null;
+      }
+
+      if (!trigger) {
+        return {
+          status: "ok",
+          breakdownDiagnostic: "unavailable_no_trigger",
+          facts: buildFacts(extraction.facts, identity, locationHref, null),
+        };
+      }
+
+      try {
+        dispatchHoverReveal(trigger);
+      } catch {
+        // A hover that fails to dispatch is exactly the same as "nothing
+        // happened" — never lets a DOM quirk break the capture itself.
+      }
+
+      return {
+        status: "pending",
+        breakdownRevealAttempted: true,
+        breakdownRevealAttemptedAtMs: elapsedMs,
+        breakdownDiagnostic: "trigger_found_hover_dispatched",
+      };
+    }
+
+    // Already attempted once — bounded wait for the popup to materialize,
+    // never exceeding the overall capture budget even if the 2s sub-budget
+    // has not yet elapsed (task section 11: never fail JUST because the
+    // breakdown reveal didn't work).
+    const waitedMs = elapsedMs - (breakdownRevealAttemptedAtMs ?? elapsedMs);
+
+    if (waitedMs < breakdownWaitBudgetMs && elapsedMs < budgetMs) {
+      return { status: "pending", breakdownRevealAttempted: true, breakdownRevealAttemptedAtMs };
+    }
 
     return {
       status: "ok",
-      facts: {
-        ...extraction.facts,
-        shopId: identity.shopId,
-        itemId: identity.itemId,
-        canonicalUrl: locationHref,
-        ...(priceBreakdown.ready ? { priceBreakdown: priceBreakdown.facts } : {}),
-      },
+      breakdownDiagnostic: "unavailable_timeout",
+      facts: buildFacts(extraction.facts, identity, locationHref, null),
     };
   }
 
@@ -108,5 +203,8 @@ export function runCaptureTick(session, context) {
     doc: context.doc,
     elapsedMs: context.elapsedMs,
     budgetMs: context.budgetMs,
+    breakdownRevealAttempted: context.breakdownRevealAttempted,
+    breakdownRevealAttemptedAtMs: context.breakdownRevealAttemptedAtMs,
+    breakdownWaitBudgetMs: context.breakdownWaitBudgetMs,
   });
 }

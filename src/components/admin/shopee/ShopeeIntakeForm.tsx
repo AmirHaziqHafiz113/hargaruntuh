@@ -3,13 +3,12 @@
 import { useActionState, useState, useTransition } from "react";
 
 import { GenerateSocialPostButton } from "@/components/admin/social/GenerateSocialPostButton";
-import { analyzeCapturedShopeeLinkAction, analyzeCartCapturedShopeeLinkAction, analyzeShopeeLinkAction } from "@/lib/admin/shopee/actions";
+import { analyzeCapturedShopeeLinkAction, analyzeShopeeLinkAction } from "@/lib/admin/shopee/actions";
 import { IDLE_SHOPEE_INTAKE_STATE, type ShopeeIntakeActionState } from "@/lib/admin/shopee/types";
 import { formatPrice } from "@/lib/format";
 import type { AnalyzeShopeeLinkResult } from "@/shopee/types";
 
 import { useShopeeCapture, type CapturedShopeeFacts, type ShopeeCaptureFailureReason } from "./useShopeeCapture";
-import { useShopeeCartCapture, type CapturedCartFacts, type ShopeeCartCaptureFailureReason } from "./useShopeeCartCapture";
 
 type FailureStatus =
   | "INVALID_URL"
@@ -18,10 +17,6 @@ type FailureStatus =
   | "NEEDS_PRODUCT_DATA"
   | "AI_UNAVAILABLE"
   | "CAPTURE_IDENTITY_MISMATCH"
-  | "CART_CAPTURE_IDENTITY_MISMATCH"
-  | "CART_CAPTURE_INCOMPLETE"
-  | "CART_CAPTURE_AMBIGUOUS"
-  | "CART_CAPTURE_INCONSISTENT"
   | "NO_PRODUCT_DISCOUNT"
   | "PRICE_BREAKDOWN_INCONSISTENT";
 
@@ -32,11 +27,7 @@ const FAILURE_MESSAGES: Record<FailureStatus, string> = {
   NEEDS_PRODUCT_DATA: "Could not read reliable product data from this page.",
   AI_UNAVAILABLE: "The AI Deal Judge is unavailable right now.",
   CAPTURE_IDENTITY_MISMATCH: "The captured page did not match this affiliate link's product.",
-  CART_CAPTURE_IDENTITY_MISMATCH: "The cart item did not match this affiliate link's product.",
-  CART_CAPTURE_INCOMPLETE: "Could not read a complete Discount Detail breakdown from your cart.",
-  CART_CAPTURE_AMBIGUOUS: "Could not confidently attribute the cart discount to a single product.",
-  CART_CAPTURE_INCONSISTENT: "The cart's discount figures did not add up — nothing was analysed.",
-  NO_PRODUCT_DISCOUNT: "Shopee's cart shows no genuine product discount — any savings shown are voucher-only.",
+  NO_PRODUCT_DISCOUNT: "Shopee's Price Breakdown shows no genuine product discount — any savings shown are voucher-only.",
   PRICE_BREAKDOWN_INCONSISTENT: "Shopee's Price Breakdown popup numbers did not add up — nothing was analysed.",
 };
 
@@ -54,12 +45,6 @@ const CAPTURE_FAILURE_MESSAGES: Record<ShopeeCaptureFailureReason, string> = {
   CAPTURE_INCOMPLETE: "Could not confidently read this product's price on that page — try again once it's fully loaded.",
   CAPTURE_IDENTITY_MISMATCH: "The Shopee tab didn't stay on the same product — re-open the link and try again.",
   CAPTURE_UNSUPPORTED_PAGE: "That doesn't look like a Shopee product page.",
-};
-
-const CART_CAPTURE_FAILURE_MESSAGES: Record<ShopeeCartCaptureFailureReason, string> = {
-  CART_EXTENSION_NOT_FOUND: "Cheapskit Shopee Capture extension is not installed or enabled.",
-  CART_CAPTURE_TIMEOUT: "Timed out waiting for you to open Discount Detail in your Shopee cart.",
-  CART_CAPTURE_IDENTITY_MISMATCH: "The selected cart item didn't match this product — re-check your cart selection.",
 };
 
 /** Best-effort numeric coercion for DISPLAY-ONLY previews of untrusted extension-captured values — never used for anything that reaches the server. */
@@ -96,10 +81,6 @@ function isFailureResult(result: AnalyzeShopeeLinkResult): result is Extract<Ana
     result.status === "NEEDS_PRODUCT_DATA" ||
     result.status === "AI_UNAVAILABLE" ||
     result.status === "CAPTURE_IDENTITY_MISMATCH" ||
-    result.status === "CART_CAPTURE_IDENTITY_MISMATCH" ||
-    result.status === "CART_CAPTURE_INCOMPLETE" ||
-    result.status === "CART_CAPTURE_AMBIGUOUS" ||
-    result.status === "CART_CAPTURE_INCONSISTENT" ||
     result.status === "NO_PRODUCT_DISCOUNT" ||
     result.status === "PRICE_BREAKDOWN_INCONSISTENT"
   );
@@ -178,13 +159,13 @@ function CaptureFromShopeeSection({ affiliateUrl, shopId, itemId }: CaptureFromS
 
   // captureState.phase === "captured"
   const { facts } = captureState;
-  // DISPLAY-ONLY client-side preview (mirrors CheckCartDiscountSection's own
-  // pattern below) — analyzeCapturedShopeeLinkAction re-validates/re-derives
-  // every one of these numbers itself server-side (validate-price-breakdown.ts)
-  // before trusting any of it. When Shopee's Price Breakdown popup was
-  // captured and looks readable, it takes precedence over the plain
-  // struck-through price for THIS preview too, so the admin isn't shown a
-  // number the server is about to override.
+  // DISPLAY-ONLY client-side preview — analyzeCapturedShopeeLinkAction
+  // re-validates/re-derives every one of these numbers itself server-side
+  // (validate-price-breakdown.ts) before trusting any of it. When Shopee's
+  // Price Breakdown popup was captured and looks readable (obtained
+  // automatically — see useShopeeCapture.ts), it takes precedence over the
+  // plain struck-through price for THIS preview too, so the admin isn't
+  // shown a number the server is about to override.
   const breakdownOriginalPrice = toPreviewNumber(facts.priceBreakdown?.originalPrice);
   const breakdownProductDiscount = toPreviewNumber(facts.priceBreakdown?.productDiscount);
   const hasReadableBreakdown = breakdownOriginalPrice !== null && breakdownProductDiscount !== null && breakdownProductDiscount > 0;
@@ -242,134 +223,6 @@ function CaptureFromShopeeSection({ affiliateUrl, shopId, itemId }: CaptureFromS
   );
 }
 
-interface CheckCartDiscountSectionProps {
-  affiliateUrl: string;
-  title: string;
-  imageUrl: string | null;
-  shopId: string;
-  itemId: string;
-}
-
-/**
- * The CART-DISCOUNT evidence path (task: "we discovered an IMPORTANT real
- * Shopee pricing case") — shown only under a NOT_A_DEAL/NO_REFERENCE_PRICE
- * result. Shopee's product page sometimes has no struck-through reference
- * price at all, but the cart's own "Discount Detail" panel can still prove
- * a genuine PRODUCT markdown exists. `baseProductPrice`/`checkoutPrice`
- * below are DISPLAY-ONLY client-side derivations for the review panel —
- * analyzeCartCapturedShopeeLinkAction re-derives and re-validates every
- * number itself server-side (task section 13); nothing here is trusted.
- */
-function CheckCartDiscountSection({ affiliateUrl, title, imageUrl, shopId, itemId }: CheckCartDiscountSectionProps) {
-  const { state: cartState, startCartCapture, reset } = useShopeeCartCapture();
-  const [analysisState, setAnalysisState] = useState<ShopeeIntakeActionState>(IDLE_SHOPEE_INTAKE_STATE);
-  const [isPending, startTransition] = useTransition();
-
-  function handleAnalyseCart(facts: CapturedCartFacts) {
-    startTransition(async () => {
-      const result = await analyzeCartCapturedShopeeLinkAction(affiliateUrl, title, imageUrl, facts);
-
-      setAnalysisState(result);
-    });
-  }
-
-  if (analysisState.status === "result") {
-    return <ResultView result={analysisState.result} affiliateUrl={affiliateUrl} />;
-  }
-
-  if (cartState.phase === "idle") {
-    return (
-      <div className="space-y-2">
-        <p className="text-xs text-ink-500">Shopee may show the product discount only in your cart.</p>
-        <button
-          type="button"
-          onClick={() => startCartCapture(shopId, itemId)}
-          className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
-        >
-          Check Cart Discount
-        </button>
-      </div>
-    );
-  }
-
-  if (cartState.phase === "waiting") {
-    return (
-      <p className="text-sm text-ink-700">
-        Opening your Shopee cart&hellip; select the item and open <strong>Discount Detail</strong> to continue.
-      </p>
-    );
-  }
-
-  if (cartState.phase === "failed") {
-    return (
-      <div className="space-y-2">
-        <StatusBadge tone="danger">{cartState.reason.replace(/_/g, " ")}</StatusBadge>
-        <p className="text-sm text-ink-700">{CART_CAPTURE_FAILURE_MESSAGES[cartState.reason]}</p>
-        <button
-          type="button"
-          onClick={reset}
-          className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
-        >
-          Try again
-        </button>
-      </div>
-    );
-  }
-
-  // cartState.phase === "captured"
-  const { facts } = cartState;
-  const baseProductPrice =
-    facts.subtotal !== null && facts.productDiscount !== null ? facts.subtotal - facts.productDiscount : null;
-  const checkoutPrice = baseProductPrice !== null && facts.voucherDiscount !== null ? baseProductPrice - facts.voucherDiscount : null;
-
-  return (
-    <div className="space-y-3">
-      <p className="text-sm font-semibold text-ink-900">Cart Discount Detail</p>
-
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-500">
-        <dt>Subtotal (reference)</dt>
-        <dd className="text-right text-ink-900">{facts.subtotal !== null ? formatPrice(facts.subtotal) : "—"}</dd>
-        <dt>Product Discount</dt>
-        <dd className="text-right text-ink-900">{facts.productDiscount !== null ? formatPrice(facts.productDiscount) : "—"}</dd>
-        <dt>Base Product Price</dt>
-        <dd className="text-right text-ink-900">{baseProductPrice !== null ? formatPrice(baseProductPrice) : "—"}</dd>
-        {facts.voucherDiscount !== null ? (
-          <>
-            <dt>Voucher Discount</dt>
-            <dd className="text-right text-ink-900">{formatPrice(facts.voucherDiscount)}</dd>
-            <dt>With applicable voucher</dt>
-            <dd className="text-right text-ink-900">{checkoutPrice !== null ? formatPrice(checkoutPrice) : "—"}</dd>
-          </>
-        ) : null}
-      </dl>
-
-      <p className="text-xs text-ink-500">
-        Deal qualification will use the Base Product Price above — the voucher amount is conditional and shown for reference only.
-      </p>
-
-      {analysisState.status === "error" ? <p className="text-sm text-danger-600">{analysisState.message}</p> : null}
-
-      <div className="flex justify-end gap-2 pt-1">
-        <button
-          type="button"
-          onClick={reset}
-          className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-700 hover:border-brand-300 hover:text-brand-600"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          disabled={isPending}
-          onClick={() => handleAnalyseCart(facts)}
-          className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
-        >
-          {isPending ? "Analysing..." : "Analyse Cart Discount"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult; affiliateUrl: string }) {
   if (isFailureResult(result)) {
     return (
@@ -409,17 +262,6 @@ function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult;
           <dt>Reference price</dt>
           <dd className="text-right text-ink-900">{result.facts.referencePrice !== null ? formatPrice(result.facts.referencePrice) : "—"}</dd>
         </dl>
-        {result.reason === "NO_REFERENCE_PRICE" ? (
-          <div className="border-t border-line pt-3">
-            <CheckCartDiscountSection
-              affiliateUrl={result.facts.affiliateUrl}
-              title={result.facts.title}
-              imageUrl={result.facts.imageUrl}
-              shopId={result.facts.shopId}
-              itemId={result.facts.itemId}
-            />
-          </div>
-        ) : null}
       </div>
     );
   }

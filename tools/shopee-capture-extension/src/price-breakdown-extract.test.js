@@ -90,4 +90,60 @@ describe("extractShopeePriceBreakdown", () => {
       facts: { originalPrice: 649, productDiscount: null, shopVoucherDiscount: null, voucherDiscount: null, estimatedPrice: null },
     });
   });
+
+  it("A: reads a HIDDEN popup directly, no hover required, when it is clearly product-scoped via aria-describedby", () => {
+    const doc = parse(`
+      <div class="price-row">
+        <div class="price-current">RM88.91</div>
+        <button aria-describedby="pb-popup">i</button>
+      </div>
+      <div id="pb-popup" hidden>${breakdownPopup()}</div>
+    `);
+
+    expect(extractShopeePriceBreakdown(doc)).toEqual({
+      ready: true,
+      facts: { originalPrice: 649, productDiscount: 556.09, shopVoucherDiscount: 4, voucherDiscount: null, estimatedPrice: 88.91 },
+    });
+  });
+
+  it("A: reads a HIDDEN popup that self-identifies via role=\"tooltip\", no ARIA referrer needed", () => {
+    const doc = parse(`<div role="tooltip" hidden>${breakdownPopup()}</div>`);
+
+    expect(extractShopeePriceBreakdown(doc)).toMatchObject({ ready: true, facts: { originalPrice: 649 } });
+  });
+
+  it("aria-controls referrer works the same as aria-describedby", () => {
+    const doc = parse(`
+      <button aria-controls="pb-popup-2">i</button>
+      <div id="pb-popup-2" hidden>${breakdownPopup()}</div>
+    `);
+
+    expect(extractShopeePriceBreakdown(doc)).toMatchObject({ ready: true, facts: { originalPrice: 649 } });
+  });
+
+  it("an aria-describedby/aria-controls target with no readable Original Price is never trusted just because it's linked", () => {
+    const doc = parse(`
+      <button aria-describedby="unrelated-tooltip">i</button>
+      <div id="unrelated-tooltip" hidden>Free returns within 15 days</div>
+    `);
+
+    expect(extractShopeePriceBreakdown(doc)).toEqual({ ready: false });
+  });
+
+  it("coherent container: a 'Product Discount' label sitting in an unrelated, far-away part of the page is never mixed into the real popup's reading", () => {
+    const doc = parse(`
+      ${breakdownPopup({ productDiscount: null })}
+      <div class="totally-unrelated-section">
+        <span>Product Discount</span><span>-RM9999.00</span>
+      </div>
+    `);
+
+    const result = extractShopeePriceBreakdown(doc);
+
+    // The real popup never showed a Product Discount row at all — the
+    // unrelated section's own "Product Discount -RM9999.00" must NOT leak
+    // into this reading just because the label text matches somewhere else
+    // on the page.
+    expect(result).toMatchObject({ ready: true, facts: { originalPrice: 649, productDiscount: null } });
+  });
 });

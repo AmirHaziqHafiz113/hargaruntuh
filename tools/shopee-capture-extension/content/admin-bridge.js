@@ -60,22 +60,6 @@ window.addEventListener("message", (event) => {
         postToPage({ type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT", captureId, status: "CAPTURE_EXTENSION_NOT_FOUND" });
       }
     });
-
-    return;
-  }
-
-  if (data.type === "CHEAPSKIT_SHOPEE_CART_CAPTURE_START") {
-    const { captureId, shopId, itemId } = data;
-
-    log("cart_capture_request_received");
-
-    postToPage({ type: "CHEAPSKIT_SHOPEE_CART_CAPTURE_ACK", captureId });
-
-    chrome.runtime.sendMessage({ type: "CART_CAPTURE_START", captureId, shopId, itemId }, (response) => {
-      if (chrome.runtime.lastError || !response || !response.ok) {
-        postToPage({ type: "CHEAPSKIT_SHOPEE_CART_CAPTURE_RESULT", captureId, status: "CART_EXTENSION_NOT_FOUND" });
-      }
-    });
   }
 });
 
@@ -89,19 +73,6 @@ chrome.runtime.onMessage.addListener((message) => {
 
     postToPage({
       type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT",
-      captureId: message.captureId,
-      status: message.status,
-      facts: message.facts,
-    });
-
-    return;
-  }
-
-  if (message.type === "CART_CAPTURE_RESULT") {
-    log("cart_result_forwarded_to_admin");
-
-    postToPage({
-      type: "CHEAPSKIT_SHOPEE_CART_CAPTURE_RESULT",
       captureId: message.captureId,
       status: message.status,
       facts: message.facts,

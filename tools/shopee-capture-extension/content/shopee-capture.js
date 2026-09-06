@@ -21,8 +21,9 @@
  * DYNAMIC `import()` of their `chrome.runtime.getURL(...)` address — this
  * works from any script (module or not) per the JS spec, and is Chrome's
  * documented mechanism for a content script to use extension-packaged ES
- * modules. The three files it loads are declared in `web_accessible_resources`,
- * scoped to Shopee page matches only (see manifest.json).
+ * modules. Every file it (transitively) loads is declared in
+ * `web_accessible_resources`, scoped to Shopee page matches only (see
+ * manifest.json).
  */
 
 const LOG_PREFIX = "[cheapskit-shopee-capture]";
@@ -48,6 +49,38 @@ async function loadModules() {
   return { ...bootstrap, ...captureSession };
 }
 
+/**
+ * Logs the exact tags task Part 2 section 10 asks for — never the affiliate
+ * URL, HTML, cookies, tokens, or account data, just a lifecycle breadcrumb
+ * naming which phase of the automatic Price Breakdown reveal just happened.
+ */
+function logBreakdownDiagnostic(tag) {
+  switch (tag) {
+    case "found_existing":
+      log("price_breakdown_search");
+      log("price_breakdown_found_existing");
+
+      return;
+    case "popup_found_after_hover":
+      log("price_breakdown_popup_found");
+
+      return;
+    case "trigger_found_hover_dispatched":
+      log("price_breakdown_search");
+      log("price_breakdown_trigger_found");
+      log("price_breakdown_hover_dispatched");
+
+      return;
+    case "unavailable_no_trigger":
+      log("price_breakdown_search");
+      log("price_breakdown_unavailable");
+
+      return;
+    case "unavailable_timeout":
+      log("price_breakdown_unavailable");
+  }
+}
+
 async function main() {
   log("content_script_loaded");
 
@@ -66,6 +99,11 @@ async function main() {
   log("session_found");
 
   let pollAttempt = 0;
+  // Owned here, across ticks — decideCaptureTick stays pure, and threads
+  // these straight through so it never re-attempts a hover on a later tick
+  // (task section 9: "one bounded reveal attempt").
+  let breakdownRevealAttempted = false;
+  let breakdownRevealAttemptedAtMs = null;
 
   startCaptureLoop({
     session,
@@ -79,10 +117,28 @@ async function main() {
         log("poll_start");
       }
 
-      return runCaptureTick(
+      const decision = runCaptureTick(
         { captureId: session.captureId, shopId: session.shopId, itemId: session.itemId },
-        { locationHref: window.location.href, doc: document, elapsedMs, budgetMs: DEFAULT_CAPTURE_BUDGET_MS }
+        {
+          locationHref: window.location.href,
+          doc: document,
+          elapsedMs,
+          budgetMs: DEFAULT_CAPTURE_BUDGET_MS,
+          breakdownRevealAttempted,
+          breakdownRevealAttemptedAtMs,
+        }
       );
+
+      if (decision && decision.status === "pending" && decision.breakdownRevealAttempted) {
+        breakdownRevealAttempted = true;
+        breakdownRevealAttemptedAtMs = decision.breakdownRevealAttemptedAtMs ?? breakdownRevealAttemptedAtMs;
+      }
+
+      if (decision && decision.breakdownDiagnostic) {
+        logBreakdownDiagnostic(decision.breakdownDiagnostic);
+      }
+
+      return decision;
     },
     onTerminal: (decision) => {
       if (decision.status === "ok") {

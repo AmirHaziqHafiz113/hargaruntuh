@@ -141,6 +141,207 @@ describe("decideCaptureTick", () => {
   });
 });
 
+describe("decideCaptureTick — automatic Price Breakdown reveal (task Part 2)", () => {
+  const EXPECTED = { shopId: "1782513713", itemId: "42534045317" };
+  const LOCATION_HREF = "https://shopee.com.my/opaanlp/1782513713/42534045317";
+
+  function razerDocWithTrigger() {
+    return parse(`
+      <h1>Razer BlackShark V2 X</h1>
+      <div class="price-row">
+        <div class="price-current">RM88.91</div>
+        <button class="pb-trigger"></button>
+      </div>
+    `);
+  }
+
+  function appendBreakdownPopup(doc) {
+    const popup = doc.createElement("div");
+
+    popup.className = "price-breakdown-popup";
+    popup.innerHTML = `
+      <div class="row"><span>Original Price</span><span>RM649.00</span></div>
+      <div class="row"><span>Product Discount</span><span>-RM556.09</span></div>
+      <div class="row"><span>Shop Voucher Discount</span><span>-RM4.00</span></div>
+      <div class="row"><span>Estimated Price</span><span>RM88.91</span></div>
+    `;
+    doc.body.appendChild(popup);
+  }
+
+  it("A: reads an already-mounted, product-scoped hidden popup directly — no hover, single tick", () => {
+    const doc = parse(`
+      <h1>Razer BlackShark V2 X</h1>
+      <div class="price-row">
+        <div class="price-current">RM88.91</div>
+        <button aria-describedby="pb-popup">i</button>
+      </div>
+      <div id="pb-popup" hidden>
+        <div class="row"><span>Original Price</span><span>RM649.00</span></div>
+        <div class="row"><span>Product Discount</span><span>-RM556.09</span></div>
+        <div class="row"><span>Shop Voucher Discount</span><span>-RM4.00</span></div>
+        <div class="row"><span>Estimated Price</span><span>RM88.91</span></div>
+      </div>
+    `);
+
+    const result = decideCaptureTick({ expected: EXPECTED, locationHref: LOCATION_HREF, doc, elapsedMs: 500 });
+
+    expect(result).toMatchObject({
+      status: "ok",
+      breakdownDiagnostic: "found_existing",
+      facts: { priceBreakdown: { originalPrice: 649, productDiscount: 556.09, shopVoucherDiscount: 4, estimatedPrice: 88.91 } },
+    });
+  });
+
+  it("B/I: no popup yet — automatically hovers the trigger, and the very next tick reads the revealed popup (Razer exact numbers)", () => {
+    const doc = razerDocWithTrigger();
+    const trigger = doc.querySelector(".pb-trigger");
+
+    trigger.addEventListener("mouseover", () => appendBreakdownPopup(doc));
+
+    const tick1 = decideCaptureTick({ expected: EXPECTED, locationHref: LOCATION_HREF, doc, elapsedMs: 500 });
+
+    expect(tick1).toEqual({
+      status: "pending",
+      breakdownRevealAttempted: true,
+      breakdownRevealAttemptedAtMs: 500,
+      breakdownDiagnostic: "trigger_found_hover_dispatched",
+    });
+
+    const tick2 = decideCaptureTick({
+      expected: EXPECTED,
+      locationHref: LOCATION_HREF,
+      doc,
+      elapsedMs: 900,
+      breakdownRevealAttempted: tick1.breakdownRevealAttempted,
+      breakdownRevealAttemptedAtMs: tick1.breakdownRevealAttemptedAtMs,
+    });
+
+    expect(tick2).toMatchObject({
+      status: "ok",
+      breakdownDiagnostic: "popup_found_after_hover",
+      facts: {
+        title: "Razer BlackShark V2 X",
+        currentPrice: 88.91,
+        priceBreakdown: { originalPrice: 649, productDiscount: 556.09, shopVoucherDiscount: 4, estimatedPrice: 88.91 },
+      },
+    });
+  });
+
+  it("G: the automatic reveal never dispatches a click on the trigger", () => {
+    const doc = razerDocWithTrigger();
+    const trigger = doc.querySelector(".pb-trigger");
+    let clicked = false;
+
+    trigger.addEventListener("click", () => {
+      clicked = true;
+    });
+
+    decideCaptureTick({ expected: EXPECTED, locationHref: LOCATION_HREF, doc, elapsedMs: 500 });
+
+    expect(clicked).toBe(false);
+  });
+
+  it("C: bounded polling captures the popup once it appears on a LATER tick, still within the 2s reveal-wait budget", () => {
+    const doc = razerDocWithTrigger();
+
+    const tick1 = decideCaptureTick({ expected: EXPECTED, locationHref: LOCATION_HREF, doc, elapsedMs: 500 });
+
+    expect(tick1.status).toBe("pending");
+
+    // 200ms later, the popup still hasn't rendered — must keep waiting, not
+    // give up or re-attempt the hover.
+    const tick2 = decideCaptureTick({
+      expected: EXPECTED,
+      locationHref: LOCATION_HREF,
+      doc,
+      elapsedMs: 700,
+      breakdownRevealAttempted: tick1.breakdownRevealAttempted,
+      breakdownRevealAttemptedAtMs: tick1.breakdownRevealAttemptedAtMs,
+    });
+
+    expect(tick2).toEqual({ status: "pending", breakdownRevealAttempted: true, breakdownRevealAttemptedAtMs: 500 });
+
+    // Popup materializes (simulating Shopee's own SPA render finishing).
+    appendBreakdownPopup(doc);
+
+    const tick3 = decideCaptureTick({
+      expected: EXPECTED,
+      locationHref: LOCATION_HREF,
+      doc,
+      elapsedMs: 900,
+      breakdownRevealAttempted: tick2.breakdownRevealAttempted,
+      breakdownRevealAttemptedAtMs: tick2.breakdownRevealAttemptedAtMs,
+    });
+
+    expect(tick3).toMatchObject({ status: "ok", breakdownDiagnostic: "popup_found_after_hover" });
+  });
+
+  it("F: a trigger exists but the popup never appears — capture still succeeds with priceBreakdown simply absent, never CAPTURE_TIMEOUT", () => {
+    const doc = razerDocWithTrigger();
+
+    const tick1 = decideCaptureTick({ expected: EXPECTED, locationHref: LOCATION_HREF, doc, elapsedMs: 500 });
+
+    expect(tick1.status).toBe("pending");
+
+    // The bounded 2s reveal-wait budget elapses with no popup ever appended.
+    const tick2 = decideCaptureTick({
+      expected: EXPECTED,
+      locationHref: LOCATION_HREF,
+      doc,
+      elapsedMs: 500 + 2000,
+      breakdownRevealAttempted: tick1.breakdownRevealAttempted,
+      breakdownRevealAttemptedAtMs: tick1.breakdownRevealAttemptedAtMs,
+    });
+
+    expect(tick2.status).toBe("ok");
+    expect(tick2.facts).not.toHaveProperty("priceBreakdown");
+    expect(tick2.breakdownDiagnostic).toBe("unavailable_timeout");
+  });
+
+  it("no trigger at all — finalizes immediately as ok without a priceBreakdown, single tick, no waiting", () => {
+    const doc = parse(`
+      <h1>Haier 20KG Washer</h1>
+      <div class="price-current">RM100</div>
+    `);
+
+    const result = decideCaptureTick({ expected: EXPECTED, locationHref: LOCATION_HREF, doc, elapsedMs: 500 });
+
+    expect(result).toMatchObject({ status: "ok", breakdownDiagnostic: "unavailable_no_trigger" });
+    expect(result.facts).not.toHaveProperty("priceBreakdown");
+  });
+
+  it("H: only ONE bounded reveal attempt happens across several polling ticks", () => {
+    const doc = razerDocWithTrigger();
+    const trigger = doc.querySelector(".pb-trigger");
+    let hoverCount = 0;
+
+    trigger.addEventListener("mouseover", () => {
+      hoverCount += 1;
+    });
+
+    let state = { breakdownRevealAttempted: false, breakdownRevealAttemptedAtMs: null };
+
+    // Simulate ~5 polling ticks (roughly the 400ms-interval cadence over the
+    // 2s reveal-wait window) — the trigger must only ever be hovered once.
+    for (const elapsedMs of [400, 800, 1200, 1600, 2000]) {
+      const result = decideCaptureTick({
+        expected: EXPECTED,
+        locationHref: LOCATION_HREF,
+        doc,
+        elapsedMs,
+        breakdownRevealAttempted: state.breakdownRevealAttempted,
+        breakdownRevealAttemptedAtMs: state.breakdownRevealAttemptedAtMs,
+      });
+
+      if (result.status === "pending") {
+        state = { breakdownRevealAttempted: result.breakdownRevealAttempted, breakdownRevealAttemptedAtMs: result.breakdownRevealAttemptedAtMs };
+      }
+    }
+
+    expect(hoverCount).toBe(1);
+  });
+});
+
 describe("hasActiveCaptureSession", () => {
   it("is true for a well-formed session", () => {
     expect(hasActiveCaptureSession(SESSION)).toBe(true);

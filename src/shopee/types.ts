@@ -56,20 +56,7 @@ export type ShopeeAnalysisFailureStatus =
   | "AI_UNAVAILABLE"
   /** Server-side re-resolution of the affiliate URL did not identify the SAME shopId/itemId the browser capture reported — see analyze-captured.ts. Nothing is analyzed or persisted. */
   | "CAPTURE_IDENTITY_MISMATCH"
-  /**
-   * Cart-discount evidence path (analyze-cart-captured.ts) failure states —
-   * the product page had no explicit reference price, so the admin
-   * captured Shopee's own "Discount Detail" cart breakdown instead. Server
-   * re-derives/re-validates every one of these itself; the extension's own
-   * conclusion is never trusted blindly (task section 13).
-   */
-  | "CART_CAPTURE_IDENTITY_MISMATCH"
-  | "CART_CAPTURE_INCOMPLETE"
-  /** More than one payable product contributed to the captured subtotal, or the reported quantity could not be divided into a confident per-unit value — never allocated/guessed. */
-  | "CART_CAPTURE_AMBIGUOUS"
-  /** Subtotal / Product Discount / Voucher Discount / Saved / Total Amount do not arithmetically agree (beyond a small rounding tolerance). */
-  | "CART_CAPTURE_INCONSISTENT"
-  /** Product Discount was zero (or absent) — any apparent "discount" is voucher-only, which must never be presented as a genuine product markdown. */
+  /** Product Discount was zero (or absent) in the captured Price Breakdown popup — any apparent "discount" is voucher-only, which must never be presented as a genuine product markdown. */
   | "NO_PRODUCT_DISCOUNT"
   /**
    * The product-page Price Breakdown popup WAS captured, but its own
@@ -116,12 +103,12 @@ export interface ShopeeJudgedResult {
   dealId?: string;
   listingId?: string;
   /**
-   * Present only when this result came from the cart-discount evidence
-   * path (analyze-cart-captured.ts) AND a voucher was present in the
-   * captured breakdown — CONDITIONAL, admin-facing display context only.
-   * Never sent to DealJudge (task section 10: "AI must not use voucher to
-   * establish whether the base markdown exists") and never used to compute
-   * `discountPercent`/`savingsAmount` above, which are always based on
+   * Present only when the captured Price Breakdown popup showed a voucher
+   * discount on top of the genuine product markdown — CONDITIONAL,
+   * admin-facing display context only. Never sent to DealJudge (task
+   * section 10: "AI must not use voucher to establish whether the base
+   * markdown exists") and never used to compute `discountPercent`/
+   * `savingsAmount` above, which are always based on
    * `facts.currentPrice`/`facts.referencePrice` (the genuine PRODUCT
    * discount) alone.
    */

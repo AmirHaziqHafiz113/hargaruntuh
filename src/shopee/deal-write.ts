@@ -130,15 +130,14 @@ export interface UpsertManualShopeeDealInput {
   aiScore: number;
   aiReason: string;
   /**
-   * Present only when this deal came from a voucher-aware evidence path —
-   * the product-page Price Breakdown popup (analyze-captured.ts, PREFERRED)
-   * or the cart-discount fallback (analyze-cart-captured.ts, DEMOTED — see
-   * that module's own doc) — admin-facing/social-copy CONTEXT stored in
-   * `deals.reason` only, never sent to DealJudge (see runShopeeDealPipeline's
-   * own doc: currentPrice/referencePrice above already reflect the genuine
-   * PRODUCT discount alone; voucher figures are conditional and additional).
+   * Present only when this deal came from the product-page Price Breakdown
+   * popup evidence path (analyze-captured.ts) AND it showed a voucher —
+   * admin-facing/social-copy CONTEXT stored in `deals.reason` only, never
+   * sent to DealJudge (see runShopeeDealPipeline's own doc:
+   * currentPrice/referencePrice above already reflect the genuine PRODUCT
+   * discount alone; voucher figures are conditional and additional).
    */
-  evidenceSource?: "cart_discount" | "price_breakdown";
+  evidenceSource?: "price_breakdown";
   voucherPrice?: number | null;
   voucherSavings?: number | null;
   /** Present only when the market-aware judge (src/shopee/market-deal-judge.ts) ran with real observations — admin transparency only (task section 17), never re-derived from this stored copy. */

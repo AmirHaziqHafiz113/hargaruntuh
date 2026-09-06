@@ -2,8 +2,7 @@
  * Validates and re-derives Shopee's product-page "Price Breakdown" popup
  * evidence — the PREFERRED reference-price evidence source (task:
  * production evidence — "Shopee product page itself exposes a visible
- * Price Breakdown popup"). Pure and dependency-free, mirroring
- * validate-cart-facts.ts's own re-derive-everything posture: the browser
+ * Price Breakdown popup"). Pure and dependency-free — the browser
  * extension (tools/shopee-capture-extension/src/price-breakdown-extract.js)
  * only ever reads labelled numbers off the page; every arithmetic
  * relationship here is re-checked from scratch, never assumed from
@@ -53,7 +52,7 @@ function approximatelyEqual(a: number, b: number): boolean {
   return Math.abs(a - b) <= ROUNDING_TOLERANCE;
 }
 
-/** Raw, untrusted extension payload — every field `unknown` on purpose, mirroring validate-cart-facts.ts's own convention. */
+/** Raw, untrusted extension payload — every field `unknown` on purpose, mirroring validate-captured-facts.ts's own convention. */
 export interface RawShopeePriceBreakdown {
   originalPrice?: unknown;
   productDiscount?: unknown;
