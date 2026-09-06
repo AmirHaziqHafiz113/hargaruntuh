@@ -192,3 +192,123 @@ describe("extractShopeeProductFacts", () => {
     expect(extractShopeeProductFacts(doc)).toEqual({ ready: false });
   });
 });
+
+describe("extractShopeeProductFacts — product-scoped availability", () => {
+  it("A: visible IN STOCK + enabled Add to Cart + a HIDDEN unrelated 'OUT OF STOCK' node still resolves in_stock", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <div class="stock-label">IN STOCK</div>
+      <button>Add to Cart</button>
+      <div class="unrelated-hidden" hidden>OUT OF STOCK</div>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "in_stock" } });
+  });
+
+  it("B: visible IN STOCK + enabled Buy Now, with a sold-out RECOMMENDATION card elsewhere, still resolves in_stock", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <div class="stock-label">IN STOCK</div>
+      <button>Buy Now</button>
+      <div class="recommend-section">
+        <div class="rec-item"><div>Sold Out</div></div>
+      </div>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "in_stock" } });
+  });
+
+  it("C: one disabled color/variant swatch never marks an otherwise-purchasable product out_of_stock", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <button disabled class="variant-swatch">Red</button>
+      <button>Add to Cart</button>
+    `);
+
+    const result = extractShopeeProductFacts(doc);
+
+    expect(result.facts.availability).not.toBe("out_of_stock");
+    expect(result.facts.availability).toBe("in_stock");
+  });
+
+  it("D: a visible product-scoped Sold Out label with the purchase button disabled resolves out_of_stock", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <div class="stock-label">Sold Out</div>
+      <button disabled>Add to Cart</button>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "out_of_stock" } });
+  });
+
+  it("D2: a purchase CTA whose own text has become 'Sold Out' also resolves out_of_stock", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <button>Sold Out</button>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "out_of_stock" } });
+  });
+
+  it("E: a HIDDEN product-scoped Sold Out label alongside a visible IN STOCK label resolves in_stock", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <div class="stock-label">IN STOCK</div>
+      <div hidden>Sold Out</div>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "in_stock" } });
+  });
+
+  it("F: conflicting VISIBLE evidence with no purchase control to scope it resolves unknown, never a guess", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <div class="label-a">IN STOCK</div>
+      <div class="label-b">Sold Out</div>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "unknown" } });
+  });
+
+  it("G: the existing genuine product-level sold-out fixture (no purchase control at all) still resolves out_of_stock", () => {
+    const doc = parse(`
+      <h1>Sold Out Product</h1>
+      <div class="price-current">RM100</div>
+      <div class="stock-status">Sold Out</div>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "out_of_stock" } });
+  });
+
+  it("never reads availability out of raw <script>/<style> text content", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <div class="stock-label">IN STOCK</div>
+      <button>Add to Cart</button>
+      <script>window.__STATE__ = { otherVariant: "out_of_stock" };</script>
+      <style>.sold-out-badge::after { content: "Out of Stock"; }</style>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "in_stock" } });
+  });
+
+  it("does not treat aria-hidden or display:none as visible evidence", () => {
+    const doc = parse(`
+      <h1>Main Product</h1>
+      <div class="price-current">RM109.99</div>
+      <div class="stock-label">IN STOCK</div>
+      <div aria-hidden="true">Sold Out</div>
+      <div style="display: none">Out of Stock</div>
+    `);
+
+    expect(extractShopeeProductFacts(doc)).toMatchObject({ facts: { availability: "in_stock" } });
+  });
+});

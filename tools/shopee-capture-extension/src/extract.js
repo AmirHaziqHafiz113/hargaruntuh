@@ -27,7 +27,17 @@
  *     cashback, coins, shipping, bundle, "up to X%", recommendation/
  *     similar/related product sections) applied to a candidate's own text
  *     AND its ancestor chain, so a price sitting inside an excluded
- *     section — visually or semantically — is never picked up.
+ *     section — visually or semantically — is never picked up;
+ *   - for availability specifically: the state of the main purchase
+ *     control (Add to Cart/Buy Now/Buy With Voucher/Checkout) takes
+ *     precedence over any scattered page text, and text evidence itself
+ *     is scanned only when visible (not `hidden`/`aria-hidden`/inline
+ *     `display:none`/`visibility:hidden`) and never from `<script>`/
+ *     `<style>`/`<template>`/`<noscript>` — see findAvailability's own
+ *     doc for the exact precedence and why (a raw embedded JSON blob, a
+ *     hidden not-currently-selected variant state, or a disabled
+ *     color/size swatch must never flip a purchasable product to
+ *     out_of_stock).
  */
 
 const MAX_TITLE_LENGTH = 300;
@@ -63,6 +73,28 @@ const EXCLUDED_TEXT_PATTERNS = [
 
 const SOLD_OUT_PATTERNS = [/sold\s*out/i, /out\s*of\s*stock/i];
 
+/**
+ * "IN STOCK" (or similar) as a leaf element's own bare text — deliberately
+ * NOT matched when the same text is negated ("Not in stock", "No longer in
+ * stock"), so a negated phrase never gets read as positive evidence.
+ */
+const IN_STOCK_TEXT_PATTERN = /\bin\s*stock\b/i;
+const NEGATED_IN_STOCK_PATTERN = /\b(not|no longer|currently\s+not)\s+in\s*stock\b/i;
+
+/** Elements whose OWN text is never product content regardless of visibility — raw script/style source, or an inert <template> (whose content Shopee may still hydrate from a hidden clone). Availability-only: price/title extraction is untouched by this task and keeps scanning without this filter. */
+const NON_CONTENT_TAGS = new Set(["script", "style", "template", "noscript"]);
+
+/**
+ * Additional subtree markers for AVAILABILITY ONLY — a separate list from
+ * EXCLUDED_SUBTREE_MARKERS (price/title) so this task's fix cannot change
+ * price/title behavior at all. Adds page-chrome and carousel sections,
+ * which section 2's own "do not infer from" list calls out explicitly.
+ */
+const AVAILABILITY_EXCLUDED_SUBTREE_MARKERS = [...EXCLUDED_SUBTREE_MARKERS, "header", "footer", "carousel"];
+
+/** Purchase-action button/control text — "Add to Cart", "Buy Now", "Buy With Voucher", "Checkout" and close variants. Matched against a button-like element's own accessible text. */
+const PURCHASE_ACTION_PATTERN = /add to cart|buy now|buy with voucher|checkout/i;
+
 /** A reasonably strict Ringgit price token: RM followed by digits/commas and an optional 1-2 decimal places. Matched against an element's OWN trimmed text (not a whole paragraph), so "RM100 shipping fee applies" never matches this pattern at the price-node level even before the keyword check runs. */
 const PRICE_TOKEN_PATTERN = /^RM\s?[\d,]+(?:\.\d{1,2})?$/i;
 
@@ -76,15 +108,22 @@ function attributeBlob(el) {
   return `${el.className ?? ""} ${el.id ?? ""} ${testId}`.toLowerCase();
 }
 
-/** Walks up the ancestor chain (bounded) checking for an excluded-subtree marker on the element itself or any ancestor. */
-function isInExcludedSubtree(el) {
+/**
+ * Walks up the ancestor chain (bounded) checking for an excluded-subtree
+ * marker on the element itself or any ancestor. `markers` defaults to the
+ * price/title list (EXCLUDED_SUBTREE_MARKERS) so every EXISTING call site
+ * (price/title extraction) is completely unaffected; availability passes
+ * its own, separate AVAILABILITY_EXCLUDED_SUBTREE_MARKERS list instead of
+ * widening the shared one (task: do not change price/title behavior).
+ */
+function isInExcludedSubtree(el, markers = EXCLUDED_SUBTREE_MARKERS) {
   let node = el;
   let depth = 0;
 
   while (isElement(node) && depth < MAX_ANCESTOR_EXCLUSION_DEPTH) {
     const blob = attributeBlob(node);
 
-    if (EXCLUDED_SUBTREE_MARKERS.some((marker) => blob.includes(marker))) {
+    if (markers.some((marker) => blob.includes(marker))) {
       return true;
     }
 
@@ -133,6 +172,174 @@ function hasExcludedTextNearby(el) {
   }
 
   return false;
+}
+
+/** How far to climb checking for a hidden ancestor — bounded, and deliberately NOT a `getComputedStyle` walk (task: "do not implement expensive whole-page style walking"). Only attributes/inline styles actually present on the element are consulted. */
+const MAX_VISIBILITY_ANCESTOR_DEPTH = 6;
+
+/** True when `el` itself is hidden via a `hidden` attribute, `aria-hidden="true"`, or an inline `display: none` / `visibility: hidden` style. Does not climb — see isVisible for the bounded ancestor walk. */
+function isDirectlyHidden(el) {
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) {
+    return true;
+  }
+
+  if (typeof el.getAttribute === "function") {
+    if ((el.getAttribute("aria-hidden") ?? "").toLowerCase() === "true") {
+      return true;
+    }
+
+    const inlineStyle = el.getAttribute("style") ?? "";
+
+    if (/display\s*:\s*none/i.test(inlineStyle) || /visibility\s*:\s*hidden/i.test(inlineStyle)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/** True when `el` OR any ancestor within a bounded distance is hidden — a stray "Out of Stock" node left in the DOM but hidden (a common SPA pattern for a not-currently-selected variant/state) must never count as visible evidence. */
+function isVisible(el) {
+  let node = el;
+  let depth = 0;
+
+  while (isElement(node) && depth < MAX_VISIBILITY_ANCESTOR_DEPTH) {
+    if (isDirectlyHidden(node)) {
+      return false;
+    }
+
+    node = node.parentElement;
+    depth += 1;
+  }
+
+  return true;
+}
+
+/** True for a disabled control: a `disabled` DOM property/attribute, or `aria-disabled="true"`. */
+function isDisabledControl(el) {
+  if (el.disabled === true) {
+    return true;
+  }
+
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("disabled")) {
+    return true;
+  }
+
+  return typeof el.getAttribute === "function" && (el.getAttribute("aria-disabled") ?? "").toLowerCase() === "true";
+}
+
+/** The accessible text of a button-like control: rendered text for a `<button>`/`role="button"` element, or the `value` attribute for an `<input type="button"|"submit">`. */
+function controlText(el) {
+  const tag = el.tagName ? el.tagName.toLowerCase() : "";
+
+  if (tag === "input") {
+    return (el.getAttribute("value") ?? "").trim();
+  }
+
+  return (el.textContent ?? "").trim();
+}
+
+/**
+ * Scans every button-like control on the page for purchase-action signals,
+ * skipping anything hidden or inside an excluded subtree (recommendation
+ * rails, vouchers, page chrome, carousels — AVAILABILITY_EXCLUDED_SUBTREE_MARKERS).
+ *
+ *   hasEnabled          — an enabled "Add to Cart"/"Buy Now"/"Buy With
+ *                          Voucher"/"Checkout" control exists: the
+ *                          strongest possible "purchase is possible right
+ *                          now" signal (task section 3's own example).
+ *   hasDisabledOrSoldOut — a purchase-action control is DISABLED, or a
+ *                          button-like control's own text has itself
+ *                          become "Sold Out"/"Out of Stock" (the CTA
+ *                          replaced by an unavailable state) — the
+ *                          strongest possible negative signal.
+ *
+ * A disabled, non-purchase control (e.g. a sold-out COLOR/SIZE swatch,
+ * which never matches PURCHASE_ACTION_PATTERN) affects neither flag — task
+ * section 6 test C's exact case.
+ */
+function findPurchaseButtonSignals(doc) {
+  let hasEnabled = false;
+  let hasDisabledOrSoldOut = false;
+
+  if (!doc.body) {
+    return { hasEnabled, hasDisabledOrSoldOut };
+  }
+
+  const controls = doc.body.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]');
+
+  for (const control of controls) {
+    if (!isVisible(control) || isInExcludedSubtree(control, AVAILABILITY_EXCLUDED_SUBTREE_MARKERS)) {
+      continue;
+    }
+
+    const text = controlText(control);
+    const isPurchaseAction = PURCHASE_ACTION_PATTERN.test(text);
+    const isSoldOutLabel = SOLD_OUT_PATTERNS.some((pattern) => pattern.test(text));
+
+    if (isSoldOutLabel) {
+      hasDisabledOrSoldOut = true;
+      continue;
+    }
+
+    if (!isPurchaseAction) {
+      continue;
+    }
+
+    if (isDisabledControl(control)) {
+      hasDisabledOrSoldOut = true;
+    } else {
+      hasEnabled = true;
+    }
+  }
+
+  return { hasEnabled, hasDisabledOrSoldOut };
+}
+
+/**
+ * Scans leaf text nodes (never `<script>`/`<style>`/`<template>`/
+ * `<noscript>`, never hidden, never inside an excluded subtree) for
+ * standalone "IN STOCK" / "Sold Out"/"Out of Stock" phrases.
+ */
+function findAvailabilityTextSignals(doc) {
+  let hasInStockText = false;
+  let hasSoldOutText = false;
+
+  if (!doc.body) {
+    return { hasInStockText, hasSoldOutText };
+  }
+
+  const all = doc.body.querySelectorAll("*");
+
+  for (const el of all) {
+    const tag = el.tagName ? el.tagName.toLowerCase() : "";
+
+    if (NON_CONTENT_TAGS.has(tag)) {
+      continue;
+    }
+
+    if (el.children && el.children.length > 0) {
+      continue;
+    }
+
+    const text = (el.textContent ?? "").trim();
+
+    if (text.length === 0) {
+      continue;
+    }
+
+    if (!isVisible(el) || isInExcludedSubtree(el, AVAILABILITY_EXCLUDED_SUBTREE_MARKERS)) {
+      continue;
+    }
+
+    if (SOLD_OUT_PATTERNS.some((pattern) => pattern.test(text))) {
+      hasSoldOutText = true;
+    } else if (IN_STOCK_TEXT_PATTERN.test(text) && !NEGATED_IN_STOCK_PATTERN.test(text)) {
+      hasInStockText = true;
+    }
+  }
+
+  return { hasInStockText, hasSoldOutText };
 }
 
 function isStruckThrough(el) {
@@ -271,35 +478,55 @@ function findImageUrl(doc) {
   return content.length > 0 ? content : null;
 }
 
+/**
+ * Product-scoped availability, in strict precedence order (task section 3):
+ *
+ *   1. An ENABLED purchase-action control (Add to Cart / Buy Now / Buy
+ *      With Voucher / Checkout) is the strongest possible signal that a
+ *      purchase is possible RIGHT NOW — nothing else can override it, not
+ *      even a visible "Sold Out" node elsewhere on the page. This is the
+ *      exact fix for the reported bug: an unrelated/hidden "out of stock"
+ *      node (a raw <script> JSON blob, a hidden not-currently-selected
+ *      variant state, a disabled COLOR/SIZE swatch, a recommendation
+ *      card, page chrome) can no longer flip a genuinely purchasable
+ *      product to out_of_stock.
+ *   2. A purchase-action control that is DISABLED, or a button-like
+ *      control whose own text has BECOME "Sold Out"/"Out of Stock" (the
+ *      CTA replaced by an unavailable state), is the strongest possible
+ *      negative signal.
+ *   3. Neither purchase-control signal exists at all — fall back to
+ *      scoped, visible text evidence only (never `<script>`/`<style>`/
+ *      `<template>`/`<noscript>`, never hidden, never inside an excluded
+ *      subtree). Conflicting text evidence (both "IN STOCK" and "Sold
+ *      Out" visible, with no purchase control to break the tie) resolves
+ *      to "unknown" — never a guess.
+ */
 function findAvailability(doc) {
   if (!doc.body) {
     return "unknown";
   }
 
-  const bodyText = doc.body.textContent ?? "";
+  const { hasEnabled, hasDisabledOrSoldOut } = findPurchaseButtonSignals(doc);
 
-  // A page-wide check is acceptable ONLY for this specific, unambiguous
-  // phrase match (never for price, which needs positional precision) —
-  // still excludes recommendation-section false positives by checking each
-  // matching element individually rather than the whole body blindly.
-  const candidates = doc.body.querySelectorAll("*");
-
-  for (const el of candidates) {
-    if (el.children && el.children.length > 0) {
-      continue;
-    }
-
-    const text = (el.textContent ?? "").trim();
-
-    if (SOLD_OUT_PATTERNS.some((pattern) => pattern.test(text)) && !isInExcludedSubtree(el)) {
-      return "out_of_stock";
-    }
+  if (hasEnabled) {
+    return "in_stock";
   }
 
-  // A page-level phrase (rare, but keeps this from missing an
-  // availability banner that isn't itself a leaf node) — same patterns,
-  // whole-body fallback, still never used to positively confirm in-stock.
-  if (SOLD_OUT_PATTERNS.some((pattern) => pattern.test(bodyText))) {
+  if (hasDisabledOrSoldOut) {
+    return "out_of_stock";
+  }
+
+  const { hasInStockText, hasSoldOutText } = findAvailabilityTextSignals(doc);
+
+  if (hasInStockText && hasSoldOutText) {
+    return "unknown";
+  }
+
+  if (hasInStockText) {
+    return "in_stock";
+  }
+
+  if (hasSoldOutText) {
     return "out_of_stock";
   }
 

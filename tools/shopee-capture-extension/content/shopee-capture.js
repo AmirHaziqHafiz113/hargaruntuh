@@ -87,6 +87,8 @@ async function main() {
     onTerminal: (decision) => {
       if (decision.status === "ok") {
         log("capture_success");
+        // Lifecycle state only — no page text, no HTML, no account info.
+        log("availability_result=" + decision.facts.availability);
         chrome.runtime.sendMessage({ type: "CAPTURE_RESULT", captureId: session.captureId, status: "ok", facts: decision.facts });
 
         return;
