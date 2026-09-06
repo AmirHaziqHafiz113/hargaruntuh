@@ -1,0 +1,190 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { persistNormalizedListingObservation, loadMarketplaceIds, findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal } =
+  vi.hoisted(() => ({
+    persistNormalizedListingObservation: vi.fn(),
+    loadMarketplaceIds: vi.fn(),
+    findExistingDeal: vi.fn(),
+    loadExistingShopeeDealSnapshot: vi.fn(),
+    upsertManualShopeeDeal: vi.fn(),
+  }));
+
+vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation }));
+vi.mock("@/ingestion/repository", () => ({ loadMarketplaceIds }));
+vi.mock("./deal-write", () => ({ findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal }));
+
+import { analyzeShopeeAffiliateLink } from "./analyze";
+import type { BoundedFetchResult } from "./http";
+
+const SHOPEE_MARKETPLACE_ID = "11111111-1111-1111-1111-111111111111";
+const LISTING_ID = "22222222-2222-2222-2222-222222222222";
+const DEAL_ID = "33333333-3333-3333-3333-333333333333";
+
+function jsonLdHtml(price: number, referencePrice?: number, title = "Haier 20KG Washer"): string {
+  const offer: Record<string, unknown> = { "@type": "Offer", price: String(price), priceCurrency: "MYR" };
+
+  return `<html><head><script type="application/ld+json">${JSON.stringify({
+    "@type": "Product",
+    name: title,
+    image: ["https://cf.shopee.com.my/file/washer.jpg"],
+    offers: offer,
+  })}</script>${
+    referencePrice !== undefined
+      ? `<meta property="product:original_price:amount" content="${referencePrice}" />`
+      : ""
+  }</head></html>`;
+}
+
+function fetcherFor(finalUrl: string, html: string) {
+  return async (): Promise<BoundedFetchResult> => ({ ok: true, finalUrl, status: 200, html });
+}
+
+const AFFILIATE_URL = "https://shopee.com.my/Haier-20KG-Washer-i.123.456?aff_sub=abc123&utm_source=affiliate";
+const CANONICAL_URL = "https://shopee.com.my/Haier-20KG-Washer-i.123.456";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  loadMarketplaceIds.mockResolvedValue(new Map([["shopee", SHOPEE_MARKETPLACE_ID]]));
+  findExistingDeal.mockResolvedValue(null);
+  loadExistingShopeeDealSnapshot.mockResolvedValue(null);
+  persistNormalizedListingObservation.mockResolvedValue({ ok: true, listingId: LISTING_ID, created: true, priceChanged: true });
+  upsertManualShopeeDeal.mockResolvedValue({ dealId: DEAL_ID, alreadyExisted: false });
+});
+
+describe("analyzeShopeeAffiliateLink", () => {
+  it("A: a strong Shopee deal passes the deterministic filter, gets STRONG_DEAL from the judge, and creates a deal with the affiliate URL preserved", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result).toMatchObject({ status: "STRONG_DEAL", dealId: DEAL_ID, listingId: LISTING_ID, score: 85 });
+
+    // The listing write must carry the ORIGINAL affiliate URL, never the canonical one.
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(
+      expect.objectContaining({ affiliateUrl: AFFILIATE_URL, productUrl: CANONICAL_URL, currentPrice: 100, originalPrice: 150 })
+    );
+
+    expect(upsertManualShopeeDeal).toHaveBeenCalledWith(
+      expect.objectContaining({ listingId: LISTING_ID, currentPrice: 100, referencePrice: 150, evidenceType: "RETAILER_REFERENCE" }),
+      null
+    );
+  });
+
+  it("B: a weak discount (RM100 vs RM105) is filtered out BEFORE any AI call", async () => {
+    const judge = { evaluate: vi.fn() };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 105)),
+      judge,
+    });
+
+    expect(result).toMatchObject({ status: "NOT_A_DEAL", reason: "BELOW_THRESHOLD" });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
+  });
+
+  it("C: analysing the same Shopee product twice with unchanged prices reports ALREADY_EXISTS, no second AI call, no duplicate write", async () => {
+    loadExistingShopeeDealSnapshot.mockResolvedValue({
+      listingId: LISTING_ID,
+      dealId: DEAL_ID,
+      dealStatus: "active",
+      managementSource: "manual",
+      currentPrice: 100,
+      referencePrice: 150,
+    });
+    const judge = { evaluate: vi.fn() };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result).toMatchObject({ status: "ALREADY_EXISTS", dealId: DEAL_ID, listingId: LISTING_ID });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
+  });
+
+  it("D: a different affiliate link for the same canonical product preserves the LATEST affiliate URL", async () => {
+    const newAffiliateUrl = "https://shopee.com.my/Haier-20KG-Washer-i.123.456?aff_sub=newcampaign";
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 90, reason: "Still a strong deal." }) };
+
+    // A different affiliate link, but prices moved too so it is not a no-op re-analysis.
+    const result = await analyzeShopeeAffiliateLink(newAffiliateUrl, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(90, 150)),
+      judge,
+    });
+
+    expect(result.status).toBe("STRONG_DEAL");
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(
+      expect.objectContaining({ affiliateUrl: newAffiliateUrl, externalProductId: "456", externalMerchantId: "123" })
+    );
+  });
+
+  it("E: a non-Shopee URL is rejected before any product-fact extraction", async () => {
+    const judge = { evaluate: vi.fn() };
+
+    const result = await analyzeShopeeAffiliateLink("https://example.com/not-shopee", {
+      fetcher: fetcherFor("https://example.com/not-shopee", "<html></html>"),
+      judge,
+    });
+
+    expect(result).toEqual({ status: "NOT_SHOPEE", reason: expect.any(String) });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("F: a blocked/unreadable Shopee page returns NEEDS_PRODUCT_DATA with no AI call and no fake deal", async () => {
+    const judge = { evaluate: vi.fn() };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, "<html><body><div id=\"root\"></div></body></html>"),
+      judge,
+    });
+
+    expect(result.status).toBe("NEEDS_PRODUCT_DATA");
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
+  });
+
+  it("reports IGNORE without writing a deal when the judge says IGNORE", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "IGNORE", score: 20, reason: "Trivial saving." }) };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result.status).toBe("IGNORE");
+    expect(upsertManualShopeeDeal).not.toHaveBeenCalled();
+  });
+
+  it("reports AI_UNAVAILABLE without writing a deal when the judge cannot run", async () => {
+    const judge = {
+      evaluate: vi.fn().mockResolvedValue({ verdict: "WATCH", score: 0, reason: "AI Deal Judge unavailable — retained for later re-judging." }),
+    };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result.status).toBe("AI_UNAVAILABLE");
+    expect(upsertManualShopeeDeal).not.toHaveBeenCalled();
+  });
+
+  it("rejects an out-of-stock product before any AI call", async () => {
+    const judge = { evaluate: vi.fn() };
+    const html = `<html><head><script type="application/ld+json">${JSON.stringify({
+      "@type": "Product",
+      name: "Out Of Stock Item",
+      offers: { "@type": "Offer", price: "100", priceCurrency: "MYR", availability: "https://schema.org/OutOfStock" },
+    })}</script><meta property="product:original_price:amount" content="150" /></head></html>`;
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, { fetcher: fetcherFor(CANONICAL_URL, html), judge });
+
+    expect(result).toMatchObject({ status: "NOT_A_DEAL", reason: "UNAVAILABLE" });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+  });
+});

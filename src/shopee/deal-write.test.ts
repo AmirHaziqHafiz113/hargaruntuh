@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { fromSpy } = vi.hoisted(() => ({ fromSpy: vi.fn() }));
+
+vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
+vi.mock("@/deals/repository", () => ({ findExistingDeal: vi.fn() }));
+
+import { loadExistingShopeeDealSnapshot, upsertManualShopeeDeal } from "./deal-write";
+
+interface Chain {
+  select: (...args: unknown[]) => Chain;
+  eq: (...args: unknown[]) => Chain;
+  in: (...args: unknown[]) => Chain;
+  order: (...args: unknown[]) => Chain;
+  limit: (...args: unknown[]) => Chain;
+  insert: (...args: unknown[]) => Chain;
+  update: (...args: unknown[]) => Chain;
+  maybeSingle: () => Promise<unknown>;
+  single: () => Promise<unknown>;
+  then: (resolve: (value: unknown) => void) => void;
+  insertPayload: unknown;
+  updatePayload: unknown;
+}
+
+function makeChain(finalResult: { data?: unknown; error: unknown }): Chain {
+  const chain = {
+    select: () => chain,
+    eq: () => chain,
+    in: () => chain,
+    order: () => chain,
+    limit: () => chain,
+    insert: (payload: unknown) => {
+      chain.insertPayload = payload;
+
+      return chain;
+    },
+    update: (payload: unknown) => {
+      chain.updatePayload = payload;
+
+      return chain;
+    },
+    maybeSingle: () => Promise.resolve(finalResult),
+    single: () => Promise.resolve(finalResult),
+    then: (resolve: (value: unknown) => void) => resolve(finalResult),
+    insertPayload: undefined as unknown,
+    updatePayload: undefined as unknown,
+  };
+
+  return chain;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("loadExistingShopeeDealSnapshot", () => {
+  it("returns null when the listing has never been observed", async () => {
+    fromSpy.mockReturnValueOnce(makeChain({ data: null, error: null }));
+
+    const result = await loadExistingShopeeDealSnapshot("mkt-1", "456", "default");
+
+    expect(result).toBeNull();
+  });
+
+  it("returns the listing id with no deal fields when no deal exists yet", async () => {
+    fromSpy
+      .mockReturnValueOnce(makeChain({ data: { id: "listing-1" }, error: null }))
+      .mockReturnValueOnce(makeChain({ data: null, error: null }));
+
+    const result = await loadExistingShopeeDealSnapshot("mkt-1", "456", "default");
+
+    expect(result).toEqual({
+      listingId: "listing-1",
+      dealId: null,
+      dealStatus: null,
+      managementSource: null,
+      currentPrice: null,
+      referencePrice: null,
+    });
+  });
+
+  it("returns the deal's stored prices when one exists", async () => {
+    fromSpy
+      .mockReturnValueOnce(makeChain({ data: { id: "listing-1" }, error: null }))
+      .mockReturnValueOnce(
+        makeChain({
+          data: { id: "deal-1", status: "active", management_source: "manual", current_price: 100, reference_price: 150 },
+          error: null,
+        })
+      );
+
+    const result = await loadExistingShopeeDealSnapshot("mkt-1", "456", "default");
+
+    expect(result).toEqual({
+      listingId: "listing-1",
+      dealId: "deal-1",
+      dealStatus: "active",
+      managementSource: "manual",
+      currentPrice: 100,
+      referencePrice: 150,
+    });
+  });
+});
+
+describe("upsertManualShopeeDeal", () => {
+  const baseInput = {
+    listingId: "listing-1",
+    currentPrice: 100,
+    referencePrice: 150,
+    savingsAmount: 50,
+    discountPercent: 33.33,
+    evidenceType: "RETAILER_REFERENCE" as const,
+    eventType: "NEW_DEAL" as const,
+    aiVerdict: "STRONG_DEAL",
+    aiScore: 85,
+    aiReason: "Meaningful discount.",
+  };
+
+  it("inserts a brand-new deal as management_source 'manual', status 'active'", async () => {
+    const insertChain = makeChain({ data: { id: "deal-new" }, error: null });
+
+    fromSpy.mockReturnValueOnce(insertChain);
+
+    const result = await upsertManualShopeeDeal(baseInput, null);
+
+    expect(result).toEqual({ dealId: "deal-new", alreadyExisted: false });
+    expect(insertChain.insertPayload).toMatchObject({
+      listing_id: "listing-1",
+      status: "active",
+      management_source: "manual",
+      score: 85,
+      current_price: 100,
+      reference_price: 150,
+    });
+  });
+
+  it("takes over an existing (even automated) deal, forcing management_source to 'manual'", async () => {
+    const updateChain = makeChain({ error: null });
+
+    fromSpy.mockReturnValueOnce(updateChain);
+
+    const result = await upsertManualShopeeDeal(baseInput, {
+      id: "deal-existing",
+      status: "candidate",
+      startsAt: new Date().toISOString(),
+      managementSource: "automated",
+    });
+
+    expect(result).toEqual({ dealId: "deal-existing", alreadyExisted: true });
+    expect(updateChain.updatePayload).toMatchObject({ status: "active", management_source: "manual", score: 85 });
+  });
+});

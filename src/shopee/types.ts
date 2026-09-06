@@ -1,0 +1,71 @@
+/**
+ * Manual Shopee affiliate-link intake — shared contracts.
+ *
+ * This is a DIFFERENT pipeline from the website Retailer Scout/watcher
+ * (src/watcher/, src/operations/retailers/, src/deals/website-*.ts): an
+ * admin pastes ONE Shopee affiliate link, Cheapskit resolves it, extracts
+ * whatever product facts are legitimately available, and judges it —
+ * nothing here crawls, schedules, or discovers pages. Pure types only.
+ *
+ * `ShopeeManualFacts` is the normalized "marketplace deal input" shape task
+ * section 6 asks for: downstream deal logic (the deterministic filter,
+ * DealJudge, deal persistence) reads only this shape, never caring whether
+ * it came from manual link resolution, a future Shopee API, or a feed.
+ */
+
+import type { AvailabilityStatus } from "@/ingestion/adapters/web-crawl/types";
+
+export interface ShopeeManualFacts {
+  marketplace: "shopee";
+  /** Shopee's own item id — the core external identity. */
+  itemId: string;
+  /** Shopee's own shop id — the other half of the external identity. */
+  shopId: string;
+  title: string;
+  /** Shopee's own canonical product-page URL (never the affiliate link) — used for identity/dedupe. */
+  canonicalUrl: string;
+  /** The EXACT URL the admin pasted — sacred, never rewritten, never stripped. */
+  affiliateUrl: string;
+  imageUrl: string | null;
+  currentPrice: number | null;
+  /** The product's own reference/list/"was" price — a marketplace CLAIM, never Cheapskit's own price history. */
+  referencePrice: number | null;
+  currency: string;
+  availability: AvailabilityStatus | null;
+  /** Best-effort shop/seller display name, when discoverable. Never guessed. */
+  shopName: string | null;
+}
+
+/** Why a resolution/extraction/qualification attempt stopped, for the admin UI. */
+export type ShopeeAnalysisFailureStatus =
+  | "INVALID_URL"
+  | "NOT_SHOPEE"
+  | "RESOLUTION_FAILED"
+  | "NEEDS_PRODUCT_DATA"
+  | "AI_UNAVAILABLE";
+
+export interface ShopeeAnalysisFailure {
+  status: ShopeeAnalysisFailureStatus;
+  reason: string;
+}
+
+/** A factually qualifying deal that the deterministic filter rejected — never reached AI. */
+export interface ShopeeNotADealResult {
+  status: "NOT_A_DEAL";
+  reason: "NO_CURRENT_PRICE" | "NO_REFERENCE_PRICE" | "PRICE_NOT_LOWER" | "BELOW_THRESHOLD" | "UNAVAILABLE";
+  facts: ShopeeManualFacts;
+}
+
+export interface ShopeeJudgedResult {
+  status: "IGNORE" | "WATCH" | "STRONG_DEAL" | "ALREADY_EXISTS";
+  facts: ShopeeManualFacts;
+  discountPercent: number;
+  savingsAmount: number;
+  score: number;
+  verdictReason: string;
+  /** Present only for STRONG_DEAL/ALREADY_EXISTS — the deal now visible in Admin -> Deals Worth Publishing. */
+  dealId?: string;
+  listingId?: string;
+}
+
+export type AnalyzeShopeeLinkResult = ShopeeAnalysisFailure | ShopeeNotADealResult | ShopeeJudgedResult;
