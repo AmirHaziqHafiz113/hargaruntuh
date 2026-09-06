@@ -155,6 +155,15 @@ import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-reco
 import { processDueSocialPosts } from "@/social/publishing/outbox-service";
 
 export async function handleCloudflareScheduledEvent(): Promise<void> {
+  // Pre-watcher-CPU diagnosis follow-up (production: some ticks die with
+  // ONLY a "[watch-page-step] step=fetch_start" breadcrumb, no further
+  // progress) — this timestamp lets us distinguish "the watcher's own work
+  // burns the CPU" from "most of this invocation's CPU was already spent by
+  // an earlier stage (recovery/queued-manual-collections) before the
+  // watcher even got its turn". Diagnostic only: never read by any stage,
+  // never affects ordering/budgets/behavior.
+  const invocationStartedAt = Date.now();
+
   // Whole-invocation subrequest budget — see this module's own doc above.
   // Created fresh for THIS invocation only; the two floors are reserved
   // before any stage below ever runs.
@@ -192,6 +201,8 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   } catch (error) {
     console.error("[scheduler] queued manual collection pass threw unexpectedly:", error);
   }
+
+  console.log(`[cron-before-watcher] elapsedMs=${Date.now() - invocationStartedAt} scheduledSubrequestBudgetUsed=${scheduledBudget.used}`);
 
   try {
     const watchResult = await runDueDealWatchPages(new Date(), scheduledBudget);

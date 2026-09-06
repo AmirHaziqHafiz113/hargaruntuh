@@ -119,6 +119,21 @@ function logStep(step: string, url: string, extra?: Record<string, number>): voi
   console.log(`[watch-page-step] step=${step} url=${url}${extraFields ? ` ${extraFields}` : ""}`);
 }
 
+/**
+ * Per-DB-operation breadcrumb follow-up (production: the coarse db_start/
+ * db_done bracket around timedDb() below covers UP TO EIGHT separate
+ * sequential Supabase calls on the "changed" branch — loadWatchSnapshot,
+ * saveWatchSnapshot, loadProductUrlsDiscoveredFrom, loadKnownProductUrls,
+ * findPriceChangedUrls, loadKnownDiscountPercents, registerNewProductLinks,
+ * saveKnownDiscountPercents — so a kill anywhere in that bracket gave no way
+ * to tell WHICH of the eight was in flight. This replaces that single
+ * bracket with a start/done pair around EACH individual operation, named
+ * after the real function actually being called (never a made-up label).
+ */
+function logDbStep(step: "start" | "done", operation: string, url: string, ms?: number): void {
+  console.log(`[watch-db-step] step=${operation}_${step} url=${url}${ms !== undefined ? ` ms=${ms}` : ""}`);
+}
+
 export async function checkDealWatchPage(
   context: DealWatchRetailerContext,
   target: WatchTarget
@@ -126,13 +141,18 @@ export async function checkDealWatchPage(
   const checkStartedAt = Date.now();
   const timings: WatchPagePhaseTimings = { dbMs: 0, totalMs: 0 };
 
-  async function timedDb<T>(work: () => Promise<T>): Promise<T> {
+  async function timedDb<T>(operation: string, work: () => Promise<T>): Promise<T> {
     const startedAt = Date.now();
+
+    logDbStep("start", operation, target.normalizedUrl);
 
     try {
       return await work();
     } finally {
-      timings.dbMs += Date.now() - startedAt;
+      const ms = Date.now() - startedAt;
+
+      timings.dbMs += ms;
+      logDbStep("done", operation, target.normalizedUrl, ms);
     }
   }
 
@@ -167,7 +187,7 @@ export async function checkDealWatchPage(
       // retried on literally the next tick, forever — see
       // markWatchPageCheckFailed's own doc. Never touches
       // watch_fingerprint/watch_last_changed_at.
-      await timedDb(() => markWatchPageCheckFailed(target.discoveredPageId));
+      await timedDb("mark_watch_page_check_failed", () => markWatchPageCheckFailed(target.discoveredPageId));
 
       return finish("error", { status: "error", watchUrl: target.normalizedUrl, reason: fetchResult.reason });
     }
@@ -189,7 +209,7 @@ export async function checkDealWatchPage(
         reason: "watch_page_too_large",
       });
 
-      await timedDb(() => markWatchPageCheckFailed(target.discoveredPageId));
+      await timedDb("mark_watch_page_check_failed", () => markWatchPageCheckFailed(target.discoveredPageId));
 
       return finish("error", { status: "error", watchUrl: target.normalizedUrl, reason: "watch_page_too_large" });
     }
@@ -220,7 +240,7 @@ export async function checkDealWatchPage(
     const assessment = assessDealWatchTarget({ pathname, productLinkCount, structuredProductCount });
 
     if (!assessment.watchable) {
-      await timedDb(() => markDiscoveredPageNotWatchable(target.discoveredPageId, assessment.reason));
+      await timedDb("mark_discovered_page_not_watchable", () => markDiscoveredPageNotWatchable(target.discoveredPageId, assessment.reason));
 
       return finish("not_watchable", { status: "not_watchable", watchUrl: target.normalizedUrl, reason: assessment.reason });
     }
@@ -231,9 +251,8 @@ export async function checkDealWatchPage(
     timings.fingerprintMs = Date.now() - fingerprintStartedAt;
 
     logStep("fingerprint_done", target.normalizedUrl);
-    logStep("db_start", target.normalizedUrl);
 
-    const lookup = await timedDb(() => loadWatchSnapshot(target.discoveredPageId));
+    const lookup = await timedDb("load_watch_snapshot", () => loadWatchSnapshot(target.discoveredPageId));
 
     if (lookup.status === "error") {
       // A snapshot we cannot safely compare against — never guess. No
@@ -241,9 +260,7 @@ export async function checkDealWatchPage(
       // they were), but last_checked_at still advances (Part 17 backoff —
       // see markWatchPageCheckFailed's own doc) so a persistent read
       // failure doesn't get retried every single tick either.
-      await timedDb(() => markWatchPageCheckFailed(target.discoveredPageId));
-
-      logStep("db_done", target.normalizedUrl);
+      await timedDb("mark_watch_page_check_failed", () => markWatchPageCheckFailed(target.discoveredPageId));
 
       return finish("error", { status: "error", watchUrl: target.normalizedUrl, reason: "snapshot_lookup_failed" });
     }
@@ -255,13 +272,13 @@ export async function checkDealWatchPage(
       // version (task item 6) — either way, every signal found right now
       // is already-known inventory, not a delta.
       if (signals.length > 0) {
-        await timedDb(() => registerNewProductLinks(context.dataSourceId, context.hostname, target.normalizedUrl, signals.map((s) => s.url)));
-        await timedDb(() => saveKnownDiscountPercents(context.dataSourceId, discountEntriesFrom(signals)));
+        await timedDb("register_new_product_links", () =>
+          registerNewProductLinks(context.dataSourceId, context.hostname, target.normalizedUrl, signals.map((s) => s.url))
+        );
+        await timedDb("save_known_discount_percents", () => saveKnownDiscountPercents(context.dataSourceId, discountEntriesFrom(signals)));
       }
 
-      await timedDb(() => saveWatchSnapshot(target.discoveredPageId, { fingerprint, changed: true }));
-
-      logStep("db_done", target.normalizedUrl);
+      await timedDb("save_watch_snapshot", () => saveWatchSnapshot(target.discoveredPageId, { fingerprint, changed: true }));
 
       return finish("baseline", { status: "baseline", watchUrl: target.normalizedUrl, productsSeen: signals.length });
     }
@@ -269,12 +286,10 @@ export async function checkDealWatchPage(
     // isBaseline is false, so lookup.snapshot is non-null here.
     const changed = lookup.snapshot!.fingerprint !== fingerprint;
 
-    await timedDb(() => saveWatchSnapshot(target.discoveredPageId, { fingerprint, changed }));
+    await timedDb("save_watch_snapshot", () => saveWatchSnapshot(target.discoveredPageId, { fingerprint, changed }));
 
     if (!changed) {
       // Do NOT inspect individual products — task item 3's own explicit rule.
-      logStep("db_done", target.normalizedUrl);
-
       return finish("unchanged", { status: "unchanged", watchUrl: target.normalizedUrl, productsSeen: signals.length });
     }
 
@@ -282,14 +297,18 @@ export async function checkDealWatchPage(
 
     // Loaded BEFORE registering this check's new URLs below, so it reflects
     // what this specific page showed as of the LAST check, not this one.
-    const previouslyOnThisHub = await timedDb(() => loadProductUrlsDiscoveredFrom(context.dataSourceId, target.normalizedUrl));
+    const previouslyOnThisHub = await timedDb("load_product_urls_discovered_from", () =>
+      loadProductUrlsDiscoveredFrom(context.dataSourceId, target.normalizedUrl)
+    );
 
     const knownAnywhereForSource =
-      currentUrls.length > 0 ? await timedDb(() => loadKnownProductUrls(context.dataSourceId, currentUrls)) : new Set<string>();
+      currentUrls.length > 0
+        ? await timedDb("load_known_product_urls", () => loadKnownProductUrls(context.dataSourceId, currentUrls))
+        : new Set<string>();
     const newUrls = currentUrls.filter((url) => !knownAnywhereForSource.has(url));
     const removedUrls = Array.from(previouslyOnThisHub).filter((url) => !currentUrls.includes(url));
 
-    const priceChangedUrls = await timedDb(() => findPriceChangedUrls(signals, newUrls));
+    const priceChangedUrls = await timedDb("find_price_changed_urls", () => findPriceChangedUrls(signals, newUrls));
 
     // task item 7C: known (not new), still-present signals whose
     // card-local discountPercent differs from the LAST observed value for
@@ -302,7 +321,9 @@ export async function checkDealWatchPage(
     const knownDiscountSignals = signals.filter((signal) => !newUrlSet.has(signal.url) && signal.discountPercent !== null);
     const priorDiscounts =
       knownDiscountSignals.length > 0
-        ? await timedDb(() => loadKnownDiscountPercents(context.dataSourceId, knownDiscountSignals.map((signal) => signal.url)))
+        ? await timedDb("load_known_discount_percents", () =>
+            loadKnownDiscountPercents(context.dataSourceId, knownDiscountSignals.map((signal) => signal.url))
+          )
         : new Map<string, number>();
 
     const discountChangedUrls = knownDiscountSignals
@@ -317,16 +338,16 @@ export async function checkDealWatchPage(
       .map((signal) => signal.url);
 
     if (newUrls.length > 0) {
-      await timedDb(() => registerNewProductLinks(context.dataSourceId, context.hostname, target.normalizedUrl, newUrls));
+      await timedDb("register_new_product_links", () =>
+        registerNewProductLinks(context.dataSourceId, context.hostname, target.normalizedUrl, newUrls)
+      );
     }
 
     // Write-through AFTER the comparison above, for every current signal
     // with a parseable discount — keeps both the next check's comparison
     // AND the periodic-recheck "largest discount" priority (periodic-recheck.ts)
     // fresh.
-    await timedDb(() => saveKnownDiscountPercents(context.dataSourceId, discountEntriesFrom(signals)));
-
-    logStep("db_done", target.normalizedUrl);
+    await timedDb("save_known_discount_percents", () => saveKnownDiscountPercents(context.dataSourceId, discountEntriesFrom(signals)));
 
     return finish("changed", {
       status: "changed",
@@ -343,7 +364,7 @@ export async function checkDealWatchPage(
     // Best-effort — markWatchPageCheckFailed already catches/logs its own
     // failures internally and never throws, so this can't mask the
     // original error above.
-    await timedDb(() => markWatchPageCheckFailed(target.discoveredPageId));
+    await timedDb("mark_watch_page_check_failed", () => markWatchPageCheckFailed(target.discoveredPageId));
 
     return finish("error", { status: "error", watchUrl: target.normalizedUrl, reason: "unexpected_error" });
   }

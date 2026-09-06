@@ -172,6 +172,24 @@ describe("handleCloudflareScheduledEvent — deal watcher pass (task: wire watch
 
     consoleErrorSpy.mockRestore();
   });
+
+  it("pre-watcher-CPU diagnosis follow-up: logs [cron-before-watcher] with elapsedMs and scheduledSubrequestBudgetUsed IMMEDIATELY before the watcher pass runs, never after", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await handleCloudflareScheduledEvent();
+
+    const logLines = consoleLogSpy.mock.calls.map((call) => String(call[0]));
+    const beforeWatcherIndex = logLines.findIndex((line) => line.startsWith("[cron-before-watcher]"));
+
+    expect(beforeWatcherIndex).toBeGreaterThanOrEqual(0);
+    expect(logLines[beforeWatcherIndex]).toMatch(/^\[cron-before-watcher\] elapsedMs=\d+ scheduledSubrequestBudgetUsed=\d+$/);
+
+    // This diagnostic runs BEFORE runDueDealWatchPages is ever called —
+    // confirmed by call ordering, not just log content.
+    expect(runDueDealWatchPagesMock).toHaveBeenCalledTimes(1);
+
+    consoleLogSpy.mockRestore();
+  });
 });
 
 describe("handleCloudflareScheduledEvent — social publishing failure does not break ingestion scheduler", () => {

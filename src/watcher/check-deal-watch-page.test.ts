@@ -527,7 +527,7 @@ describe("checkDealWatchPage — hub-CPU-runaway follow-up: bounded phase-timing
 });
 
 describe("checkDealWatchPage — hub-CPU-runaway follow-up: [watch-page-step] breadcrumbs (task item 3) — locate a mid-function kill that the completion log can never see", () => {
-  it("logs fetch_start/fetch_done/extract_start/extract_done/fingerprint_done/db_start/db_done, in order, with bounded metadata only, never HTML", async () => {
+  it("logs fetch_start/fetch_done/extract_start/extract_done/fingerprint_done, in order, with bounded metadata only, never HTML", async () => {
     const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const signals = [signal()];
 
@@ -539,11 +539,68 @@ describe("checkDealWatchPage — hub-CPU-runaway follow-up: [watch-page-step] br
     const stepLines = consoleLogSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith("[watch-page-step]"));
     const steps = stepLines.map((line) => line.match(/step=(\S+)/)?.[1]);
 
-    expect(steps).toEqual(["fetch_start", "fetch_done", "extract_start", "extract_done", "fingerprint_done", "db_start", "db_done"]);
+    expect(steps).toEqual(["fetch_start", "fetch_done", "extract_start", "extract_done", "fingerprint_done"]);
     expect(stepLines.every((line) => line.includes(`url=${TARGET.normalizedUrl}`))).toBe(true);
     expect(stepLines.some((line) => line.includes("<html"))).toBe(false);
     expect(stepLines.find((line) => line.includes("step=fetch_done"))).toContain("contentLength=");
     expect(stepLines.find((line) => line.includes("step=extract_done"))).toContain("productsSeen=1");
+
+    consoleLogSpy.mockRestore();
+  });
+
+  it("per-DB-operation breadcrumb follow-up: logs load_watch_snapshot then save_watch_snapshot start/done pairs (never a coarse db_start/db_done bracket) for an unchanged check", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const signals = [signal()];
+
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: computeProductStateFingerprint(signals) } });
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    const dbStepLines = consoleLogSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith("[watch-db-step]"));
+    const dbSteps = dbStepLines.map((line) => line.match(/step=(\S+)/)?.[1]);
+
+    expect(dbSteps).toEqual(["load_watch_snapshot_start", "load_watch_snapshot_done", "save_watch_snapshot_start", "save_watch_snapshot_done"]);
+    expect(dbStepLines.every((line) => line.includes(`url=${TARGET.normalizedUrl}`))).toBe(true);
+    expect(dbStepLines.find((line) => line.includes("_done"))).toContain("ms=");
+    expect(dbStepLines.some((line) => line.includes("<html"))).toBe(false);
+
+    consoleLogSpy.mockRestore();
+  });
+
+  it("per-DB-operation breadcrumb follow-up: a 'changed' check with new links logs every real operation name, in order, individually", async () => {
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const signals = [signal({ url: "https://www.example.com/product/new-one" })];
+
+    extractDealPageProductSignalsMock.mockReturnValue({ signals, productLinkCount: 1, structuredProductCount: 1 });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: { fingerprint: "v3:00000000" } });
+    loadProductUrlsDiscoveredFromMock.mockResolvedValue(new Set());
+    loadKnownProductUrlsMock.mockResolvedValue(new Set());
+    findPriceChangedUrlsMock.mockResolvedValue([]);
+
+    await checkDealWatchPage(CONTEXT, TARGET);
+
+    const dbSteps = consoleLogSpy.mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.startsWith("[watch-db-step]"))
+      .map((line) => line.match(/step=(\S+)/)?.[1]);
+
+    expect(dbSteps).toEqual([
+      "load_watch_snapshot_start",
+      "load_watch_snapshot_done",
+      "save_watch_snapshot_start",
+      "save_watch_snapshot_done",
+      "load_product_urls_discovered_from_start",
+      "load_product_urls_discovered_from_done",
+      "load_known_product_urls_start",
+      "load_known_product_urls_done",
+      "find_price_changed_urls_start",
+      "find_price_changed_urls_done",
+      "register_new_product_links_start",
+      "register_new_product_links_done",
+      "save_known_discount_percents_start",
+      "save_known_discount_percents_done",
+    ]);
 
     consoleLogSpy.mockRestore();
   });
@@ -644,5 +701,78 @@ ${navNoise}
     if (result.status === "baseline") {
       expect(result.productsSeen).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("checkDealWatchPage — DB-section CPU-runaway follow-up: production-shape regression (unwrap-100-s-coin-cashback-joy hub, 14 products, ~559KB, task item 7)", () => {
+  const CASHBACK_HUB_URL = "https://www.example.com/x-mas-promo/unwrap-100-s-coin-cashback-joy/";
+
+  it("exercises the exact DB-adjacent state path end to end: bounded synchronous processing, correct productsSeen, no raw HTML in any persisted payload, no false deal/watch behavior", async () => {
+    const real = await vi.importActual<typeof import("./product-card-extractor")>("./product-card-extractor");
+
+    extractDealPageProductSignalsMock.mockImplementation(real.extractDealPageProductSignals);
+
+    const PRODUCT_COUNT = 14;
+    const productCards = Array.from(
+      { length: PRODUCT_COUNT },
+      (_, i) => `<li class="product">
+  <a href="/product/cashback-item-${i}/"><span class="onsale">-${10 + (i % 60)}%</span><img src="/img${i}.jpg"></a>
+  <h2><a href="/product/cashback-item-${i}/">Cashback Item ${i}</a></h2>
+  <span class="price"><del>RM ${(i + 1) * 150}.00</del> <ins>RM ${i * 100 + 50}.00</ins></span>
+</li>`
+    ).join("\n");
+
+    // Padding to approximate the production ~559KB content length without
+    // affecting product extraction — a realistic mega-promo page's own
+    // scripts/tracking/translation blobs, never anything that resembles a
+    // product card itself.
+    const filler = "x".repeat(559_430 - (productCards.length + 4000));
+
+    const html = `<!doctype html><html><head>
+<title>Unwrap 100% S-Coin Cashback Joy</title>
+<script>window.__cashbackFiller = "${filler}";</script>
+</head><body>
+<div class="hero-banner">Unwrap 100% S-Coin cashback joy this season!</div>
+<ul class="products">
+${productCards}
+</ul>
+</body></html>`;
+
+    safeFetchTextMock.mockResolvedValue({ ok: true, text: html, url: CASHBACK_HUB_URL });
+    loadWatchSnapshotMock.mockResolvedValue({ status: "ok", snapshot: null });
+
+    const cashbackTarget = { discoveredPageId: "page-cashback", url: CASHBACK_HUB_URL, normalizedUrl: CASHBACK_HUB_URL };
+
+    const startedAt = Date.now();
+    const result = await checkDealWatchPage(CONTEXT, cashbackTarget);
+    const durationMs = Date.now() - startedAt;
+
+    expect(durationMs).toBeLessThan(3000);
+    expect(result.status).toBe("baseline");
+    if (result.status !== "baseline") return;
+    expect(result.productsSeen).toBe(PRODUCT_COUNT);
+
+    // No persisted payload — snapshot write, link registration, or discount
+    // write-through — ever contains the raw HTML/filler text.
+    const allMockCalls = [...saveWatchSnapshotMock.mock.calls, ...registerNewProductLinksMock.mock.calls, ...saveKnownDiscountPercentsMock.mock.calls];
+
+    for (const call of allMockCalls) {
+      const serialized = JSON.stringify(call);
+
+      expect(serialized).not.toContain("<html");
+      expect(serialized).not.toContain("<script");
+      expect(serialized.length).toBeLessThan(10_000);
+    }
+
+    // The fingerprint itself is a short, fixed-length hash string — never a
+    // serialized copy of the product array or the page content.
+    const savedFingerprint = saveWatchSnapshotMock.mock.calls[0]?.[1]?.fingerprint as string;
+
+    expect(typeof savedFingerprint).toBe("string");
+    expect(savedFingerprint.length).toBeLessThan(20);
+
+    // Never a false deal/watch write: not_watchable and error paths never fired.
+    expect(markDiscoveredPageNotWatchableMock).not.toHaveBeenCalled();
+    expect(markWatchPageCheckFailedMock).not.toHaveBeenCalled();
   });
 });
