@@ -17,6 +17,18 @@
  * pipeline already follows: every price/discount number here is computed
  * deterministically before AI ever sees it; AI only judges commercial
  * worth, never re-derives a price.
+ *
+ * -----------------------------------------------------------------------------
+ * Shared deal pipeline (runShopeeDealPipeline)
+ * -----------------------------------------------------------------------------
+ * Everything from the deterministic filter onward is exported as
+ * `runShopeeDealPipeline` so a SECOND way of obtaining `ShopeeManualFacts` —
+ * the browser-capture bridge (analyze-captured.ts), for when server-side
+ * extraction returns NEEDS_PRODUCT_DATA — reuses the exact same filter/
+ * judge/deal-write logic rather than a second implementation. That module
+ * is responsible for its OWN identity re-verification before ever calling
+ * this function; this function itself has no idea whether facts came from
+ * a server-side fetch or a browser capture.
  */
 
 import "server-only";
@@ -33,7 +45,7 @@ import { findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDea
 import { extractShopeeProductFacts } from "./extract-product-facts";
 import type { BoundedFetchResult } from "./http";
 import { resolveShopeeAffiliateLink } from "./resolve-link";
-import type { AnalyzeShopeeLinkResult, ShopeeManualFacts, ShopeeNotADealResult } from "./types";
+import type { AnalyzeShopeeLinkResult, ShopeeManualFactsWithPrice, ShopeeNotADealResult } from "./types";
 
 const SHOPEE_MARKETPLACE_SLUG = "shopee";
 const SHOPEE_DEFAULT_CURRENCY = "MYR";
@@ -49,11 +61,14 @@ const SHOPEE_RETAILER_SOURCE_ID = "shopee-manual-affiliate";
  */
 const AI_UNAVAILABLE_REASON_PREFIX = "AI Deal Judge unavailable";
 
-export interface AnalyzeShopeeLinkOptions {
-  /** Overridable for tests — see resolve-link.ts. Defaults to a real bounded HTTPS fetch. */
-  fetcher?: (url: string) => Promise<BoundedFetchResult>;
+export interface ShopeeDealPipelineOptions {
   /** Overridable for tests. Defaults to createDeepSeekDealJudge(). */
   judge?: DealJudge;
+}
+
+export interface AnalyzeShopeeLinkOptions extends ShopeeDealPipelineOptions {
+  /** Overridable for tests — see resolve-link.ts. Defaults to a real bounded HTTPS fetch. */
+  fetcher?: (url: string) => Promise<BoundedFetchResult>;
 }
 
 function mapRejectionReason(reason: DealFilterRejectionReason): ShopeeNotADealResult["reason"] {
@@ -71,56 +86,19 @@ function mapRejectionReason(reason: DealFilterRejectionReason): ShopeeNotADealRe
   }
 }
 
-export async function analyzeShopeeAffiliateLink(
-  affiliateUrl: string,
-  options: AnalyzeShopeeLinkOptions = {}
+/**
+ * Deterministic filter -> idempotency check -> persist -> DealJudge ->
+ * deal write, for an already-trusted `ShopeeManualFacts` (currentPrice
+ * guaranteed non-null). "Already-trusted" means the CALLER already
+ * established `facts.itemId`/`facts.shopId`/`facts.currentPrice` however it
+ * needed to (server-side extraction, or a re-verified browser capture) —
+ * this function does not re-derive identity or re-fetch anything itself.
+ */
+export async function runShopeeDealPipeline(
+  facts: ShopeeManualFactsWithPrice,
+  options: ShopeeDealPipelineOptions = {}
 ): Promise<AnalyzeShopeeLinkResult> {
-  const resolution = await resolveShopeeAffiliateLink(affiliateUrl, { fetcher: options.fetcher });
-
-  if (resolution.status === "INVALID_URL") {
-    return { status: "INVALID_URL", reason: "That doesn't look like a valid URL." };
-  }
-
-  if (resolution.status === "NOT_SHOPEE") {
-    return { status: "NOT_SHOPEE", reason: "That link does not resolve to a Shopee product page." };
-  }
-
-  if (resolution.status === "RESOLUTION_FAILED") {
-    return { status: "RESOLUTION_FAILED", reason: resolution.reason, diagnostic: resolution.diagnostic };
-  }
-
-  const extracted = extractShopeeProductFacts(resolution.html);
-
-  if (!extracted.title || extracted.currentPrice === null) {
-    return {
-      status: "NEEDS_PRODUCT_DATA",
-      reason: !extracted.title
-        ? "Could not read the product title from the Shopee page."
-        : "Could not read a reliable current price from the Shopee page — Shopee's product pages are client-rendered and may not expose price data to a plain fetch.",
-    };
-  }
-
-  // Narrowed once, right after the guard above proved it non-null — every
-  // downstream use (NormalizedListing.currentPrice, DealJudgeInput.currentPrice)
-  // requires a real `number`, never `number | null`.
-  const currentPrice = extracted.currentPrice;
-
-  // The admin's pasted URL is the monetization URL — preserved verbatim,
-  // never reconstructed from the resolved/canonical URL (task section 3).
-  const facts: ShopeeManualFacts = {
-    marketplace: "shopee",
-    itemId: resolution.itemId,
-    shopId: resolution.shopId,
-    title: extracted.title,
-    canonicalUrl: resolution.finalUrl,
-    affiliateUrl: affiliateUrl.trim(),
-    imageUrl: extracted.imageUrl,
-    currentPrice,
-    referencePrice: extracted.referencePrice,
-    currency: extracted.currency ?? SHOPEE_DEFAULT_CURRENCY,
-    availability: extracted.availability,
-    shopName: extracted.shopName,
-  };
+  const { currentPrice } = facts;
 
   const filterResult = passesCheapDealFilter({
     currentPrice,
@@ -270,4 +248,58 @@ export async function analyzeShopeeAffiliateLink(
     score: verdict.score,
     verdictReason: verdict.reason,
   };
+}
+
+export async function analyzeShopeeAffiliateLink(
+  affiliateUrl: string,
+  options: AnalyzeShopeeLinkOptions = {}
+): Promise<AnalyzeShopeeLinkResult> {
+  const resolution = await resolveShopeeAffiliateLink(affiliateUrl, { fetcher: options.fetcher });
+
+  if (resolution.status === "INVALID_URL") {
+    return { status: "INVALID_URL", reason: "That doesn't look like a valid URL." };
+  }
+
+  if (resolution.status === "NOT_SHOPEE") {
+    return { status: "NOT_SHOPEE", reason: "That link does not resolve to a Shopee product page." };
+  }
+
+  if (resolution.status === "RESOLUTION_FAILED") {
+    return { status: "RESOLUTION_FAILED", reason: resolution.reason, diagnostic: resolution.diagnostic };
+  }
+
+  const extracted = extractShopeeProductFacts(resolution.html);
+
+  if (!extracted.title || extracted.currentPrice === null) {
+    return {
+      status: "NEEDS_PRODUCT_DATA",
+      reason: !extracted.title
+        ? "Could not read the product title from the Shopee page."
+        : "Could not read a reliable current price from the Shopee page — Shopee's product pages are client-rendered and may not expose price data to a plain fetch.",
+      // Identity IS already known — only the page facts were unreadable —
+      // so the browser-capture bridge (analyze-captured.ts) has what it
+      // needs to verify the Shopee tab it opens is the SAME product.
+      shopId: resolution.shopId,
+      itemId: resolution.itemId,
+    };
+  }
+
+  // The admin's pasted URL is the monetization URL — preserved verbatim,
+  // never reconstructed from the resolved/canonical URL (task section 3).
+  const facts: ShopeeManualFactsWithPrice = {
+    marketplace: "shopee",
+    itemId: resolution.itemId,
+    shopId: resolution.shopId,
+    title: extracted.title,
+    canonicalUrl: resolution.finalUrl,
+    affiliateUrl: affiliateUrl.trim(),
+    imageUrl: extracted.imageUrl,
+    currentPrice: extracted.currentPrice,
+    referencePrice: extracted.referencePrice,
+    currency: extracted.currency ?? SHOPEE_DEFAULT_CURRENCY,
+    availability: extracted.availability,
+    shopName: extracted.shopName,
+  };
+
+  return runShopeeDealPipeline(facts, options);
 }

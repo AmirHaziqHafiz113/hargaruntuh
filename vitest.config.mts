@@ -14,6 +14,12 @@ const rootDir = import.meta.dirname;
  * it (see the task's own "registry + runner modules must remain
  * server-only" requirement) — see test/stubs/server-only.ts for why plain
  * Node resolution needs the help.
+ *
+ * `tools/shopee-capture-extension/**\/*.test.js` is a second, independent
+ * suite for the standalone browser-extension package (not part of the
+ * Next.js app) — its DOM-fixture tests opt into `jsdom` per-file via a
+ * `// @vitest-environment jsdom` docblock rather than switching this whole
+ * config's default environment, since every src/ test stays plain Node.
  */
 export default defineConfig({
   resolve: {
@@ -24,6 +30,6 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "tools/shopee-capture-extension/**/*.test.js"],
   },
 });

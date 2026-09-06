@@ -1,0 +1,176 @@
+"use client";
+
+/**
+ * Browser side of the Shopee capture bridge (task section 10):
+ *
+ *   ShopeeIntakeForm --window.postMessage--> content/admin-bridge.js
+ *     --chrome.runtime--> background.js --chrome.tabs.create-->
+ *     content/shopee-capture.js (on the opened Shopee tab)
+ *     --chrome.runtime--> background.js --chrome.tabs.sendMessage-->
+ *     content/admin-bridge.js --window.postMessage--> (back here)
+ *
+ * See tools/shopee-capture-extension/README.md for the full diagram. This
+ * hook only ever talks to `window` (postMessage) — it has no chrome.*
+ * extension API access itself (it runs as ordinary page JS), and it never
+ * creates a public API endpoint: everything stays inside this one
+ * already-authenticated browser tab until the admin explicitly submits the
+ * reviewed facts via analyzeCapturedShopeeLinkAction.
+ *
+ * Every message is checked for `event.source === window` and
+ * `event.origin === window.location.origin` before being read — the same
+ * defense-in-depth admin-bridge.js applies on its side.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+const PAGE_MESSAGE_SOURCE = "cheapskit-admin";
+const EXTENSION_MESSAGE_SOURCE = "cheapskit-extension";
+
+/** How long to wait for content/admin-bridge.js to ack — proves the extension is installed and enabled on this page. */
+const ACK_TIMEOUT_MS = 1800;
+/** Backstop only — the extension's own poll budget (~10s, src/capture-session.js) always resolves well before this. */
+const RESULT_TIMEOUT_MS = 20_000;
+
+export interface CapturedShopeeFacts {
+  shopId: string;
+  itemId: string;
+  title: string;
+  currentPrice: number;
+  referencePrice: number | null;
+  currency: string;
+  availability: "in_stock" | "out_of_stock" | "unknown";
+  imageUrl: string | null;
+  canonicalUrl: string;
+}
+
+export const CAPTURE_FAILURE_REASONS = [
+  "CAPTURE_EXTENSION_NOT_FOUND",
+  "CAPTURE_TIMEOUT",
+  "CAPTURE_INCOMPLETE",
+  "CAPTURE_IDENTITY_MISMATCH",
+  "CAPTURE_UNSUPPORTED_PAGE",
+] as const;
+export type ShopeeCaptureFailureReason = (typeof CAPTURE_FAILURE_REASONS)[number];
+
+function isCaptureFailureReason(value: unknown): value is ShopeeCaptureFailureReason {
+  return typeof value === "string" && (CAPTURE_FAILURE_REASONS as readonly string[]).includes(value);
+}
+
+export type ShopeeCaptureState =
+  | { phase: "idle" }
+  | { phase: "waiting" }
+  | { phase: "captured"; facts: CapturedShopeeFacts }
+  | { phase: "failed"; reason: ShopeeCaptureFailureReason };
+
+interface IncomingCaptureMessage {
+  source?: unknown;
+  type?: unknown;
+  captureId?: unknown;
+  status?: unknown;
+  facts?: unknown;
+}
+
+export function useShopeeCapture() {
+  const [state, setState] = useState<ShopeeCaptureState>({ phase: "idle" });
+  const captureIdRef = useRef<string | null>(null);
+  const ackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (ackTimerRef.current) {
+      clearTimeout(ackTimerRef.current);
+    }
+
+    if (resultTimerRef.current) {
+      clearTimeout(resultTimerRef.current);
+    }
+
+    ackTimerRef.current = null;
+    resultTimerRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    function handleMessage(event: MessageEvent) {
+      if (event.source !== window || event.origin !== window.location.origin) {
+        return;
+      }
+
+      const data = event.data as IncomingCaptureMessage | null;
+
+      if (!data || data.source !== EXTENSION_MESSAGE_SOURCE || typeof data.captureId !== "string") {
+        return;
+      }
+
+      if (!captureIdRef.current || data.captureId !== captureIdRef.current) {
+        return;
+      }
+
+      if (data.type === "CHEAPSKIT_SHOPEE_CAPTURE_ACK") {
+        if (ackTimerRef.current) {
+          clearTimeout(ackTimerRef.current);
+          ackTimerRef.current = null;
+        }
+
+        resultTimerRef.current = setTimeout(() => {
+          captureIdRef.current = null;
+          setState({ phase: "failed", reason: "CAPTURE_TIMEOUT" });
+        }, RESULT_TIMEOUT_MS);
+
+        return;
+      }
+
+      if (data.type === "CHEAPSKIT_SHOPEE_CAPTURE_RESULT") {
+        clearTimers();
+        captureIdRef.current = null;
+
+        if (data.status === "ok") {
+          setState({ phase: "captured", facts: data.facts as CapturedShopeeFacts });
+
+          return;
+        }
+
+        setState({ phase: "failed", reason: isCaptureFailureReason(data.status) ? data.status : "CAPTURE_TIMEOUT" });
+      }
+    }
+
+    window.addEventListener("message", handleMessage);
+
+    return () => {
+      window.removeEventListener("message", handleMessage);
+    };
+  }, [clearTimers]);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  const startCapture = useCallback(
+    (affiliateUrl: string, shopId: string, itemId: string) => {
+      clearTimers();
+
+      const captureId = crypto.randomUUID();
+
+      captureIdRef.current = captureId;
+      setState({ phase: "waiting" });
+
+      window.postMessage(
+        { source: PAGE_MESSAGE_SOURCE, type: "CHEAPSKIT_SHOPEE_CAPTURE_START", captureId, shopId, itemId, affiliateUrl },
+        window.location.origin
+      );
+
+      ackTimerRef.current = setTimeout(() => {
+        if (captureIdRef.current === captureId) {
+          captureIdRef.current = null;
+          setState({ phase: "failed", reason: "CAPTURE_EXTENSION_NOT_FOUND" });
+        }
+      }, ACK_TIMEOUT_MS);
+    },
+    [clearTimers]
+  );
+
+  const reset = useCallback(() => {
+    clearTimers();
+    captureIdRef.current = null;
+    setState({ phase: "idle" });
+  }, [clearTimers]);
+
+  return { state, startCapture, reset };
+}

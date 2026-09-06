@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Cheapskit Shopee Capture (Dev)",
+  "version": "0.1.0",
+  "description": "Development-only. Captures conservative product facts from a Shopee product page the admin explicitly opens, for Cheapskit's manual Shopee affiliate intake flow. Not published to the Chrome Web Store.",
+  "permissions": ["storage", "tabs"],
+  "host_permissions": [
+    "https://shopee.com.my/*",
+    "https://*.shopee.com.my/*",
+    "https://cheapskit.com/admin/sources/shopee*",
+    "http://localhost:3000/admin/sources/shopee*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://cheapskit.com/admin/sources/shopee*", "http://localhost:3000/admin/sources/shopee*"],
+      "js": ["content/admin-bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://shopee.com.my/*", "https://*.shopee.com.my/*"],
+      "js": ["content/shopee-capture.js"],
+      "type": "module",
+      "run_at": "document_idle"
+    }
+  ]
+}

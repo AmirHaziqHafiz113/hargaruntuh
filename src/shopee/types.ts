@@ -37,19 +37,41 @@ export interface ShopeeManualFacts {
   shopName: string | null;
 }
 
+/**
+ * `ShopeeManualFacts` with `currentPrice` narrowed to a real number — the
+ * shape every caller of the shared deal pipeline (runShopeeDealPipeline,
+ * analyze.ts) must already have proven, whether facts came from the
+ * server-side extractor (analyze.ts) or from a browser-captured, re-verified
+ * payload (analyze-captured.ts). Never constructed directly from untrusted
+ * input — see validate-captured-facts.ts for that boundary.
+ */
+export type ShopeeManualFactsWithPrice = Omit<ShopeeManualFacts, "currentPrice"> & { currentPrice: number };
+
 /** Why a resolution/extraction/qualification attempt stopped, for the admin UI. */
 export type ShopeeAnalysisFailureStatus =
   | "INVALID_URL"
   | "NOT_SHOPEE"
   | "RESOLUTION_FAILED"
   | "NEEDS_PRODUCT_DATA"
-  | "AI_UNAVAILABLE";
+  | "AI_UNAVAILABLE"
+  /** Server-side re-resolution of the affiliate URL did not identify the SAME shopId/itemId the browser capture reported — see analyze-captured.ts. Nothing is analyzed or persisted. */
+  | "CAPTURE_IDENTITY_MISMATCH";
 
 export interface ShopeeAnalysisFailure {
   status: ShopeeAnalysisFailureStatus;
   reason: string;
   /** Present only for a RESOLUTION_FAILED caused by identity extraction failing on an otherwise-recognised Shopee page — safe (no tracking values, no affiliate URL) hostname/path/query-key facts so a future failure is diagnosable without guessing. */
   diagnostic?: ShopeeResolutionDiagnostic;
+  /**
+   * Present only for NEEDS_PRODUCT_DATA — the identity the server's own
+   * resolver already confirmed (resolve-link.ts ran successfully; only the
+   * PAGE FACTS were unreadable server-side). The admin UI's "Capture from
+   * Shopee" browser-capture bridge needs these so the extension can verify
+   * the Shopee tab it opens resolves to this SAME product before ever
+   * extracting anything (task section 5).
+   */
+  shopId?: string;
+  itemId?: string;
 }
 
 /** A factually qualifying deal that the deterministic filter rejected — never reached AI. */

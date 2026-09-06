@@ -14,8 +14,10 @@
 import { revalidatePath } from "next/cache";
 
 import { requireAdmin } from "@/lib/auth/admin";
+import { analyzeCapturedShopeeFacts } from "@/shopee/analyze-captured";
 import { analyzeShopeeAffiliateLink } from "@/shopee/analyze";
 import type { AnalyzeShopeeLinkResult } from "@/shopee/types";
+import type { RawCapturedShopeeFacts } from "@/shopee/validate-captured-facts";
 
 import { type ShopeeIntakeActionState } from "./types";
 
@@ -46,6 +48,49 @@ export async function analyzeShopeeLinkAction(
     console.error("[admin-shopee] analysis threw unexpectedly:", error);
 
     return { status: "error", message: "Something went wrong analysing this link. Please try again." };
+  }
+
+  if (result.status === "STRONG_DEAL" || result.status === "ALREADY_EXISTS") {
+    revalidatePath("/admin/deals");
+  }
+
+  return { status: "result", result };
+}
+
+/**
+ * Server-side trust boundary for the browser-capture bridge (task section
+ * 11) — called directly from ShopeeIntakeForm (not via a `<form action>`
+ * submission, since the captured facts arrive from a `window.postMessage`
+ * bridge to the extension, not from typed form fields) once the admin has
+ * reviewed the captured facts. `capture` is passed straight through to
+ * analyzeCapturedShopeeFacts, which treats every field as untrusted and
+ * re-validates it — this action itself only checks the one thing it owns
+ * directly: the affiliate URL string.
+ */
+export async function analyzeCapturedShopeeLinkAction(
+  affiliateUrl: string,
+  capture: RawCapturedShopeeFacts
+): Promise<ShopeeIntakeActionState> {
+  await requireAdmin();
+
+  const trimmedUrl = typeof affiliateUrl === "string" ? affiliateUrl.trim() : "";
+
+  if (trimmedUrl.length === 0) {
+    return { status: "error", message: "Missing affiliate link — start the analysis again." };
+  }
+
+  if (trimmedUrl.length > MAX_URL_LENGTH) {
+    return { status: "error", message: "That link is too long." };
+  }
+
+  let result: AnalyzeShopeeLinkResult;
+
+  try {
+    result = await analyzeCapturedShopeeFacts({ affiliateUrl: trimmedUrl, capture });
+  } catch (error) {
+    console.error("[admin-shopee] captured-facts analysis threw unexpectedly:", error);
+
+    return { status: "error", message: "Something went wrong analysing the captured product. Please try again." };
   }
 
   if (result.status === "STRONG_DEAL" || result.status === "ALREADY_EXISTS") {
