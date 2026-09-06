@@ -24,22 +24,30 @@ describe("fetchWithBoundedRedirects", () => {
 
     const result = await fetchWithBoundedRedirects("http://shopee.com.my/x");
 
-    expect(result).toEqual({ ok: false, reason: "URL must use https" });
+    expect(result).toEqual({ ok: false, reason: "URL must use https", hops: [] });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("follows a bounded number of redirects to a final 200 response", async () => {
     const fetchSpy = vi
       .fn()
-      .mockResolvedValueOnce(mockResponse({ status: 302, location: "https://shopee.com.my/hop2" }))
+      .mockResolvedValueOnce(mockResponse({ status: 302, location: "https://shopee.com.my/hop2?ref=xyz" }))
       .mockResolvedValueOnce(mockResponse({ status: 200, body: "<html>final</html>" }));
 
     vi.stubGlobal("fetch", fetchSpy);
 
     const result = await fetchWithBoundedRedirects("https://shp.ee/abc");
 
-    expect(result).toEqual({ ok: true, finalUrl: "https://shopee.com.my/hop2", status: 200, html: "<html>final</html>" });
+    expect(result).toMatchObject({ ok: true, finalUrl: "https://shopee.com.my/hop2?ref=xyz", status: 200, html: "<html>final</html>" });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // Safe hop trace: hostname/pathname/query-key NAMES only — never a query value.
+    if (result.ok) {
+      expect(result.hops).toEqual([
+        { hostname: "shp.ee", pathname: "/abc", queryKeys: [] },
+        { hostname: "shopee.com.my", pathname: "/hop2", queryKeys: ["ref"] },
+      ]);
+    }
   });
 
   it("fails once the redirect chain leaves https", async () => {
@@ -49,7 +57,7 @@ describe("fetchWithBoundedRedirects", () => {
 
     const result = await fetchWithBoundedRedirects("https://shp.ee/abc");
 
-    expect(result).toEqual({ ok: false, reason: "Redirect chain left https" });
+    expect(result).toMatchObject({ ok: false, reason: "Redirect chain left https" });
   });
 
   it("fails after exceeding the maximum redirect count", async () => {

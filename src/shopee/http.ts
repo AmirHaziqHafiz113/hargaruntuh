@@ -16,9 +16,22 @@ const DEFAULT_MAX_REDIRECTS = 5;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const USER_AGENT = "CheapskitLinkResolver/1.0 (+https://cheapskit.com)";
 
+/**
+ * A SAFE record of one hop in the redirect chain — hostname/pathname/query
+ * parameter NAMES only. Never the affiliate URL itself, never a query
+ * parameter's VALUE (that is exactly where affiliate tracking tokens live),
+ * never cookies or headers. Kept so a resolution failure can be diagnosed
+ * later without re-fetching or ever logging the sensitive original link.
+ */
+export interface RedirectHopTrace {
+  hostname: string;
+  pathname: string;
+  queryKeys: string[];
+}
+
 export type BoundedFetchResult =
-  | { ok: true; finalUrl: string; status: number; html: string }
-  | { ok: false; reason: string };
+  | { ok: true; finalUrl: string; status: number; html: string; hops: RedirectHopTrace[] }
+  | { ok: false; reason: string; hops: RedirectHopTrace[] };
 
 interface BoundedFetchOptions {
   maxRedirects?: number;
@@ -35,6 +48,10 @@ function isHttpsUrl(value: string): URL | null {
   }
 }
 
+function traceOf(url: URL): RedirectHopTrace {
+  return { hostname: url.hostname, pathname: url.pathname, queryKeys: [...url.searchParams.keys()] };
+}
+
 /**
  * Fetches `url`, following redirects manually up to `maxRedirects` hops.
  * Every hop (the starting URL and every Location header) must be https —
@@ -49,11 +66,12 @@ export async function fetchWithBoundedRedirects(
 ): Promise<BoundedFetchResult> {
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const hops: RedirectHopTrace[] = [];
 
   let current = isHttpsUrl(url);
 
   if (!current) {
-    return { ok: false, reason: "URL must use https" };
+    return { ok: false, reason: "URL must use https", hops };
   }
 
   const controller = new AbortController();
@@ -61,6 +79,8 @@ export async function fetchWithBoundedRedirects(
 
   try {
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      hops.push(traceOf(current));
+
       let response: Response;
 
       try {
@@ -73,7 +93,7 @@ export async function fetchWithBoundedRedirects(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
 
-        return { ok: false, reason: `Request failed: ${message}` };
+        return { ok: false, reason: `Request failed: ${message}`, hops };
       }
 
       const isRedirect = response.status >= 300 && response.status < 400;
@@ -82,7 +102,7 @@ export async function fetchWithBoundedRedirects(
         const location = response.headers.get("location");
 
         if (!location) {
-          return { ok: false, reason: `Redirect (${response.status}) had no Location header` };
+          return { ok: false, reason: `Redirect (${response.status}) had no Location header`, hops };
         }
 
         let next: URL;
@@ -90,32 +110,32 @@ export async function fetchWithBoundedRedirects(
         try {
           next = new URL(location, current);
         } catch {
-          return { ok: false, reason: "Redirect Location header was not a valid URL" };
+          return { ok: false, reason: "Redirect Location header was not a valid URL", hops };
         }
 
         if (next.protocol !== "https:") {
-          return { ok: false, reason: "Redirect chain left https" };
+          return { ok: false, reason: "Redirect chain left https", hops };
         }
 
         current = next;
 
         if (hop === maxRedirects) {
-          return { ok: false, reason: `Exceeded maximum of ${maxRedirects} redirects` };
+          return { ok: false, reason: `Exceeded maximum of ${maxRedirects} redirects`, hops };
         }
 
         continue;
       }
 
       if (!response.ok) {
-        return { ok: false, reason: `Final response was HTTP ${response.status}` };
+        return { ok: false, reason: `Final response was HTTP ${response.status}`, hops };
       }
 
       const html = await response.text();
 
-      return { ok: true, finalUrl: current.toString(), status: response.status, html };
+      return { ok: true, finalUrl: current.toString(), status: response.status, html, hops };
     }
 
-    return { ok: false, reason: `Exceeded maximum of ${maxRedirects} redirects` };
+    return { ok: false, reason: `Exceeded maximum of ${maxRedirects} redirects`, hops };
   } finally {
     clearTimeout(timer);
   }

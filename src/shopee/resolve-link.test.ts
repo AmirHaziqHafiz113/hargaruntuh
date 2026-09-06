@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import type { BoundedFetchResult } from "./http";
+import type { BoundedFetchResult, RedirectHopTrace } from "./http";
 import { resolveShopeeAffiliateLink } from "./resolve-link";
 
+function traceOf(url: string): RedirectHopTrace {
+  const parsed = new URL(url);
+
+  return { hostname: parsed.hostname, pathname: parsed.pathname, queryKeys: [...parsed.searchParams.keys()] };
+}
+
 function okFetcher(finalUrl: string, html = "<html></html>") {
-  return async (): Promise<BoundedFetchResult> => ({ ok: true, finalUrl, status: 200, html });
+  return async (): Promise<BoundedFetchResult> => ({ ok: true, finalUrl, status: 200, html, hops: [traceOf(finalUrl)] });
 }
 
 describe("resolveShopeeAffiliateLink", () => {
@@ -19,7 +25,7 @@ describe("resolveShopeeAffiliateLink", () => {
     const fetcher = async (): Promise<BoundedFetchResult> => {
       called = true;
 
-      return { ok: true, finalUrl: "https://shopee.com.my/x-i.1.2", status: 200, html: "" };
+      return { ok: true, finalUrl: "https://shopee.com.my/x-i.1.2", status: 200, html: "", hops: [] };
     };
 
     const result = await resolveShopeeAffiliateLink("http://shopee.com.my/x-i.1.2", { fetcher });
@@ -28,12 +34,13 @@ describe("resolveShopeeAffiliateLink", () => {
     expect(called).toBe(false);
   });
 
-  it("resolves a direct Shopee product link and extracts shop/item ids", async () => {
-    const result = await resolveShopeeAffiliateLink("https://shopee.com.my/Haier-20KG-Washer-i.123.456", {
-      fetcher: okFetcher("https://shopee.com.my/Haier-20KG-Washer-i.123.456"),
+  // A. Canonical path pattern.
+  it("A: resolves a direct Shopee product link via the canonical -i.{shopId}.{itemId} path", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shopee.com.my/Test-Product-i.12345.987654321", {
+      fetcher: okFetcher("https://shopee.com.my/Test-Product-i.12345.987654321"),
     });
 
-    expect(result).toMatchObject({ status: "ok", shopId: "123", itemId: "456" });
+    expect(result).toMatchObject({ status: "ok", shopId: "12345", itemId: "987654321" });
   });
 
   it("follows a shortlink to a real Shopee product page", async () => {
@@ -44,7 +51,71 @@ describe("resolveShopeeAffiliateLink", () => {
     expect(result).toMatchObject({ status: "ok", shopId: "999", itemId: "888" });
   });
 
-  it("rejects a link that resolves to a non-Shopee destination", async () => {
+  // B. Numeric itemid/shopid query parameters.
+  it("B: extracts identity from itemid/shopid query parameters when there is no -i. path", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher("https://shopee.com.my/product?shopid=12345&itemid=987654321"),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "12345", itemId: "987654321" });
+  });
+
+  // C. camelCase / underscore query variants.
+  it("C: extracts identity from camelCase itemId/shopId query parameters", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher("https://shopee.com.my/product?shopId=555&itemId=666"),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "555", itemId: "666" });
+  });
+
+  it("C: extracts identity from item_id/shop_id (underscore) query parameters", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher("https://shopee.com.my/product?shop_id=777&item_id=888"),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "777", itemId: "888" });
+  });
+
+  // D. Nested/encoded Shopee destination URL inside a redirect/app-link page.
+  it("D: decodes a nested Shopee destination URL carried in a query parameter", async () => {
+    const nested = encodeURIComponent("https://shopee.com.my/Real-Product-i.222.333");
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher(`https://shopee.com.my/universal-link?deferred=1&link=${nested}`),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "222", itemId: "333" });
+  });
+
+  it("D: decodes a nested destination URL that itself carries itemid/shopid query params", async () => {
+    const nested = encodeURIComponent("https://shopee.com.my/product?itemid=444&shopid=555");
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher(`https://shopee.com.my/m/universal-link?redirect=${nested}`),
+    });
+
+    expect(result).toMatchObject({ status: "ok", shopId: "555", itemId: "444" });
+  });
+
+  it("D: ignores a nested URL parameter that does not point at a recognised Shopee hostname", async () => {
+    const nested = encodeURIComponent("https://evil.example.com/Real-Product-i.222.333");
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher(`https://shopee.com.my/universal-link?link=${nested}`),
+    });
+
+    expect(result.status).toBe("RESOLUTION_FAILED");
+  });
+
+  // E. Random numbers in the title/path must never be treated as ids.
+  it("E: does not treat random numbers in the product title/path as ids", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher("https://shopee.com.my/2024-New-Model-100-Pieces-Bundle?ref=fb&campaign=99"),
+    });
+
+    expect(result.status).toBe("RESOLUTION_FAILED");
+  });
+
+  // F. Non-Shopee final destination.
+  it("F: rejects a link that resolves to a non-Shopee destination", async () => {
     const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
       fetcher: okFetcher("https://example.com/not-shopee"),
     });
@@ -53,18 +124,30 @@ describe("resolveShopeeAffiliateLink", () => {
   });
 
   it("reports RESOLUTION_FAILED when the fetch itself fails", async () => {
-    const fetcher = async (): Promise<BoundedFetchResult> => ({ ok: false, reason: "Exceeded maximum of 5 redirects" });
+    const fetcher = async (): Promise<BoundedFetchResult> => ({ ok: false, reason: "Exceeded maximum of 5 redirects", hops: [] });
 
     const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", { fetcher });
 
     expect(result).toMatchObject({ status: "RESOLUTION_FAILED" });
   });
 
-  it("reports RESOLUTION_FAILED when a Shopee page has no identifiable item/shop id", async () => {
-    const result = await resolveShopeeAffiliateLink("https://shopee.com.my/search?keyword=washer", {
-      fetcher: okFetcher("https://shopee.com.my/search?keyword=washer"),
+  // H. Unknown Shopee URL -> RESOLUTION_FAILED with a safe diagnostic, no tracking values leaked.
+  it("H: reports a safe diagnostic (host/path/query-key NAMES only) when a Shopee page has no identifiable id", async () => {
+    const result = await resolveShopeeAffiliateLink("https://shp.ee/abc123", {
+      fetcher: okFetcher("https://shopee.com.my/search?keyword=washer&aff_sub=SECRET_TRACKING_TOKEN"),
     });
 
     expect(result.status).toBe("RESOLUTION_FAILED");
+
+    if (result.status === "RESOLUTION_FAILED") {
+      expect(result.diagnostic).toEqual({
+        resolvedHost: "shopee.com.my",
+        resolvedPathPattern: "/search",
+        availableQueryKeys: ["keyword", "aff_sub"],
+      });
+
+      // The diagnostic must never carry the actual tracking VALUE.
+      expect(JSON.stringify(result.diagnostic)).not.toContain("SECRET_TRACKING_TOKEN");
+    }
   });
 });

@@ -14,6 +14,7 @@
  */
 
 import type { AvailabilityStatus } from "@/ingestion/adapters/web-crawl/types";
+import type { ShopeeResolutionDiagnostic } from "./resolve-link";
 
 export interface ShopeeManualFacts {
   marketplace: "shopee";
@@ -47,6 +48,8 @@ export type ShopeeAnalysisFailureStatus =
 export interface ShopeeAnalysisFailure {
   status: ShopeeAnalysisFailureStatus;
   reason: string;
+  /** Present only for a RESOLUTION_FAILED caused by identity extraction failing on an otherwise-recognised Shopee page — safe (no tracking values, no affiliate URL) hostname/path/query-key facts so a future failure is diagnosable without guessing. */
+  diagnostic?: ShopeeResolutionDiagnostic;
 }
 
 /** A factually qualifying deal that the deterministic filter rejected — never reached AI. */

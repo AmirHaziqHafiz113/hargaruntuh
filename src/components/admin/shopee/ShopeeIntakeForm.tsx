@@ -65,6 +65,18 @@ function ResultView({ result }: { result: AnalyzeShopeeLinkResult }) {
       <div className="space-y-2 rounded-xl border border-line bg-surface p-4">
         <StatusBadge tone="danger">{result.status.replace(/_/g, " ")}</StatusBadge>
         <p className="text-sm text-ink-700">{result.reason || FAILURE_MESSAGES[result.status]}</p>
+        {result.diagnostic ? (
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-1 border-t border-line pt-2 text-xs text-ink-500">
+            <dt>Resolved host</dt>
+            <dd className="text-right text-ink-900">{result.diagnostic.resolvedHost}</dd>
+            <dt>Resolved path</dt>
+            <dd className="truncate text-right text-ink-900">{result.diagnostic.resolvedPathPattern}</dd>
+            <dt>Query keys seen</dt>
+            <dd className="text-right text-ink-900">
+              {result.diagnostic.availableQueryKeys.length > 0 ? result.diagnostic.availableQueryKeys.join(", ") : "none"}
+            </dd>
+          </dl>
+        ) : null}
       </div>
     );
   }

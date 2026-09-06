@@ -86,7 +86,7 @@ export async function analyzeShopeeAffiliateLink(
   }
 
   if (resolution.status === "RESOLUTION_FAILED") {
-    return { status: "RESOLUTION_FAILED", reason: resolution.reason };
+    return { status: "RESOLUTION_FAILED", reason: resolution.reason, diagnostic: resolution.diagnostic };
   }
 
   const extracted = extractShopeeProductFacts(resolution.html);

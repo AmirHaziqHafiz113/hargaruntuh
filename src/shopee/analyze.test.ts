@@ -36,7 +36,7 @@ function jsonLdHtml(price: number, referencePrice?: number, title = "Haier 20KG 
 }
 
 function fetcherFor(finalUrl: string, html: string) {
-  return async (): Promise<BoundedFetchResult> => ({ ok: true, finalUrl, status: 200, html });
+  return async (): Promise<BoundedFetchResult> => ({ ok: true, finalUrl, status: 200, html, hops: [] });
 }
 
 const AFFILIATE_URL = "https://shopee.com.my/Haier-20KG-Washer-i.123.456?aff_sub=abc123&utm_source=affiliate";
@@ -70,6 +70,33 @@ describe("analyzeShopeeAffiliateLink", () => {
     expect(upsertManualShopeeDeal).toHaveBeenCalledWith(
       expect.objectContaining({ listingId: LISTING_ID, currentPrice: 100, referencePrice: 150, evidenceType: "RETAILER_REFERENCE" }),
       null
+    );
+  });
+
+  it("G: resolves identity from a query-param-style Shopee URL and preserves the affiliate URL byte-for-byte", async () => {
+    const messyAffiliateUrl =
+      "https://s.shopee.com.my/redirect?aff_id=99&aff_sub1=CampaignX&aff_sub2=Bot&sub=abc%20123&somethingElse=Value";
+    const resolvedProductUrl = "https://shopee.com.my/product?shopid=12345&itemid=987654321";
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 80, reason: "Strong discount." }) };
+
+    const result = await analyzeShopeeAffiliateLink(messyAffiliateUrl, {
+      fetcher: fetcherFor(resolvedProductUrl, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result.status).toBe("STRONG_DEAL");
+
+    if (result.status !== "STRONG_DEAL") {
+      throw new Error("expected STRONG_DEAL");
+    }
+
+    expect(result.facts.affiliateUrl).toBe(messyAffiliateUrl);
+    expect(result.facts.canonicalUrl).toBe(resolvedProductUrl);
+    expect(result.facts.itemId).toBe("987654321");
+    expect(result.facts.shopId).toBe("12345");
+
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(
+      expect.objectContaining({ affiliateUrl: messyAffiliateUrl, productUrl: resolvedProductUrl })
     );
   });
 

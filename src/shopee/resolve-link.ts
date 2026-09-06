@@ -8,9 +8,37 @@
  *
  * Plain HTTP only (src/shopee/http.ts) — no CAPTCHA bypass, no browser
  * stealth, no anti-bot circumvention, no cookie farming, no proxy rotation.
+ *
+ * -----------------------------------------------------------------------------
+ * Identity extraction — multiple safe patterns, never a guess
+ * -----------------------------------------------------------------------------
+ * A real production Shopee affiliate link does not always land on the
+ * canonical `-i.{shopId}.{itemId}` path directly — Shopee's own redirect
+ * chain can land on an intermediate page (a "universal link" / app-decision
+ * page) that carries the real destination as a query parameter instead of
+ * in its own path. `extractShopeeIdentity` below tries, in order:
+ *
+ *   1. the canonical PATH pattern (`-i.{shopId}.{itemId}`), checked against
+ *      the pathname only — never the full href — so a numeric-looking
+ *      substring sitting inside an unrelated query value can never produce
+ *      a false match;
+ *   2. explicit numeric `itemid`/`shopid` QUERY parameters (any of the
+ *      itemid/item_id/itemId case/underscore variants Shopee's own pages
+ *      use), each individually validated as digits-only — never a bare
+ *      number pulled from a title or an arbitrary path segment;
+ *   3. a NESTED destination URL — a query parameter (url/link/redirect/
+ *      target/destination/dest/next/deeplink/u, any case) whose value,
+ *      once safely percent-decoded, is itself an absolute URL on a
+ *      recognised Shopee product hostname — the same two checks above are
+ *      then applied to THAT decoded URL, one level deep only (never
+ *      recursed further, never followed with another network request).
+ *
+ * Every step only ever reads a hostname/pathname/query name or a decoded
+ * URL string already in hand — no additional fetch, no guessing a number
+ * out of free text.
  */
 
-import { fetchWithBoundedRedirects, type BoundedFetchResult } from "./http";
+import { fetchWithBoundedRedirects, type BoundedFetchResult, type RedirectHopTrace } from "./http";
 
 /**
  * Recognised Shopee storefront domains a resolved link may legitimately end
@@ -37,13 +65,130 @@ const SHOPEE_PRODUCT_HOSTNAMES = new Set([
   "www.shopee.tw",
 ]);
 
-/** Shopee's canonical product-URL pattern: `...-i.{shopId}.{itemId}` (see src/ingestion/adapters/shopee-my/url.ts's own construction of the same pattern). */
-const ITEM_SHOP_PATTERN = /-i\.(\d+)\.(\d+)(?:[/?#]|$)/;
+function isRecognisedShopeeHostname(hostname: string): boolean {
+  return SHOPEE_PRODUCT_HOSTNAMES.has(hostname.toLowerCase());
+}
+
+/** Shopee's canonical product-path pattern: `...-i.{shopId}.{itemId}` (see src/ingestion/adapters/shopee-my/url.ts's own construction of the same pattern). Matched against `pathname` only. */
+const ITEM_SHOP_PATH_PATTERN = /-i\.(\d+)\.(\d+)(?:\/|$)/;
+
+/** Digits only — never a decimal, never a value with surrounding text. */
+const NUMERIC_ID_PATTERN = /^\d+$/;
+
+/** Normalizes a query key for matching: lowercase, underscores stripped — so `itemid`, `item_id`, `itemId`, `ItemID` all compare equal. */
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/_/g, "");
+}
+
+const ITEM_ID_KEYS = new Set(["itemid"]);
+const SHOP_ID_KEYS = new Set(["shopid"]);
+
+/** Query parameter names that may carry a nested destination URL — an intermediate Shopee redirect/app-link page's own way of encoding "where this really goes". Checked case-insensitively. */
+const NESTED_URL_KEYS = new Set(["url", "link", "redirect", "redirecturl", "target", "destination", "dest", "next", "deeplink", "u"]);
+
+export interface ShopeeIdentity {
+  shopId: string;
+  itemId: string;
+}
+
+/** Strategy 2: explicit numeric itemid/shopid query parameters. */
+function extractFromQueryParams(url: URL): ShopeeIdentity | null {
+  let itemId: string | null = null;
+  let shopId: string | null = null;
+
+  for (const [key, value] of url.searchParams) {
+    const normalized = normalizeKey(key);
+
+    if (ITEM_ID_KEYS.has(normalized) && NUMERIC_ID_PATTERN.test(value)) {
+      itemId = value;
+    } else if (SHOP_ID_KEYS.has(normalized) && NUMERIC_ID_PATTERN.test(value)) {
+      shopId = value;
+    }
+  }
+
+  return itemId && shopId ? { shopId, itemId } : null;
+}
+
+/** Strategy 1: the canonical `-i.{shopId}.{itemId}` path segment. */
+function extractFromPath(url: URL): ShopeeIdentity | null {
+  const match = ITEM_SHOP_PATH_PATTERN.exec(url.pathname);
+
+  if (!match) {
+    return null;
+  }
+
+  const [, shopId, itemId] = match;
+
+  return { shopId, itemId };
+}
+
+/** Strategies 1+2 together, against one URL. */
+function extractDirect(url: URL): ShopeeIdentity | null {
+  return extractFromPath(url) ?? extractFromQueryParams(url);
+}
+
+/**
+ * Strategy 3: a nested destination URL carried in a query parameter — safely
+ * percent-decoded, parsed, and required to point at a recognised Shopee
+ * hostname before its path/query are ever inspected. Exactly one level of
+ * nesting; the decoded URL is never fetched, never used to look for a
+ * FURTHER nested parameter.
+ */
+function extractFromNestedUrl(url: URL): ShopeeIdentity | null {
+  for (const [key, rawValue] of url.searchParams) {
+    if (!NESTED_URL_KEYS.has(normalizeKey(key))) {
+      continue;
+    }
+
+    let decoded: string;
+
+    try {
+      decoded = decodeURIComponent(rawValue);
+    } catch {
+      continue;
+    }
+
+    let nested: URL;
+
+    try {
+      nested = new URL(decoded);
+    } catch {
+      continue;
+    }
+
+    if (nested.protocol !== "https:" || !isRecognisedShopeeHostname(nested.hostname)) {
+      continue;
+    }
+
+    const identity = extractDirect(nested);
+
+    if (identity) {
+      return identity;
+    }
+  }
+
+  return null;
+}
+
+function extractShopeeIdentity(url: URL): ShopeeIdentity | null {
+  return extractDirect(url) ?? extractFromNestedUrl(url);
+}
+
+/** Safe, redacted description of why identity extraction failed — hostname/pathname/query-parameter NAMES only, never a value (that is exactly where affiliate tracking tokens and any nested-URL payload live). */
+export interface ShopeeResolutionDiagnostic {
+  resolvedHost: string;
+  resolvedPathPattern: string;
+  availableQueryKeys: string[];
+}
+
+function toDiagnostic(trace: RedirectHopTrace): ShopeeResolutionDiagnostic {
+  return { resolvedHost: trace.hostname, resolvedPathPattern: trace.pathname, availableQueryKeys: trace.queryKeys };
+}
 
 export type ResolveShopeeLinkResult =
   | { status: "INVALID_URL" }
   | { status: "NOT_SHOPEE" }
-  | { status: "RESOLUTION_FAILED"; reason: string }
+  | { status: "RESOLUTION_FAILED"; reason: string; diagnostic?: ShopeeResolutionDiagnostic }
   | { status: "ok"; finalUrl: string; shopId: string; itemId: string; html: string };
 
 export interface ResolveShopeeLinkOptions {
@@ -89,28 +234,33 @@ export async function resolveShopeeAffiliateLink(
     return { status: "RESOLUTION_FAILED", reason: result.reason };
   }
 
-  let finalHost: string;
+  let finalUrlObject: URL;
 
   try {
-    finalHost = new URL(result.finalUrl).hostname.toLowerCase();
+    finalUrlObject = new URL(result.finalUrl);
   } catch {
     return { status: "RESOLUTION_FAILED", reason: "Final URL was not parseable" };
   }
 
-  if (!SHOPEE_PRODUCT_HOSTNAMES.has(finalHost)) {
+  if (!isRecognisedShopeeHostname(finalUrlObject.hostname)) {
     return { status: "NOT_SHOPEE" };
   }
 
-  const match = ITEM_SHOP_PATTERN.exec(result.finalUrl);
+  const identity = extractShopeeIdentity(finalUrlObject);
 
-  if (!match) {
+  if (!identity) {
+    const lastHop = result.hops[result.hops.length - 1] ?? {
+      hostname: finalUrlObject.hostname,
+      pathname: finalUrlObject.pathname,
+      queryKeys: [...finalUrlObject.searchParams.keys()],
+    };
+
     return {
       status: "RESOLUTION_FAILED",
       reason: "Could not identify a Shopee item/shop id in the resolved product URL",
+      diagnostic: toDiagnostic(lastHop),
     };
   }
 
-  const [, shopId, itemId] = match;
-
-  return { status: "ok", finalUrl: result.finalUrl, shopId, itemId, html: result.html };
+  return { status: "ok", finalUrl: result.finalUrl, shopId: identity.shopId, itemId: identity.itemId, html: result.html };
 }
