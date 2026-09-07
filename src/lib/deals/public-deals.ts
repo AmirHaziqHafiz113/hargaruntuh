@@ -22,6 +22,7 @@
  * always trust the result without its own try/catch.
  */
 
+import { dedupeImageUrls } from "@/lib/products/selection";
 import { supabase } from "@/lib/supabase";
 
 import type {
@@ -141,7 +142,13 @@ function mapRow(row: RawDealRow): HomepageDeal | null {
     savingsAmount: toNumber(row.savings_amount ?? 0),
     discountPercent: toNumber(row.discount_percent ?? 0),
     score: toNumber(row.score),
-    imageUrl: listing.image_url ?? listing.product.image_url,
+    // Ordered, deduplicated candidate list — canonical product image first,
+    // then this deal's own listing image — same priority and the same
+    // shared dedupe helper as selectProductImageCandidates
+    // (src/lib/products/selection.ts), kept consistent across every public
+    // surface. Only two tiers available here (one listing per deal row); a
+    // deal's OTHER listings aren't fetched by this query.
+    imageUrls: dedupeImageUrls([listing.product.image_url, listing.image_url]),
     marketplaceName: listing.marketplace.name,
     marketplaceSlug: listing.marketplace.slug,
     merchantName: listing.merchant?.name ?? null,

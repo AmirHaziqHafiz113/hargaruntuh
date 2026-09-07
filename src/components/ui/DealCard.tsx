@@ -64,10 +64,10 @@ export function DealCard({ deal, featured = false, className, dictionary, locale
           />
         )}
 
-        {deal.imageUrl ? (
+        {deal.imageUrls.length > 0 ? (
           <div className="absolute inset-0">
             <DealImage
-              src={deal.imageUrl}
+              srcs={deal.imageUrls}
               alt={deal.title}
               className="h-full w-full object-cover"
             />

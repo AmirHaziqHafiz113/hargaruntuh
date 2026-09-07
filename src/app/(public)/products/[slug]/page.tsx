@@ -26,7 +26,7 @@ import {
   getPublicListingPriceHistory,
   getPublicProductBySlug,
 } from "@/lib/products/public-product";
-import { selectPrimaryListing } from "@/lib/products/selection";
+import { selectPrimaryListing, selectProductImageCandidates } from "@/lib/products/selection";
 import { selectLowestActiveListingPrice } from "@/alerts/lowest-price";
 import { isPriceAlertDeliveryConfigured } from "@/alerts/delivery-config";
 import { getTurnstileSiteKey } from "@/security/turnstile/config";
@@ -88,8 +88,10 @@ export async function generateMetadata(
   const title = `${product.name} ${dictionary.productDetail.metaTitleSuffix}`;
   const description = buildDescription(product, dictionary);
   const path = `/products/${product.slug}`;
-  const primaryListing = selectPrimaryListing(product.listings);
-  const imageUrl = primaryListing?.imageUrl ?? product.imageUrl;
+  // First candidate only — OpenGraph/Twitter/crawlers want one best-guess
+  // image, not a client-side retry chain (see selectProductImageCandidates'
+  // own doc for the full priority).
+  const imageUrl = selectProductImageCandidates(product)[0] ?? null;
 
   return {
     title,
@@ -131,7 +133,10 @@ function buildProductJsonLd(product: PublicProduct, primaryListing: PublicProduc
   return buildProductSchema({
     name: product.name,
     description: product.description,
-    imageUrl: primaryListing?.imageUrl ?? product.imageUrl,
+    // First candidate only — same reasoning as generateMetadata's own
+    // imageUrl above (a schema.org Product needs one image, not a retry
+    // chain).
+    imageUrl: selectProductImageCandidates(product)[0] ?? null,
     brand: product.brand,
     canonicalUrl: absoluteUrl(`/products/${product.slug}`),
     offer: primaryListing
@@ -233,7 +238,10 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
     product.listings.map((listing) => ({ listingId: listing.listingId, currentPrice: listing.currentPrice }))
   );
 
-  const heroImage = primaryListing?.imageUrl ?? product.imageUrl ?? null;
+  // Ordered candidate list, not one winning URL — see
+  // selectProductImageCandidates' own doc. Deliberately decoupled from
+  // `primaryListing` (which stays CTA/pricing-only, unchanged).
+  const heroImageCandidates = selectProductImageCandidates(product);
   const productJsonLd = buildProductJsonLd(product, primaryListing);
   const breadcrumbJsonLd = buildProductBreadcrumbSchema(product);
 
@@ -261,10 +269,10 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
               <GenericCategoryIcon className="h-20 w-20" />
             )}
 
-            {heroImage ? (
+            {heroImageCandidates.length > 0 ? (
               <div className="absolute inset-0">
                 <DealImage
-                  src={heroImage}
+                  srcs={heroImageCandidates}
                   alt={product.name}
                   className="h-full w-full object-cover"
                 />

@@ -22,8 +22,8 @@ export interface HomepageDeal {
   discountPercent: number;
   /** 0–100, from the deal engine. Formatting/labeling is a UI concern. */
   score: number;
-  /** Falls back to the product's image when the listing has none. Null when neither exists. */
-  imageUrl: string | null;
+  /** Ordered, deduplicated image candidates: canonical product image, then this deal's own listing image. Empty when neither exists — see src/lib/products/selection.ts's dedupeImageUrls. */
+  imageUrls: string[];
   marketplaceName: string;
   marketplaceSlug: string;
   merchantName: string | null;

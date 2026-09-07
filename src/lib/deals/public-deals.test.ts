@@ -89,7 +89,7 @@ describe("getTrendingDeals — active-only filter and retailer-name resolution (
           savingsAmount: 300,
           discountPercent: 33.37,
           score: 72,
-          imageUrl: "https://www.example.com/img.jpg",
+          imageUrls: ["https://www.example.com/img.jpg"],
           marketplaceName: "Senheng",
           marketplaceSlug: "senheng",
           merchantName: "Senheng",
@@ -170,5 +170,92 @@ describe("getPublicDealsPage — marketplace filter is generic (task F/G/H)", ()
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
     expect(result.deals[0].marketplaceSlug).toBe("shopee");
+  });
+
+  it("prefers the canonical product image over the listing's own image when both are present (deterministic image priority)", async () => {
+    const rowWithBothImages = {
+      ...SHOPEE_DEAL_ROW,
+      listing: {
+        ...SHOPEE_DEAL_ROW.listing,
+        image_url: "https://cf.shopee.com.my/file/listing-photo.jpg",
+        product: { ...SHOPEE_DEAL_ROW.listing.product, image_url: "https://cdn.example.my/canonical-photo.jpg" },
+      },
+    };
+    fromSpy.mockReturnValue(chain([rowWithBothImages], 1));
+
+    const result = await getPublicDealsPage({ sort: "newest", page: 1 });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.deals[0].imageUrls).toEqual([
+      "https://cdn.example.my/canonical-photo.jpg",
+      "https://cf.shopee.com.my/file/listing-photo.jpg",
+    ]);
+  });
+
+  it("falls back to the listing's own image as the only candidate when the canonical product image is null (e.g. a Senheng row with no product-level image)", async () => {
+    fromSpy.mockReturnValue(chain([WEBSITE_DEAL_ROW], 1));
+
+    const result = await getPublicDealsPage({ sort: "newest", page: 1 });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.deals[0].imageUrls).toEqual(["https://www.example.com/img.jpg"]);
+  });
+
+  it("deduplicates when the product and listing images are the same URL (spec E)", async () => {
+    const sameImageRow = {
+      ...SHOPEE_DEAL_ROW,
+      listing: {
+        ...SHOPEE_DEAL_ROW.listing,
+        image_url: "https://cf.shopee.com.my/file/same.jpg",
+        product: { ...SHOPEE_DEAL_ROW.listing.product, image_url: "https://cf.shopee.com.my/file/same.jpg" },
+      },
+    };
+    fromSpy.mockReturnValue(chain([sameImageRow], 1));
+
+    const result = await getPublicDealsPage({ sort: "newest", page: 1 });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.deals[0].imageUrls).toEqual(["https://cf.shopee.com.my/file/same.jpg"]);
+  });
+});
+
+describe("getTrendingDeals — up to 8 deals, Shopee and Senheng can coexist (task Part 2, spec G/H)", () => {
+  it("returns up to 8 deals in score-descending order, mixing Shopee and Senheng rows with no marketplace exclusion", async () => {
+    const rows = [
+      { ...SHOPEE_DEAL_ROW, id: "deal-a", score: 91 },
+      { ...WEBSITE_DEAL_ROW, id: "deal-b", score: 88 },
+      { ...SHOPEE_DEAL_ROW, id: "deal-c", score: 85 },
+      { ...WEBSITE_DEAL_ROW, id: "deal-d", score: 80 },
+      { ...SHOPEE_DEAL_ROW, id: "deal-e", score: 75 },
+      { ...WEBSITE_DEAL_ROW, id: "deal-f", score: 70 },
+      { ...SHOPEE_DEAL_ROW, id: "deal-g", score: 65 },
+      { ...WEBSITE_DEAL_ROW, id: "deal-h", score: 60 },
+    ];
+    const builder = chain(rows);
+    fromSpy.mockReturnValue(builder);
+
+    const result = await getTrendingDeals(8);
+
+    expect(builder.limit).toHaveBeenCalledWith(8);
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.deals).toHaveLength(8);
+    // Order is exactly what the query returned (score-desc) — this function
+    // never re-sorts or filters by marketplace.
+    expect(result.deals.map((deal) => deal.dealId)).toEqual([
+      "deal-a",
+      "deal-b",
+      "deal-c",
+      "deal-d",
+      "deal-e",
+      "deal-f",
+      "deal-g",
+      "deal-h",
+    ]);
+    const marketplaces = new Set(result.deals.map((deal) => deal.marketplaceSlug));
+    expect(marketplaces).toEqual(new Set(["shopee", "senheng"]));
   });
 });

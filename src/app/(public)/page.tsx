@@ -56,7 +56,10 @@ export default async function HomePage() {
   try {
     const [trendingResult, priceDropsResult, latestResult, categoryCountsResult] =
       await Promise.all([
-        getTrendingDeals(),
+        // 8, not the default 6 — matches getLatestDeals' own limit below and
+        // fills the Trending grid's desktop row (see TrendingDealsSection's
+        // own doc) instead of leaving it visibly short by 2.
+        getTrendingDeals(8),
         getBiggestPriceDrops(),
         getLatestDeals(),
         getActiveDealCountsByCategory(),

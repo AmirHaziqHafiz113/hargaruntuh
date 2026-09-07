@@ -48,10 +48,10 @@ export function ProductSearchCard({ item, className, dictionary }: ProductSearch
           <GenericCategoryIcon className="h-12 w-12" />
         )}
 
-        {item.imageUrl ? (
+        {item.imageUrls.length > 0 ? (
           <div className="absolute inset-0">
             <DealImage
-              src={item.imageUrl}
+              srcs={item.imageUrls}
               alt={item.productName}
               className="h-full w-full object-cover"
             />

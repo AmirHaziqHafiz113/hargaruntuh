@@ -4,13 +4,29 @@ import { Logo } from "@/components/layout/Logo";
 import { Container } from "@/components/ui/Container";
 import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
+import type { Dictionary } from "@/i18n/get-dictionary";
 
-export async function SiteFooter() {
-  const { dictionary } = await getDictionary();
+export interface FooterLink {
+  label: string;
+  href: string;
+}
 
-  // Same "/#section" convention as SiteHeader — the footer renders on every
-  // page, so a bare "#section" fragment would only resolve on the homepage.
-  const footerGroups = [
+export interface FooterGroup {
+  title: string;
+  items: FooterLink[];
+}
+
+/**
+ * The footer's link data, pulled out of the component so its hrefs are
+ * unit-testable without rendering (this repo's test suite is deliberately
+ * Node-only, no React rendering — see vitest.config.mts). Every internal
+ * href here must resolve to a real route; see SiteFooter.test.ts.
+ *
+ * Same "/#section" convention as SiteHeader — the footer renders on every
+ * page, so a bare "#section" fragment would only resolve on the homepage.
+ */
+export function buildFooterGroups(dictionary: Dictionary): FooterGroup[] {
+  return [
     {
       title: dictionary.footer.dealsGroupTitle,
       items: [
@@ -24,19 +40,24 @@ export async function SiteFooter() {
       title: dictionary.footer.aboutGroupTitle,
       items: [
         { label: dictionary.footer.howItWorks, href: "/#how-it-works" },
-        { label: dictionary.footer.aboutUs, href: "#" },
-        { label: dictionary.footer.contactUs, href: "#" },
+        { label: dictionary.footer.aboutUs, href: "/about" },
+        { label: dictionary.footer.contactUs, href: "/contact" },
       ],
     },
     {
       title: dictionary.footer.legalGroupTitle,
       items: [
-        { label: dictionary.footer.termsOfUse, href: "#" },
-        { label: dictionary.footer.privacyPolicy, href: "#" },
-        { label: dictionary.footer.affiliateDisclosure, href: "#" },
+        { label: dictionary.footer.termsOfUse, href: "/terms" },
+        { label: dictionary.footer.privacyPolicy, href: "/privacy" },
+        { label: dictionary.footer.affiliateDisclosure, href: "/affiliate-disclosure" },
       ],
     },
   ];
+}
+
+export async function SiteFooter() {
+  const { dictionary } = await getDictionary();
+  const footerGroups = buildFooterGroups(dictionary);
 
   return (
     <footer className="mt-16 border-t border-line bg-surface">

@@ -118,7 +118,8 @@ export interface ProductSearchResultItem {
   productSlug: string;
   productName: string;
   brand: string | null;
-  imageUrl: string | null;
+  /** Ordered, deduplicated image candidates — see selectProductImageCandidates (src/lib/products/selection.ts). Empty when the product has no usable image anywhere. */
+  imageUrls: string[];
   categoryName: string | null;
   categorySlug: string | null;
   /** Lowest CURRENT price among the product's active listings. Null only when the product has no active listing (such a product is otherwise omitted from search results entirely — see public-product-search.ts). Never derived from `original_price`. */

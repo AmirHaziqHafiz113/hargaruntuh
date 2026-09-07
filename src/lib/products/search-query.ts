@@ -12,6 +12,7 @@
  * second name.
  */
 
+import { selectProductImageCandidates } from "./selection";
 import type {
   ProductCatalogSort,
   ProductSearchActiveDeal,
@@ -87,7 +88,11 @@ export function buildSearchResultItem(
     productSlug: product.slug,
     productName: product.name,
     brand: product.brand,
-    imageUrl: product.imageUrl,
+    // Ordered candidate list, not one winning URL — never just
+    // product.imageUrl, which can be permanently null (or permanently
+    // broken) for a product whose listings still have a usable image (see
+    // selectProductImageCandidates' own doc).
+    imageUrls: selectProductImageCandidates(product),
     categoryName: product.categoryName,
     categorySlug: product.categorySlug,
     lowestActiveListingPrice,
