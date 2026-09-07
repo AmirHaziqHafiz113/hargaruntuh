@@ -67,6 +67,19 @@ export interface MarketPriceQuery {
   category?: string | null;
   /** The raw Shopee listing title, when available — used ONLY by an acquisition-backed provider (retail-benchmark-provider.ts) for AI ambiguous-match disambiguation; ignored by providers that don't need it (e.g. existing-data-provider.ts). */
   shopeeTitle?: string;
+  /**
+   * Best-effort, UNVERIFIED brand/model guesses from product-identity.ts's
+   * discovery-eligibility assessment — populated ONLY when `brand`/`model`
+   * are null (production bug fix: "KNOWN_BRANDS must not become a whitelist
+   * for market discovery"). An acquisition-backed provider MAY use these as
+   * a fallback search anchor when the real, curated `brand`/`model` are
+   * absent; a provider that doesn't support unknown-brand discovery may
+   * simply ignore them, same posture as `shopeeTitle`. Never treated as
+   * confirmed identity — final evidence acceptance still runs through
+   * retail-matching.ts's own strict, unchanged pipeline.
+   */
+  possibleBrand?: string | null;
+  possibleModel?: string | null;
 }
 
 export interface MarketPriceProviderResult {

@@ -77,3 +77,71 @@ export interface LogAcceptedObservationInput {
 export function logAcceptedObservation(input: LogAcceptedObservationInput): void {
   console.log("[retail-observation-accepted]", input);
 }
+
+/**
+ * Production bug fix (task Part B section 10): DESSINI's Malaysia retail
+ * page existed but the acquisition pipeline never found it — logCandidateOutcome
+ * above already explains why any ONE candidate was rejected, but gave no
+ * bird's-eye view of a whole DISCOVERY QUERY (how many raw results came
+ * back, how many were accepted/rejected overall, and the single dominant
+ * reason nothing came of it). This is that missing summary — one line per
+ * discovery-provider call (e.g. one Tavily query), not per candidate.
+ */
+export const DISCOVERY_FINAL_REASONS = [
+  "DOMAIN_FILTERED",
+  "FETCH_FAILED",
+  "PRICE_EXTRACTION_FAILED",
+  "PRODUCT_MATCH_REJECTED",
+  "CREDIBILITY_REJECTED",
+  "NETWORK_BUDGET_EXHAUSTED",
+  "ACCEPTED",
+] as const;
+export type DiscoveryFinalReason = (typeof DISCOVERY_FINAL_REASONS)[number];
+
+export interface LogMarketDiscoverySummaryInput {
+  /** A short, already-compact product-identity phrase (see tavily-retail-url-discovery.ts's buildCompactProductPhrase) — NEVER the raw Shopee SEO title, never a full URL/query string, never a Tavily snippet. */
+  query: string;
+  provider: string;
+  resultCount: number;
+  acceptedCandidateCount: number;
+  rejectedCandidateCount: number;
+  finalObservationCount: number;
+  finalReason: DiscoveryFinalReason;
+}
+
+/** One safe, bounded summary log line per discovery-provider call — task section 10. */
+export function logMarketDiscoverySummary(input: LogMarketDiscoverySummaryInput): void {
+  console.log("[shopee-market-discovery]", input);
+}
+
+/**
+ * Maps the fine-grained per-candidate rejection vocabulary (above) onto the
+ * coarser summary vocabulary this task asks for (task section 10's own
+ * fixed list) — one place, so the summary log's `finalReason` always uses
+ * exactly that vocabulary regardless of which detailed reason actually
+ * fired.
+ */
+export function toDiscoveryFinalReason(reason: CandidateRejectionReason | null): DiscoveryFinalReason {
+  switch (reason) {
+    case "URL_FILTERED":
+      return "DOMAIN_FILTERED";
+    case "FETCH_FAILED":
+    case "NOT_PRODUCT_PAGE":
+      return "FETCH_FAILED";
+    case "EXTRACTION_FAILED":
+    case "NO_PRICE":
+    case "NON_MYR":
+      return "PRICE_EXTRACTION_FAILED";
+    case "IDENTITY_LOW":
+    case "AI_DIFFERENT_PRODUCT":
+    case "AI_UNCERTAIN":
+    case "AI_UNAVAILABLE":
+    case "NOT_AVAILABLE":
+      return "PRODUCT_MATCH_REJECTED";
+    case "UNKNOWN_RETAILER_VERIFICATION_FAILED":
+    case "GENERIC_HOSTED_STORE":
+      return "CREDIBILITY_REJECTED";
+    default:
+      return "FETCH_FAILED";
+  }
+}

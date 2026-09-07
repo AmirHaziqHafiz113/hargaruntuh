@@ -12,6 +12,15 @@ describe("extractShopeeProductIdentity", () => {
     expect(result.searchName).toContain("razer");
   });
 
+  it("recognises DESSINI — production bug fix (task Part B): a giant Shopee SEO title used to yield LOW confidence, null brand, and skip the market-benchmark pipeline entirely because 'dessini' was missing from the known-brand list", () => {
+    const result = extractShopeeProductIdentity(
+      "DESSINI ITALY Auto Ignition Dual Fuel Gas Cooker Butane Propane LPG Hob Burner Cooktop Tabletop Portable Picnic Stove"
+    );
+
+    expect(result.brand).toBe("dessini");
+    expect(result.confidence).not.toBe("LOW");
+  });
+
   it("stops the model at the first marketing noise word", () => {
     const result = extractShopeeProductIdentity("Logitech G102 Lightsync Gaming Mouse Original 100% Authentic Malaysia");
 
@@ -33,15 +42,25 @@ describe("extractShopeeProductIdentity", () => {
     expect(result.variant).toBe("black");
   });
 
-  it("returns LOW confidence with null brand/model when no known brand is found", () => {
+  it("returns LOW confidence with null brand/model when no known brand is found, and is NOT discovery-eligible for a purely descriptive/generic title", () => {
     const result = extractShopeeProductIdentity("Wireless Gaming Headset with Mic Noise Cancelling");
 
-    expect(result).toEqual({ brand: null, model: null, variant: null, searchName: "", confidence: "LOW" });
+    expect(result).toEqual({
+      brand: null,
+      model: null,
+      variant: null,
+      searchName: "",
+      confidence: "LOW",
+      discoveryEligible: false,
+      possibleBrand: null,
+      possibleModel: null,
+    });
   });
 
   it("returns LOW confidence for a blank title", () => {
     expect(extractShopeeProductIdentity("").confidence).toBe("LOW");
     expect(extractShopeeProductIdentity("   ").confidence).toBe("LOW");
+    expect(extractShopeeProductIdentity("").discoveryEligible).toBe(false);
   });
 
   it("never invents a brand/model that isn't in the title", () => {
@@ -55,5 +74,64 @@ describe("extractShopeeProductIdentity", () => {
     const result = extractShopeeProductIdentity("Sony WH one two three four five six seven eight nine ten");
 
     expect(result.model?.split(/\s+/).length).toBeLessThanOrEqual(6);
+  });
+});
+
+describe("extractShopeeProductIdentity — discoveryEligible/possibleBrand (production bug fix: 'KNOWN_BRANDS must not become a whitelist for market discovery')", () => {
+  it("A: a known-brand title is ALWAYS discovery-eligible, with possibleBrand left null (the real, curated brand already fills that role)", () => {
+    const result = extractShopeeProductIdentity("Razer BlackShark V2 X Gaming Headset");
+
+    expect(result.discoveryEligible).toBe(true);
+    expect(result.possibleBrand).toBeNull();
+  });
+
+  it("B: NOVATEQ — a completely fictional, unlisted brand — with a distinctive title is discovery-eligible even though confidence stays LOW", () => {
+    const result = extractShopeeProductIdentity("NOVATEQ X500 Portable Air Cooler 5L");
+
+    expect(result.brand).toBeNull();
+    expect(result.confidence).toBe("LOW");
+    expect(result.discoveryEligible).toBe(true);
+    expect(result.possibleBrand).toBe("NOVATEQ");
+    expect(result.possibleModel).toContain("X500");
+    expect(result.possibleModel).toContain("Cooler");
+  });
+
+  it("B2: an unlisted, DESSINI-shaped title (leading ALL-CAPS brand-like token + model number) is discovery-eligible", () => {
+    const result = extractShopeeProductIdentity("ZORVEX Dual Fuel Gas Cooker DS-G01");
+
+    expect(result.brand).toBeNull();
+    expect(result.discoveryEligible).toBe(true);
+    expect(result.possibleBrand).toBe("ZORVEX");
+  });
+
+  it("B3: ACME Turbo Blender 2L 1200W — leading brand-like token plus capacity/spec tokens", () => {
+    const result = extractShopeeProductIdentity("ACME Turbo Blender 2L 1200W");
+
+    expect(result.discoveryEligible).toBe(true);
+    expect(result.possibleBrand).toBe("ACME");
+  });
+
+  it("B4: XYZ X200 Wireless Headphones — leading brand-like token plus a model-like token", () => {
+    const result = extractShopeeProductIdentity("XYZ X200 Wireless Headphones");
+
+    expect(result.discoveryEligible).toBe(true);
+    expect(result.possibleBrand).toBe("XYZ");
+  });
+
+  it("C: purely generic marketing titles are NOT discovery-eligible — never wastes a Tavily call on 'Special Offer'/'Best Product'/'New Arrival'", () => {
+    expect(extractShopeeProductIdentity("Special Offer").discoveryEligible).toBe(false);
+    expect(extractShopeeProductIdentity("Best Product").discoveryEligible).toBe(false);
+    expect(extractShopeeProductIdentity("New Arrival").discoveryEligible).toBe(false);
+  });
+
+  it("possibleBrand is null whenever discoveryEligible is false", () => {
+    expect(extractShopeeProductIdentity("Special Offer").possibleBrand).toBeNull();
+  });
+
+  it("does not mistake a generic acronym ('USB') or a bare length token ('1m') for a brand/model signal — a truly commodity title stays ineligible", () => {
+    const result = extractShopeeProductIdentity("Generic USB Cable 1m");
+
+    expect(result.discoveryEligible).toBe(false);
+    expect(result.possibleBrand).toBeNull();
   });
 });

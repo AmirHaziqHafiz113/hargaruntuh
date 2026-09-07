@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { buildTavilySearchQueries, createTavilyRetailUrlDiscoveryProvider, MAX_TAVILY_CANDIDATE_PAGE_FETCHES, MAX_TAVILY_SEARCHES } from "./tavily-retail-url-discovery";
+import {
+  buildCompactProductPhrase,
+  buildTavilySearchQueries,
+  createTavilyRetailUrlDiscoveryProvider,
+  MAX_TAVILY_CANDIDATE_PAGE_FETCHES,
+  MAX_TAVILY_SEARCHES,
+} from "./tavily-retail-url-discovery";
 import type { SearchTavilyWebInput, TavilySearchResult } from "./client";
 import type { RetailUrlDiscoveryQuery } from "../retail-url-discovery-types";
 
@@ -38,6 +44,38 @@ describe("buildTavilySearchQueries", () => {
 
   it("returns no queries at all when brand/model/searchName yield nothing usable", () => {
     expect(buildTavilySearchQueries({ brand: null, model: null, searchName: "" })).toEqual([]);
+  });
+});
+
+describe("buildCompactProductPhrase — production bug fix (task Part B section 11: 'do not send the giant Shopee SEO title to Tavily')", () => {
+  it("filters common origin/marketing noise words out of the model text", () => {
+    const phrase = buildCompactProductPhrase({
+      brand: "dessini",
+      model: "ITALY Auto Ignition Dual Fuel Gas",
+      searchName: "dessini italy auto ignition dual fuel gas",
+    });
+
+    expect(phrase.toLowerCase()).not.toContain("italy");
+    expect(phrase.toLowerCase()).toContain("dessini");
+  });
+
+  it("caps the model portion to a short, bounded number of tokens — never the full noisy tail", () => {
+    const phrase = buildCompactProductPhrase({
+      brand: "dessini",
+      model: "Auto Ignition Dual Fuel Gas Cooker Butane Propane LPG Hob Burner",
+      searchName: "dessini",
+    });
+
+    // brand + at most 4 model tokens.
+    expect(phrase.split(/\s+/).length).toBeLessThanOrEqual(5);
+  });
+
+  it("falls back to searchName when brand/model are both absent", () => {
+    expect(buildCompactProductPhrase({ brand: null, model: null, searchName: "generic product" })).toBe("generic product");
+  });
+
+  it("leaves a short, already-compact model untouched (Razer example)", () => {
+    expect(buildCompactProductPhrase({ brand: "razer", model: "barracuda x", searchName: "razer barracuda x" })).toBe("razer barracuda x");
   });
 });
 

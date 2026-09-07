@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 
+import { extractShopeeProductIdentity } from "../product-identity";
 import { computeMarketBenchmark } from "./benchmark";
 import { createMalaysiaRetailBenchmarkProvider } from "./retail-benchmark-provider";
 import { matchRetailCandidate, type RetailMatchDecision } from "./retail-matching";
@@ -227,6 +228,287 @@ function makeFetchCandidatePage(
     };
   };
 }
+
+describe("createMalaysiaRetailBenchmarkProvider — discovery summary diagnostics (task Part B section 10)", () => {
+  function captureDiscoverySummaryLogs(): { logs: unknown[][]; restore: () => void } {
+    const logs: unknown[][] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      if (args[0] === "[shopee-market-discovery]") {
+        logs.push(args);
+      }
+    });
+
+    return { logs, restore: () => spy.mockRestore() };
+  }
+
+  it("logs an ACCEPTED discovery summary with the compact query identity when a candidate is accepted", async () => {
+    const url = "https://machines.com.my/razer-barracuda-x";
+    const capture = captureDiscoverySummaryLogs();
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([discoveredUrl(url)]),
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 319 }),
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(["machines.com.my"]),
+    });
+
+    await provider.fetchObservations(RAZER_QUERY);
+    capture.restore();
+
+    // Query #1's own summary (query #2 also runs since a single observation
+    // never reaches MIN_CREDIBLE_OBSERVATIONS — this test only asserts
+    // query #1's summary, the one where the candidate was actually
+    // accepted).
+    const [, summary] = capture.logs[0] as [string, Record<string, unknown>];
+
+    expect(summary.query).toBe("razer barracuda x");
+    expect(summary.provider).toBe("tavily");
+    expect(summary.resultCount).toBe(1);
+    expect(summary.acceptedCandidateCount).toBe(1);
+    expect(summary.finalObservationCount).toBe(1);
+    expect(summary.finalReason).toBe("ACCEPTED");
+  });
+
+  it("logs DOMAIN_FILTERED when Tavily's own query returns zero usable candidates", async () => {
+    const capture = captureDiscoverySummaryLogs();
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([]),
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    await provider.fetchObservations(RAZER_QUERY);
+    capture.restore();
+
+    // Two calls (query #1 and #2), both DOMAIN_FILTERED — Tavily itself found nothing.
+    expect(capture.logs.length).toBeGreaterThan(0);
+    for (const [, summary] of capture.logs as [string, Record<string, unknown>][]) {
+      expect(summary.finalReason).toBe("DOMAIN_FILTERED");
+      expect(summary.acceptedCandidateCount).toBe(0);
+    }
+  });
+
+  it("logs PRICE_EXTRACTION_FAILED when every discovered candidate fails page extraction", async () => {
+    const url = "https://machines.com.my/razer-barracuda-x";
+    const capture = captureDiscoverySummaryLogs();
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([discoveredUrl(url)]),
+      fetchCandidatePage: async (): Promise<FetchRetailProductResult> => ({ ok: false, reason: "no_price" }),
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    await provider.fetchObservations(RAZER_QUERY);
+    capture.restore();
+
+    const firstQuerySummary = capture.logs[0][1] as Record<string, unknown>;
+
+    expect(firstQuerySummary.rejectedCandidateCount).toBe(1);
+    expect(firstQuerySummary.finalReason).toBe("PRICE_EXTRACTION_FAILED");
+  });
+
+  it("never logs the full discovered URL, a Tavily snippet, or an API key — query stays the short compact identity only", async () => {
+    const url = "https://machines.com.my/razer-barracuda-x?utm_source=tavily&secret=abc123";
+    const capture = captureDiscoverySummaryLogs();
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([discoveredUrl(url, "Razer Barracuda X - RM999 Best Price Today!")]),
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 319 }),
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(["machines.com.my"]),
+    });
+
+    await provider.fetchObservations(RAZER_QUERY);
+    capture.restore();
+
+    const loggedText = JSON.stringify(capture.logs);
+
+    expect(loggedText).not.toContain("utm_source");
+    expect(loggedText).not.toContain("secret=abc123");
+    expect(loggedText).not.toContain("RM999");
+  });
+});
+
+const NOVATEQ_QUERY: MarketPriceQuery = {
+  brand: null,
+  model: null,
+  possibleBrand: "NOVATEQ",
+  possibleModel: "X500 Portable Air Cooler 5L",
+  shopeeTitle: "NOVATEQ X500 Portable Air Cooler 5L",
+};
+
+const GENERIC_QUERY: MarketPriceQuery = {
+  brand: null,
+  model: null,
+  possibleBrand: null,
+  possibleModel: null,
+  shopeeTitle: "Special Offer",
+};
+
+function rejectMatcher() {
+  return async (): Promise<RetailMatchDecision> => ({
+    accepted: false,
+    identityConfidence: "LOW",
+    aiOutcome: "NOT_USED",
+    reason: "test rejection",
+  });
+}
+
+describe("createMalaysiaRetailBenchmarkProvider — unknown-brand discovery eligibility (production bug fix: task section 7 A-G)", () => {
+  it("A: a KNOWN brand still runs discovery exactly as before", async () => {
+    const url = "https://machines.com.my/razer-barracuda-x";
+    const discoverCandidateUrls = vi.fn(async () => ({ candidates: [discoveredUrl(url)] }));
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: { providerName: "fake", discoverCandidateUrls },
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 319 }),
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(["machines.com.my"]),
+    });
+
+    const result = await provider.fetchObservations(RAZER_QUERY);
+
+    expect(discoverCandidateUrls).toHaveBeenCalled();
+    expect(result.observations).toHaveLength(1);
+  });
+
+  it("B: an UNKNOWN brand with a distinctive title/model still runs discovery (Tavily is actually queried) via possibleBrand/possibleModel", async () => {
+    const url = "https://coolers.com.my/novateq-x500";
+    const discoverCandidateUrls = vi.fn(async (_discoveryQuery: { brand: string | null; model: string | null }) => ({ candidates: [] }));
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: { providerName: "fake", discoverCandidateUrls },
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 199 }),
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    await provider.fetchObservations(NOVATEQ_QUERY);
+
+    expect(discoverCandidateUrls).toHaveBeenCalled();
+    // The compact query text is built from possibleBrand/possibleModel, not left blank.
+    const [firstCallQuery] = discoverCandidateUrls.mock.calls[0];
+
+    expect(firstCallQuery.brand).toBe("NOVATEQ");
+  });
+
+  it("C: an UNKNOWN brand with a generic title (no possibleBrand at all) never wastes a Tavily call", async () => {
+    const discoverCandidateUrls = vi.fn(async () => ({ candidates: [] }));
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: { providerName: "fake", discoverCandidateUrls },
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    await provider.fetchObservations(GENERIC_QUERY);
+
+    expect(discoverCandidateUrls).not.toHaveBeenCalled();
+  });
+
+  it("D: an unknown-brand candidate that is actually a DIFFERENT product is rejected — strict matching is never weakened", async () => {
+    const url = "https://coolers.com.my/some-other-cooler";
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([discoveredUrl(url, "Some Other Brand Air Cooler 10L")]),
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 89 }, { [url]: "Some Other Brand Air Cooler 10L" }),
+      matchCandidate: rejectMatcher(),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    const result = await provider.fetchObservations(NOVATEQ_QUERY);
+
+    expect(result.observations).toHaveLength(0);
+  });
+
+  it("E: an unknown-brand candidate that IS the exact same product is accepted after existing strict matching", async () => {
+    const url = "https://coolers.com.my/novateq-x500";
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([discoveredUrl(url, "NOVATEQ X500 Portable Air Cooler 5L")]),
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 199 }, { [url]: "NOVATEQ X500 Portable Air Cooler 5L" }),
+      matchCandidate: acceptAllMatcher("HIGH"),
+      // Known/onboarded retailer — isolates THIS test to unknown-BRAND
+      // discovery specifically, without also depending on
+      // unknown-retailer-verification.ts's separate (unchanged) URL-shape
+      // heuristics.
+      listKnownRetailerHostnames: async () => new Set(["coolers.com.my"]),
+    });
+
+    const result = await provider.fetchObservations(NOVATEQ_QUERY);
+
+    expect(result.observations).toHaveLength(1);
+    expect(result.observations[0].price).toBe(199);
+  });
+
+  it("F: Tavily query limits are unchanged — an unknown-brand query never exceeds MAX_TAVILY_SEARCHES (2) discovery calls", async () => {
+    const discoverCandidateUrls = vi.fn(async () => ({ candidates: [] }));
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: { providerName: "fake", discoverCandidateUrls },
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    await provider.fetchObservations(NOVATEQ_QUERY);
+
+    expect(discoverCandidateUrls.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("G: the DESSINI fixture (a KNOWN brand, kept in KNOWN_BRANDS) still reaches market discovery end-to-end", async () => {
+    const identity = extractShopeeProductIdentity(
+      "DESSINI ITALY Auto Ignition Dual Fuel Gas Cooker Butane Propane LPG Hob Burner Cooktop Tabletop Portable Picnic Stove"
+    );
+
+    expect(identity.brand).toBe("dessini");
+    expect(identity.confidence).not.toBe("LOW");
+
+    const url = "https://dessini.com.my/dual-fuel-gas-cooker";
+    const discoverCandidateUrls = vi.fn(async () => ({ candidates: [discoveredUrl(url, "DESSINI Dual Fuel Gas Cooker")] }));
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: { providerName: "fake", discoverCandidateUrls },
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 519 }, { [url]: "DESSINI Dual Fuel Gas Cooker" }),
+      matchCandidate: acceptAllMatcher(),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    const result = await provider.fetchObservations({
+      brand: identity.brand,
+      model: identity.model,
+      possibleBrand: identity.possibleBrand,
+      possibleModel: identity.possibleModel,
+      shopeeTitle: "DESSINI ITALY Auto Ignition Dual Fuel Gas Cooker Butane Propane LPG Hob Burner Cooktop Tabletop Portable Picnic Stove",
+    });
+
+    expect(discoverCandidateUrls).toHaveBeenCalled();
+    expect(result.observations).toHaveLength(1);
+  });
+});
 
 describe("createMalaysiaRetailBenchmarkProvider — broad web-discovery stage", () => {
   // Test E: a search snippet's RM price is NEVER used as evidence — only the fetched/extracted page's own price becomes the observation.

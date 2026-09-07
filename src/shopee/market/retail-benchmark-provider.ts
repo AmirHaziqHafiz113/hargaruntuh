@@ -38,9 +38,15 @@ import type { FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
 
 import { classifyRetailDomainCredibility } from "./retail-discovery/domain-credibility";
-import { logAcceptedObservation, logCandidateOutcome, type CandidateRejectionReason } from "./retail-discovery/diagnostics";
+import {
+  logAcceptedObservation,
+  logCandidateOutcome,
+  logMarketDiscoverySummary,
+  toDiscoveryFinalReason,
+  type CandidateRejectionReason,
+} from "./retail-discovery/diagnostics";
 import { verifyUnknownRetailerCandidate, type IdentityResolution } from "./retail-discovery/unknown-retailer-verification";
-import { createTavilyRetailUrlDiscoveryProvider } from "./tavily/tavily-retail-url-discovery";
+import { buildCompactProductPhrase, createTavilyRetailUrlDiscoveryProvider } from "./tavily/tavily-retail-url-discovery";
 import { fetchExistingCheapskitMarketObservations } from "./existing-data-provider";
 import { listActiveRetailerSources, createOnDemandRetailAcquisitionProvider } from "./on-demand-retail-acquisition";
 import { matchRetailCandidate } from "./retail-matching";
@@ -151,20 +157,46 @@ function identityResolutionFromDecision(decision: Awaited<ReturnType<typeof matc
   return decision.identityConfidence === "HIGH" ? "DETERMINISTIC_HIGH" : "AI_CONFIRMED_SAME_PRODUCT";
 }
 
+export interface FetchAndAcceptSummary {
+  accepted: number;
+  rejected: number;
+  /** True when the shared fetch budget ran dry before every discovered URL could even be attempted — a distinct outcome from "every candidate was individually rejected" (task section 10: NETWORK_BUDGET_EXHAUSTED). */
+  budgetExhausted: boolean;
+  /** The most recent rejection reason seen this call, or null if nothing was ever rejected (e.g. discovered was empty, or everything was accepted). Feeds the coarser discovery-summary log's `finalReason` (see toDiscoveryFinalReason, diagnostics.ts). */
+  lastRejectionReason: CandidateRejectionReason | null;
+}
+
 /**
  * Fetches, matches, classifies, and (if it qualifies) accepts each
  * discovered URL in order — shared between the query #1 and query #2
  * stages below so the same rules apply identically to both (task: "Do not
  * duplicate benchmark logic" — this is the one place the fetch/verify/
- * classify/accept sequence lives, not two copies).
+ * classify/accept sequence lives, not two copies). Returns a summary the
+ * caller uses for the discovery-level diagnostic log (task Part B section
+ * 10) — never changes what gets accepted/rejected, purely observational.
  */
-async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate[], ctx: FetchAndAcceptContext): Promise<void> {
+async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate[], ctx: FetchAndAcceptContext): Promise<FetchAndAcceptSummary> {
+  let accepted = 0;
+  let rejected = 0;
+  let budgetExhausted = false;
+  let lastRejectionReason: CandidateRejectionReason | null = null;
+
+  function reject(reason: CandidateRejectionReason): void {
+    rejected += 1;
+    lastRejectionReason = reason;
+  }
+
   for (const discoveredUrl of discovered) {
     if (ctx.credibleCount() >= MIN_CREDIBLE_OBSERVATIONS) {
       break;
     }
 
-    if (ctx.existingUrls.has(discoveredUrl.url) || ctx.budget.remaining <= 0) {
+    if (ctx.existingUrls.has(discoveredUrl.url)) {
+      continue;
+    }
+
+    if (ctx.budget.remaining <= 0) {
+      budgetExhausted = true;
       continue;
     }
 
@@ -182,7 +214,10 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
     });
 
     if (!fetched.ok) {
-      logCandidateOutcome({ domain: discoveredUrl.domain, stage: ctx.stage, outcome: "rejected", reason: fetchFailureReasonCode(fetched.reason), pricePresent: false });
+      const reason = fetchFailureReasonCode(fetched.reason);
+
+      logCandidateOutcome({ domain: discoveredUrl.domain, stage: ctx.stage, outcome: "rejected", reason, pricePresent: false });
+      reject(reason);
       continue;
     }
 
@@ -209,6 +244,7 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
         pricePresent: true,
         availability: fetched.candidate.availability,
       });
+      reject(reason);
       continue;
     }
 
@@ -225,7 +261,10 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
       // RRP/SRP/MSRP, and this pipeline cannot currently distinguish the
       // two (see domain-credibility.ts's own doc) — officialRrp is
       // intentionally never populated from a discovered candidate, a
-      // documented limitation rather than a fabricated fact.
+      // documented limitation rather than a fabricated fact. The observation
+      // below is built from `fetched.candidate` — the page's OWN
+      // freshly-extracted current price, NEVER the Tavily search snippet
+      // (task Part B section 12: "do not trust Tavily snippet price").
       sourceType = "AUTHORIZED_RETAILER";
       identityResolution = identityResolutionFromDecision(decision);
     } else {
@@ -250,11 +289,13 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
       });
 
       if (!verification.qualifies) {
+        const reason = verification.reasonCode ?? "UNKNOWN_RETAILER_VERIFICATION_FAILED";
+
         logCandidateOutcome({
           domain: discoveredUrl.domain,
           stage: ctx.stage,
           outcome: "rejected",
-          reason: verification.reasonCode ?? "UNKNOWN_RETAILER_VERIFICATION_FAILED",
+          reason,
           identityConfidence: decision.identityConfidence,
           aiMatch: decision.aiOutcome,
           pageConfirmation: fetched.candidate.pageConfirmation,
@@ -262,6 +303,7 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
           availability: fetched.candidate.availability,
           credibility: "UNKNOWN_RETAILER",
         });
+        reject(reason);
         continue;
       }
 
@@ -274,6 +316,7 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
     if (observation) {
       ctx.observations.push(observation);
       ctx.existingUrls.add(observation.url);
+      accepted += 1;
 
       logCandidateOutcome({
         domain: discoveredUrl.domain,
@@ -287,17 +330,24 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
         credibility,
       });
       logAcceptedObservation({ domain: discoveredUrl.domain, sourceType, price: observation.price, identityResolution });
+    } else {
+      reject("EXTRACTION_FAILED");
     }
   }
+
+  return { accepted, rejected, budgetExhausted, lastRejectionReason };
 }
 
 /**
  * Creates the combined cache -> sitemap-acquisition -> Tavily-discovery
- * provider. `query.brand` and `query.model` must both be present for any
- * live stage to run at all — without them there is nothing concrete to
- * search for (the caller, market-qualify.ts, already never reaches this
- * provider at all when product-identity confidence is LOW, so this is only
- * ever a defensive guard, not the primary gate).
+ * provider. A live stage needs EITHER `query.brand` (curated, known-brand
+ * identity) OR `query.possibleBrand` (product-identity.ts's best-effort,
+ * discovery-eligible guess for an unrecognised brand — production bug fix:
+ * "KNOWN_BRANDS must not become a whitelist for market discovery") —
+ * without either, there is nothing concrete to search for at all. The
+ * caller (market-qualify.ts) already never reaches this provider when
+ * neither a known brand NOR discovery-eligibility applies, so the check
+ * here is only ever a defensive guard, not the primary gate.
  */
 export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProviderDependencies = {}): MalaysiaMarketPriceProvider {
   const fetchCached = deps.fetchCached ?? fetchExistingCheapskitMarketObservations;
@@ -322,17 +372,31 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
         return { observations };
       }
 
-      if (!query.brand || !query.model) {
+      // Production bug fix ("KNOWN_BRANDS must not become a whitelist for
+      // market discovery"): when the CURATED brand is unknown, fall back to
+      // `possibleBrand`/`possibleModel` — product-identity.ts's own
+      // best-effort, UNVERIFIED guess from the title's distinctive tokens,
+      // already gated upstream (market-qualify.ts) by
+      // `identity.discoveryEligible` so a genuinely generic title never
+      // reaches here at all. Using EITHER source uniformly below means
+      // buildCompactProductPhrase (tavily/tavily-retail-url-discovery.ts)
+      // and the on-demand acquisition provider need no changes of their
+      // own — they already just consume whatever `brand`/`model` this
+      // query carries, regardless of provenance.
+      const effectiveBrand = query.brand ?? query.possibleBrand ?? null;
+      const effectiveModel = query.model ?? query.possibleModel ?? null;
+
+      if (!effectiveBrand) {
         return { observations };
       }
 
       const acquisitionQuery: RetailAcquisitionQuery = {
-        brand: query.brand,
-        model: query.model,
+        brand: effectiveBrand,
+        model: effectiveModel,
         modelNumber: query.modelNumber ?? null,
         variant: query.variant ?? null,
         category: query.category ?? null,
-        searchName: `${query.brand} ${query.model}`.trim().toLowerCase(),
+        searchName: `${effectiveBrand} ${effectiveModel ?? ""}`.trim().toLowerCase(),
       };
 
       const shopeeTitle = query.shopeeTitle ?? acquisitionQuery.searchName;
@@ -381,7 +445,7 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
         matchCandidate,
         shopeeTitle,
         acquisitionQuery,
-        brand: query.brand,
+        brand: effectiveBrand,
         knownRetailerHostnames,
         budget,
         existingUrls,
@@ -389,10 +453,32 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
         credibleCount,
       };
 
+      // Logged once here rather than re-derived per query — the same short,
+      // compact identity phrase Tavily's own query text is built from (task
+      // Part B section 10: "query=<safe compact product identity>"), never
+      // the raw Shopee SEO title.
+      const compactQueryIdentity = buildCompactProductPhrase(acquisitionQuery);
+
       try {
         const firstQuery = (await urlDiscoveryProvider.discoverCandidateUrls(acquisitionQuery, { queryIndex: 1 })).candidates;
+        const summary = await fetchVerifyAndAcceptCandidates(firstQuery, { ...baseFetchContext, stage: "tavily_query_1" });
 
-        await fetchVerifyAndAcceptCandidates(firstQuery, { ...baseFetchContext, stage: "tavily_query_1" });
+        logMarketDiscoverySummary({
+          query: compactQueryIdentity,
+          provider: "tavily",
+          resultCount: firstQuery.length,
+          acceptedCandidateCount: summary.accepted,
+          rejectedCandidateCount: summary.rejected,
+          finalObservationCount: observations.length,
+          finalReason:
+            summary.accepted > 0
+              ? "ACCEPTED"
+              : summary.budgetExhausted
+                ? "NETWORK_BUDGET_EXHAUSTED"
+                : firstQuery.length === 0
+                  ? "DOMAIN_FILTERED"
+                  : toDiscoveryFinalReason(summary.lastRejectionReason),
+        });
       } catch (error) {
         console.error("[shopee-retail-benchmark] Tavily query #1 failed:", error);
       }
@@ -403,8 +489,24 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
 
       try {
         const secondQuery = (await urlDiscoveryProvider.discoverCandidateUrls(acquisitionQuery, { queryIndex: 2 })).candidates;
+        const summary = await fetchVerifyAndAcceptCandidates(secondQuery, { ...baseFetchContext, stage: "tavily_query_2" });
 
-        await fetchVerifyAndAcceptCandidates(secondQuery, { ...baseFetchContext, stage: "tavily_query_2" });
+        logMarketDiscoverySummary({
+          query: compactQueryIdentity,
+          provider: "tavily",
+          resultCount: secondQuery.length,
+          acceptedCandidateCount: summary.accepted,
+          rejectedCandidateCount: summary.rejected,
+          finalObservationCount: observations.length,
+          finalReason:
+            summary.accepted > 0
+              ? "ACCEPTED"
+              : summary.budgetExhausted
+                ? "NETWORK_BUDGET_EXHAUSTED"
+                : secondQuery.length === 0
+                  ? "DOMAIN_FILTERED"
+                  : toDiscoveryFinalReason(summary.lastRejectionReason),
+        });
       } catch (error) {
         console.error("[shopee-retail-benchmark] Tavily query #2 failed:", error);
       }

@@ -56,18 +56,74 @@ function tokenize(text: string): string[] {
 }
 
 /**
+ * Marketing/origin-claim words that are common right after a brand name in
+ * Malaysian marketplace titles ("DESSINI ITALY...", "XYZ KOREA...") but add
+ * no search value — a real retailer's own product-page title essentially
+ * never repeats a marketplace listing's full SEO tail, so including this
+ * kind of noise in the query text makes it LESS likely to match, not more
+ * (production bug fix, task Part B section 11: "do not send the giant
+ * Shopee SEO title to Tavily — use a deterministic compact identity").
+ * Deliberately scoped to QUERY CONSTRUCTION only, in this file — never
+ * touches product-identity.ts's own `model`/`confidence` extraction, which
+ * other callers (identity matching, admin diagnostics) still depend on
+ * unchanged.
+ */
+const QUERY_NOISE_WORDS = new Set([
+  "italy",
+  "korea",
+  "japan",
+  "germany",
+  "china",
+  "usa",
+  "original",
+  "originals",
+  "genuine",
+  "authentic",
+  "ready",
+  "stock",
+  "readystock",
+]);
+
+/** Kept small and conservative — a shorter, more distinctive phrase searches better than a longer, noisier one; see this module's own top-of-file compaction doc. */
+const MAX_COMPACT_QUERY_MODEL_TOKENS = 4;
+
+/**
+ * Builds a short, deterministic product phrase for the Tavily query text —
+ * `${brand} ${significant model tokens}`, filtered of common marketing/
+ * origin noise and capped to MAX_COMPACT_QUERY_MODEL_TOKENS words. Never the
+ * raw, full Shopee SEO title. Falls back to `query.searchName` when brand/
+ * model are both absent (matches buildTavilySearchQueries' own prior
+ * fallback). Exported so retail-benchmark-provider.ts's discovery
+ * diagnostics can log the EXACT compact identity a query was built from
+ * (task section 10: "query=<safe compact product identity>").
+ */
+export function buildCompactProductPhrase(query: RetailUrlDiscoveryQuery): string {
+  const brand = (query.brand ?? "").trim();
+  const modelTokens = (query.model ?? "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((token) => !QUERY_NOISE_WORDS.has(token.toLowerCase()))
+    .slice(0, MAX_COMPACT_QUERY_MODEL_TOKENS);
+
+  const compact = [brand, ...modelTokens].filter((part) => part.length > 0).join(" ").trim();
+
+  return compact.length > 0 ? compact : query.searchName.trim();
+}
+
+/**
  * Builds at most MAX_TAVILY_SEARCHES deterministic queries from already-known
  * product identity — never DeepSeek-generated (task: "Do not use DeepSeek to
  * generate search queries" / "Do not generate lots of variants"). A strong
  * model number is PREFERRED as the search term for BOTH queries when present
  * (task section 6: "For strong model number: prefer exact model number" —
- * e.g. `"WH-1000XM5" Malaysia price`), falling back to `${brand} ${model}`
- * otherwise. The literal word "Malaysia" always stays in the query text
- * itself (task section 7), independent of Tavily's own optional country
- * parameter.
+ * e.g. `"WH-1000XM5" Malaysia price`), falling back to the compact product
+ * phrase otherwise (task section 11 — never the raw, full Shopee title). The
+ * literal word "Malaysia" always stays in the query text itself (task
+ * section 7), independent of Tavily's own optional country parameter.
+ * MAX_TAVILY_SEARCHES itself is unchanged — still at most 2 searches total.
  */
 export function buildTavilySearchQueries(query: RetailUrlDiscoveryQuery): string[] {
-  const productName = `${query.brand ?? ""} ${query.model ?? ""}`.trim() || query.searchName.trim();
+  const productName = buildCompactProductPhrase(query);
 
   if (productName.length === 0) {
     return [];

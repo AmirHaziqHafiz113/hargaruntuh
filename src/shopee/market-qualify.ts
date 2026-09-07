@@ -64,10 +64,26 @@ export interface ShopeeMarketQualification {
  * Computes product identity + the Malaysia retail benchmark ONCE, and
  * decides the qualification reference price per this module's own
  * precedence doc above. Never throws — the underlying provider itself
- * fails open (see existing-data-provider.ts's own doc), and a LOW-confidence
- * identity short-circuits straight to MARKET_MATCH_UNCERTAIN without ever
- * querying anything (task: "If match confidence is not sufficient:
- * MARKET_MATCH_UNCERTAIN. Do not fabricate comparisons.").
+ * fails open (see existing-data-provider.ts's own doc).
+ *
+ * -----------------------------------------------------------------------------
+ * Discovery eligibility vs. identity confidence (production bug fix: "KNOWN_BRANDS
+ * must not become a whitelist for market discovery")
+ * -----------------------------------------------------------------------------
+ * A LOW-confidence identity used to short-circuit straight to
+ * MARKET_MATCH_UNCERTAIN unconditionally — meaning ANY product whose brand
+ * wasn't in the curated KNOWN_BRANDS list never got searched at all, no
+ * matter how distinctive its title otherwise was (the DESSINI production
+ * incident). The gate below now only skips discovery when the identity is
+ * BOTH low-confidence AND not discovery-eligible
+ * (`identity.discoveryEligible`, product-identity.ts's own separate,
+ * cheaper "is there enough distinctive content to search for at all"
+ * assessment — never a claim of real identity confidence). `confidence`
+ * itself is UNCHANGED here and still stays LOW for an unrecognised brand;
+ * only whether the (bounded, still-strictly-verified) discovery stage runs
+ * at all has changed. Final evidence acceptance is untouched — it still
+ * runs through retail-matching.ts's own strict deterministic+AI pipeline
+ * (task: "Broad discovery does NOT weaken evidence acceptance").
  */
 export async function qualifyShopeeDealAgainstMarket(
   input: QualifyShopeeDealInput,
@@ -78,7 +94,7 @@ export async function qualifyShopeeDealAgainstMarket(
   const fetchObservations = options.fetchMarketObservations ?? createMalaysiaRetailBenchmarkProvider().fetchObservations;
 
   const marketEvidence =
-    identity.confidence === "LOW"
+    identity.confidence === "LOW" && !identity.discoveryEligible
       ? MARKET_MATCH_UNCERTAIN_RESULT
       : computeMarketBenchmark(
           (
@@ -87,6 +103,8 @@ export async function qualifyShopeeDealAgainstMarket(
               model: identity.model,
               variant: identity.variant,
               shopeeTitle: input.productTitle,
+              possibleBrand: identity.possibleBrand,
+              possibleModel: identity.possibleModel,
             })
           ).observations
         );

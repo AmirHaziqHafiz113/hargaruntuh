@@ -10,13 +10,21 @@ let registerRecheckAlarm;
 let chromeMock;
 let sessionStorage;
 let localStorage;
+let freshTabIdCounter;
 
-/** Default: the admin tab lives in window 1; the first worker window created gets id 5001 with a single tab id 555. */
+function nextFreshTabId() {
+  freshTabIdCounter += 1;
+
+  return freshTabIdCounter;
+}
+
+/** Default: the admin tab lives in window 1; the first worker window created gets id 5001 with a single (first-item) tab id 555. Subsequent chrome.tabs.create() calls return 556, 557, ... unless a test overrides them. */
 async function loadBackground() {
   vi.resetModules();
 
   sessionStorage = {};
   localStorage = {};
+  freshTabIdCounter = 555;
 
   chromeMock = {
     storage: {
@@ -38,6 +46,10 @@ async function loadBackground() {
     },
     tabs: {
       get: vi.fn(async (tabId) => ({ id: tabId, windowId: 1 })),
+      // Each fresh capture tab (task Part A: "fresh tab per item") gets a
+      // distinct, monotonically increasing id by default — mirrors real
+      // Chrome, and lets tests assert 3 different tabIds across 3 items.
+      create: vi.fn(async () => ({ id: nextFreshTabId() })),
       update: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
       sendMessage: vi.fn(async () => undefined),
@@ -242,7 +254,7 @@ describe("handleCaptureStart — dedicated worker window (task Issue 1)", () => 
     expect(chromeMock.windows.update).toHaveBeenCalledWith(42, { focused: true });
   });
 
-  it("C: a second item in the same batch REUSES the existing worker tab (chrome.tabs.update) instead of creating a second window", async () => {
+  it("C: a second item in the same batch gets a completely FRESH tab (chrome.tabs.create) inside the SAME worker window — never chrome.tabs.update, never a second window", async () => {
     await handleCaptureStart(
       { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/first" },
       makeSender(1),
@@ -257,8 +269,82 @@ describe("handleCaptureStart — dedicated worker window (task Issue 1)", () => 
     );
 
     expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
-    expect(chromeMock.tabs.update).toHaveBeenCalledWith(555, { url: "https://s.shopee.com.my/second" });
-    expect(sessionStorage.cheapskitShopeeCaptures.cap2.shopeeTabId).toBe(555);
+    expect(chromeMock.tabs.update).not.toHaveBeenCalled();
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ windowId: 5001, url: "https://s.shopee.com.my/second", active: true });
+    // A genuinely NEW tab id — never the first item's tab id 555.
+    expect(sessionStorage.cheapskitShopeeCaptures.cap2.shopeeTabId).toBe(556);
+    expect(sessionStorage.cheapskitShopeeCaptures.cap2.shopeeTabId).not.toBe(555);
+  });
+
+  it("closes the PREVIOUS item's tab only AFTER the next item's fresh tab is created — never leaving the worker window with zero tabs", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/first" },
+      makeSender(1),
+      vi.fn()
+    );
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
+
+    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
+
+    await handleCaptureStart(
+      { captureId: "cap2", shopId: "789", itemId: "012", affiliateUrl: "https://s.shopee.com.my/second" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const createOrder = chromeMock.tabs.create.mock.invocationCallOrder[0];
+    const removeOrder = chromeMock.tabs.remove.mock.invocationCallOrder[0];
+
+    expect(createOrder).toBeLessThan(removeOrder);
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(555);
+  });
+
+  it("3 items in one batch produce 3 completely distinct tabIds, all inside the ONE worker window", async () => {
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
+
+    await handleCaptureStart({ captureId: "cap2", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b" }, makeSender(1), vi.fn());
+    await handleCaptureResult({ captureId: "cap2", status: "ok", facts: {} }, makeSender(556), vi.fn());
+
+    await handleCaptureStart({ captureId: "cap3", shopId: "3", itemId: "3", affiliateUrl: "https://s.shopee.com.my/c" }, makeSender(1), vi.fn());
+
+    const tabIds = [
+      sessionStorage.cheapskitShopeeCaptures.cap3.shopeeTabId,
+      556,
+      555,
+    ];
+
+    expect(new Set(tabIds).size).toBe(3);
+    expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
+    expect(chromeMock.tabs.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("task section 9 (2nd regression test): item 2 times out on a fresh tab, then an automatic retry gets ANOTHER brand-new tab for the SAME affiliate URL — never reuses the timed-out tab", async () => {
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
+
+    // Item 2, first attempt: gets tab B (556), then times out (admin's
+    // RESULT_TIMEOUT_MS backstop fires -> CAPTURE_ABORT).
+    await handleCaptureStart({ captureId: "cap2-attempt1", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b" }, makeSender(1), vi.fn());
+    expect(sessionStorage.cheapskitShopeeCaptures["cap2-attempt1"].shopeeTabId).toBe(556);
+
+    await handleCaptureAbort({ captureId: "cap2-attempt1" }, makeSender(1), vi.fn());
+
+    // Automatic retry (task section 5/7): a brand-new captureId, same
+    // affiliate URL — must get a THIRD, brand-new tab (never tab B again).
+    await handleCaptureStart({ captureId: "cap2-attempt2", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b" }, makeSender(1), vi.fn());
+
+    const retryTabId = sessionStorage.cheapskitShopeeCaptures["cap2-attempt2"].shopeeTabId;
+
+    expect(retryTabId).toBe(557);
+    expect(retryTabId).not.toBe(556);
+    expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
+    // Tab B (556) is closed once the retry's fresh tab exists.
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(556);
+
+    await handleCaptureResult({ captureId: "cap2-attempt2", status: "ok", facts: {} }, makeSender(557), vi.fn());
+
+    expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap2-attempt2");
   });
 
   it("D: if the worker window was closed externally, the next item creates a FRESH worker window rather than reusing the stale one", async () => {
