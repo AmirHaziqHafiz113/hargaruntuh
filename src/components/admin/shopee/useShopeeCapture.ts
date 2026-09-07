@@ -46,6 +46,72 @@ const ACK_TIMEOUT_MS = 1800;
  */
 export const RESULT_TIMEOUT_MS = 52_000;
 
+/** How long to wait for a PONG before concluding the extension isn't connected — deliberately short; this is a presence check, not a capture. */
+const PING_TIMEOUT_MS = 1500;
+
+/**
+ * Whether `data` is a valid PONG answering `expectedPingId` — pulled out as
+ * a pure predicate (no `window`/event access at all) so this matching
+ * logic is directly unit-testable with plain objects. jsdom's `postMessage`
+ * does not populate `event.source`/`event.origin` for same-window dispatch
+ * (a known jsdom limitation, confirmed against this project's jsdom
+ * version — not a gap in the real check below, which real Chrome populates
+ * correctly), so the full round-trip is verified manually against a real
+ * browser rather than simulated end-to-end in this test suite; this
+ * predicate is what a test CAN exercise deterministically.
+ */
+export function isReadyPongMessage(data: unknown, expectedPingId: string): boolean {
+  const message = data as { source?: unknown; type?: unknown; pingId?: unknown } | null;
+
+  return Boolean(
+    message && message.source === EXTENSION_MESSAGE_SOURCE && message.type === "CHEAPSKIT_SHOPEE_PONG" && message.pingId === expectedPingId
+  );
+}
+
+/**
+ * Extension readiness handshake (production bug fix, task section 2): a
+ * cheap presence check, answerable by content/admin-bridge.js the instant
+ * it's injected — it never touches background.js or opens any tab. Used
+ * BEFORE the queue creates any items, so 50 links are never queued only to
+ * silently sit there if the extension isn't actually connected.
+ *
+ * A plain, framework-free async function (not a hook) — deliberately
+ * callable from shopee-queue-controller.ts, which has zero React
+ * dependency itself, exactly like startCapture's own message-passing
+ * pattern but without needing component state.
+ */
+export function checkShopeeExtensionReady(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const pingId = crypto.randomUUID();
+    let settled = false;
+
+    function finish(ready: boolean) {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      window.removeEventListener("message", handleMessage);
+      resolve(ready);
+    }
+
+    function handleMessage(event: MessageEvent) {
+      if (event.source !== window || event.origin !== window.location.origin) {
+        return;
+      }
+
+      if (isReadyPongMessage(event.data, pingId)) {
+        finish(true);
+      }
+    }
+
+    window.addEventListener("message", handleMessage);
+    window.postMessage({ source: PAGE_MESSAGE_SOURCE, type: "CHEAPSKIT_SHOPEE_PING", pingId }, window.location.origin);
+
+    setTimeout(() => finish(false), PING_TIMEOUT_MS);
+  });
+}
+
 export interface CapturedShopeePriceBreakdown {
   originalPrice?: unknown;
   productDiscount?: unknown;

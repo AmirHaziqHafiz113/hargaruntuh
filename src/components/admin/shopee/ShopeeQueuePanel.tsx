@@ -1,116 +1,124 @@
 "use client";
 
 /**
- * Bulk Shopee affiliate-link queue UI (task Part A). Sits ALONGSIDE the
- * existing single-link ShopeeIntakeForm, never replaces it — reuses the
- * exact same pipeline through useShopeeQueue.ts, which is the only place
- * any decision logic lives; this component is display + input only.
+ * Shopee Bulk Intake — the PRIMARY Shopee admin workflow (task: "make bulk
+ * intake the primary Shopee UI," "extremely simple: paste links -> process
+ * -> Cheapskit grabs them all -> done"). One textarea, one button, current
+ * progress, results. All actual decision/control logic lives in
+ * useShopeeQueue.ts / shopee-queue-controller.ts — this component only
+ * translates that state into the simplified user-facing vocabulary (task
+ * section 3: WAITING/WORKING/DONE/SKIPPED/FAILED) and renders it.
  */
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import { formatPrice } from "@/lib/format";
 
-import { MAX_QUEUE_ITEMS, useShopeeQueue, type ShopeeQueueItem, type ShopeeQueueItemStatus } from "./useShopeeQueue";
+import { parseQueueInput, useShopeeQueue } from "./useShopeeQueue";
+import type { ShopeeQueueItem, ShopeeQueueItemStatus } from "./useShopeeQueue";
 
-const STATUS_LABEL: Record<ShopeeQueueItemStatus, string> = {
-  PENDING: "Pending",
-  RESOLVING: "Resolving…",
-  CAPTURING: "Capturing Shopee price…",
-  ANALYZING: "Judging deal…",
-  PUBLISHED: "Published",
-  REJECTED: "Rejected",
-  FAILED: "Failed",
-  LOGIN_REQUIRED: "Needs attention",
-  DUPLICATE: "Duplicate",
+type UserFacingStatus = "WAITING" | "WORKING" | "DONE" | "SKIPPED" | "FAILED";
+
+/** Hides internal engineering states from the primary UI (task section 3) — RESOLVING/CAPTURING/ANALYZING all just read as WORKING to the user. */
+const USER_STATUS: Record<ShopeeQueueItemStatus, UserFacingStatus> = {
+  PENDING: "WAITING",
+  RESOLVING: "WORKING",
+  CAPTURING: "WORKING",
+  ANALYZING: "WORKING",
+  PUBLISHED: "DONE",
+  REJECTED: "SKIPPED",
+  DUPLICATE: "SKIPPED",
+  FAILED: "FAILED",
+  LOGIN_REQUIRED: "FAILED",
 };
 
-const STATUS_TONE: Record<ShopeeQueueItemStatus, BadgeTone> = {
-  PENDING: "neutral",
-  RESOLVING: "info",
-  CAPTURING: "info",
-  ANALYZING: "info",
-  PUBLISHED: "save",
-  REJECTED: "warn",
+const USER_STATUS_TONE: Record<UserFacingStatus, BadgeTone> = {
+  WAITING: "neutral",
+  WORKING: "info",
+  DONE: "save",
+  SKIPPED: "neutral",
   FAILED: "danger",
-  LOGIN_REQUIRED: "danger",
-  DUPLICATE: "neutral",
 };
 
-/** Short, safe display for a long affiliate link — host + a truncated path, never the full tracking query string sprawled across the table. */
-function shortLinkDisplay(affiliateUrl: string): string {
-  try {
-    const url = new URL(affiliateUrl);
-    const path = url.pathname.length > 24 ? `${url.pathname.slice(0, 24)}…` : url.pathname;
+/** The single current-phase line shown while an item is WORKING (task: "Opening Shopee... / Reading live product... / Comparing Malaysia prices... / Judging deal..."). */
+const PHASE_TEXT: Partial<Record<ShopeeQueueItemStatus, string>> = {
+  RESOLVING: "Opening Shopee…",
+  CAPTURING: "Reading live product…",
+  ANALYZING: "Comparing Malaysia prices & judging deal…",
+};
 
-    return `${url.hostname}${path}`;
-  } catch {
-    return affiliateUrl.length > 40 ? `${affiliateUrl.slice(0, 40)}…` : affiliateUrl;
-  }
+const RETRYABLE_STATUSES: ShopeeQueueItemStatus[] = ["FAILED", "LOGIN_REQUIRED"];
+
+function isTerminal(status: ShopeeQueueItemStatus): boolean {
+  return status !== "PENDING" && status !== "RESOLVING" && status !== "CAPTURING" && status !== "ANALYZING";
 }
 
-function summarize(items: ShopeeQueueItem[]) {
-  const counts: Record<ShopeeQueueItemStatus, number> = {
-    PENDING: 0,
-    RESOLVING: 0,
-    CAPTURING: 0,
-    ANALYZING: 0,
-    PUBLISHED: 0,
-    REJECTED: 0,
-    FAILED: 0,
-    LOGIN_REQUIRED: 0,
-    DUPLICATE: 0,
-  };
-
-  for (const item of items) {
-    counts[item.status] += 1;
+function verdictLabel(item: ShopeeQueueItem): string {
+  if (item.status === "DUPLICATE") {
+    return "Duplicate of an earlier link";
   }
 
-  const processing = counts.RESOLVING + counts.CAPTURING + counts.ANALYZING;
+  if (!item.verdict) {
+    return "—";
+  }
 
-  return { total: items.length, pending: counts.PENDING, processing, ...counts };
+  return item.verdict.replaceAll("_", " ");
+}
+
+interface CompletionSummary {
+  total: number;
+  published: number;
+  rejected: number;
+  failed: number;
+}
+
+function summarize(items: ShopeeQueueItem[]): CompletionSummary {
+  return items.reduce(
+    (acc, item) => {
+      if (item.status === "PUBLISHED") acc.published += 1;
+      else if (item.status === "REJECTED" || item.status === "DUPLICATE") acc.rejected += 1;
+      else if (item.status === "FAILED" || item.status === "LOGIN_REQUIRED") acc.failed += 1;
+
+      return acc;
+    },
+    { total: items.length, published: 0, rejected: 0, failed: 0 }
+  );
 }
 
 export function ShopeeQueuePanel() {
   const queue = useShopeeQueue();
   const [rawInput, setRawInput] = useState("");
-  const [inputNotice, setInputNotice] = useState<string | null>(null);
-  const summary = summarize(queue.items);
+
+  const parsedCount = useMemo(() => parseQueueInput(rawInput).urls.length, [rawInput]);
+  const doneCount = queue.items.filter((item) => isTerminal(item.status)).length;
+  const allDone = queue.items.length > 0 && !queue.processing && doneCount === queue.items.length;
   const currentItem = queue.items.find((item) => item.id === queue.currentItemId) ?? null;
+  const summary = allDone ? summarize(queue.items) : null;
 
-  function handleProcessQueue() {
-    const parsed = queue.enqueue(rawInput);
+  const checking = queue.extensionStatus === "checking";
+  const buttonDisabled = queue.processing || checking || parsedCount === 0;
+  const buttonLabel = checking
+    ? "Checking extension…"
+    : queue.processing
+      ? `Processing ${doneCount} / ${queue.items.length}…`
+      : parsedCount > 0
+        ? `Process ${parsedCount} Link${parsedCount === 1 ? "" : "s"}`
+        : "Paste Shopee links to begin";
 
-    const notices: string[] = [];
+  async function handleProcess() {
+    const parsed = await queue.processLinks(rawInput);
 
-    if (parsed.duplicatesRemoved > 0) {
-      notices.push(`${parsed.duplicatesRemoved} duplicate link${parsed.duplicatesRemoved === 1 ? "" : "s"} removed`);
-    }
-
-    if (parsed.truncated) {
-      notices.push(`Only the first ${MAX_QUEUE_ITEMS} links were queued (limit reached)`);
-    }
-
-    setInputNotice(notices.length > 0 ? notices.join(" · ") : null);
-    setRawInput("");
-
+    // Only the INPUT box is cleared — the batch itself (queue.items) stays
+    // visible regardless, until the admin explicitly clears it (task
+    // section 10: "do not silently clear it").
     if (parsed.urls.length > 0) {
-      queue.start();
+      setRawInput("");
     }
   }
 
   return (
-    <div className="space-y-6 rounded-xl border border-line bg-surface p-5">
-      <div>
-        <h2 className="text-sm font-semibold text-ink-900">Bulk Queue</h2>
-        <p className="mt-1 text-xs text-ink-500">
-          Paste one Shopee affiliate link per line (up to {MAX_QUEUE_ITEMS}). Cheapskit processes them one at a time,
-          reusing the exact same analysis as the single-link form above. Queue progress lives only in this page — it is
-          lost if you navigate away or reload mid-batch.
-        </p>
-      </div>
-
+    <div className="space-y-5 rounded-xl border border-line bg-surface p-5">
       <div className="space-y-2">
         <textarea
           value={rawInput}
@@ -121,25 +129,29 @@ export function ShopeeQueuePanel() {
           className="w-full rounded-lg border border-line bg-canvas p-3 font-mono text-xs text-ink-900 placeholder:text-ink-400 focus:border-brand-500 focus:outline-none disabled:opacity-60"
         />
 
-        {inputNotice ? <p className="text-xs text-ink-500">{inputNotice}</p> : null}
+        {queue.extensionStatus === "NOT_CONNECTED" ? (
+          <p className="rounded-lg bg-danger-50 p-3 text-sm font-medium text-danger-700">
+            Cheapskit browser extension is not connected. Reload the extension and refresh this page.
+          </p>
+        ) : null}
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleProcessQueue}
-            disabled={queue.processing || rawInput.trim().length === 0}
+            onClick={() => void handleProcess()}
+            disabled={buttonDisabled}
             className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Process Queue
+            {buttonLabel}
           </button>
 
           {queue.processing && !queue.paused ? (
             <button
               type="button"
               onClick={queue.pause}
-              className="rounded-lg border border-line px-4 py-2 text-sm font-semibold text-ink-700 hover:bg-canvas"
+              className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-ink-500 hover:bg-canvas"
             >
-              Pause Queue
+              Pause
             </button>
           ) : null}
 
@@ -147,7 +159,7 @@ export function ShopeeQueuePanel() {
             <button
               type="button"
               onClick={queue.resume}
-              className="rounded-lg border border-line px-4 py-2 text-sm font-semibold text-ink-700 hover:bg-canvas"
+              className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-ink-700 hover:bg-canvas"
             >
               Resume
             </button>
@@ -157,7 +169,7 @@ export function ShopeeQueuePanel() {
             <button
               type="button"
               onClick={queue.reset}
-              className="rounded-lg border border-line px-4 py-2 text-sm font-semibold text-ink-500 hover:bg-canvas"
+              className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-ink-400 hover:bg-canvas"
             >
               Clear
             </button>
@@ -165,78 +177,74 @@ export function ShopeeQueuePanel() {
         </div>
       </div>
 
+      {currentItem ? (
+        <div className="rounded-lg border border-line bg-canvas p-3 text-sm">
+          <p className="font-semibold text-ink-900">
+            Working on {doneCount + 1} of {queue.items.length}
+          </p>
+          <p className="mt-1 text-ink-700">{currentItem.title ?? "Loading product…"}</p>
+          <p className="mt-1 text-xs text-ink-500">{PHASE_TEXT[currentItem.status] ?? "Working…"}</p>
+        </div>
+      ) : null}
+
+      {summary ? (
+        <div className="rounded-lg border border-line bg-canvas p-3 text-sm">
+          <p className="font-semibold text-ink-900">Completed</p>
+          <p className="mt-1 text-ink-700">
+            {summary.total} link{summary.total === 1 ? "" : "s"} processed — {summary.published} published,{" "}
+            {summary.rejected} rejected, {summary.failed} failed
+          </p>
+        </div>
+      ) : null}
+
       {queue.items.length > 0 ? (
-        <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            <SummaryStat label="Total" value={summary.total} />
-            <SummaryStat label="Pending" value={summary.pending} />
-            <SummaryStat label="Processing" value={summary.processing} />
-            <SummaryStat label="Published" value={summary.PUBLISHED} tone="save" />
-            <SummaryStat label="Rejected" value={summary.REJECTED} tone="warn" />
-            <SummaryStat label="Failed" value={summary.FAILED + summary.LOGIN_REQUIRED} tone="danger" />
-          </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-xs text-ink-500">
+                <th scope="col" className="py-2 pr-4 font-medium">Product</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Status</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Shopee Price</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Verdict</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Score</th>
+                <th scope="col" className="py-2 pr-4 font-medium" />
+              </tr>
+            </thead>
+            <tbody>
+              {queue.items.map((item) => {
+                const userStatus = USER_STATUS[item.status];
 
-          {currentItem ? (
-            <div className="rounded-lg border border-line bg-canvas p-3 text-xs">
-              <p className="font-semibold text-ink-900">
-                Processing {queue.items.filter((i) => i.status !== "PENDING").length} / {summary.total}
-              </p>
-              <p className="mt-1 text-ink-700">{currentItem.title ?? shortLinkDisplay(currentItem.affiliateUrl)}</p>
-              <p className="mt-1 text-ink-500">{STATUS_LABEL[currentItem.status]}</p>
-            </div>
-          ) : null}
-
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-left text-sm">
-              <thead>
-                <tr className="border-b border-line text-xs text-ink-500">
-                  <th scope="col" className="py-2 pr-4 font-medium">Product</th>
-                  <th scope="col" className="py-2 pr-4 font-medium">Link</th>
-                  <th scope="col" className="py-2 pr-4 font-medium">Status</th>
-                  <th scope="col" className="py-2 pr-4 font-medium">Price</th>
-                  <th scope="col" className="py-2 pr-4 font-medium">Verdict</th>
-                  <th scope="col" className="py-2 pr-4 font-medium">Note</th>
-                </tr>
-              </thead>
-              <tbody>
-                {queue.items.map((item) => (
+                return (
                   <tr key={item.id} className="border-b border-line/60 text-xs">
                     <td className="py-2 pr-4 text-ink-900">{item.title ?? "—"}</td>
-                    <td className="py-2 pr-4 font-mono text-ink-500">{shortLinkDisplay(item.affiliateUrl)}</td>
                     <td className="py-2 pr-4">
-                      <Badge tone={STATUS_TONE[item.status]}>{STATUS_LABEL[item.status]}</Badge>
+                      <Badge tone={USER_STATUS_TONE[userStatus]}>{userStatus}</Badge>
                     </td>
                     <td className="py-2 pr-4 tabular-nums text-ink-700">
                       {item.currentPrice !== undefined ? formatPrice(item.currentPrice) : "—"}
                     </td>
-                    <td className="py-2 pr-4 text-ink-700">
-                      {item.verdict ? `${item.verdict}${item.score !== undefined ? ` — ${item.score}/100` : ""}` : "—"}
-                    </td>
-                    <td className="py-2 pr-4 text-ink-500">
-                      {item.status === "DUPLICATE"
-                        ? "Same product as an earlier link in this batch"
-                        : item.retryCount > 0
-                          ? `Retried ${item.retryCount}x${item.error ? ` — ${item.error}` : ""}`
-                          : (item.error ?? "—")}
+                    <td className="py-2 pr-4 text-ink-700">{verdictLabel(item)}</td>
+                    <td className="py-2 pr-4 tabular-nums text-ink-700">{item.score ?? "—"}</td>
+                    <td className="py-2 pr-4">
+                      {RETRYABLE_STATUSES.includes(item.status) ? (
+                        <button
+                          type="button"
+                          onClick={() => queue.retryItem(item.id)}
+                          disabled={queue.processing}
+                          className="rounded-md border border-line px-2 py-1 text-xs font-semibold text-brand-600 hover:bg-canvas disabled:opacity-50"
+                        >
+                          Retry
+                        </button>
+                      ) : null}
+                      {item.error ? <p className="mt-1 max-w-xs text-[11px] text-ink-400">{item.error}</p> : null}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : null}
-    </div>
-  );
-}
-
-function SummaryStat({ label, value, tone }: { label: string; value: number; tone?: BadgeTone }) {
-  return (
-    <div className="rounded-lg border border-line bg-canvas p-3">
-      <p className="text-xs text-ink-500">{label}</p>
-      <p className={`mt-1 text-lg font-bold tabular-nums ${tone === "save" ? "text-save-600" : tone === "warn" ? "text-warn-600" : tone === "danger" ? "text-danger-600" : "text-ink-900"}`}>
-        {value}
-      </p>
     </div>
   );
 }

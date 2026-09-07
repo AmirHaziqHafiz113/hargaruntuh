@@ -56,6 +56,17 @@ window.addEventListener("message", (event) => {
     return;
   }
 
+  // Extension readiness handshake (production bug fix, task section 2) —
+  // answered the instant this script is injected, never touching
+  // background.js or opening any tab. Lets the admin page confirm the
+  // extension is connected BEFORE creating any queue items, rather than
+  // silently queuing links nothing can ever process.
+  if (data.type === "CHEAPSKIT_SHOPEE_PING") {
+    postToPage({ type: "CHEAPSKIT_SHOPEE_PONG", pingId: data.pingId });
+
+    return;
+  }
+
   if (data.type === "CHEAPSKIT_SHOPEE_CAPTURE_START") {
     const { captureId, shopId, itemId, affiliateUrl } = data;
 

@@ -14,18 +14,18 @@ export const metadata: Metadata = {
 
 /**
  * The manual Shopee affiliate-link intake flow. PRIMARY workflow (task:
- * "make bulk intake the primary Shopee UI"): paste one or many links into
- * the bulk queue, Cheapskit resolves/analyses each sequentially, and a
- * qualifying deal appears in the EXISTING Admin → Deals Worth Publishing /
- * Social approval surfaces (/admin/deals, /admin/social) — this page never
- * duplicates either.
+ * "paste links -> process -> Cheapskit grabs them all -> done"): paste one
+ * or many links into the bulk queue, Cheapskit resolves/analyses each
+ * automatically and sequentially, and a qualifying deal appears in the
+ * EXISTING Admin → Deals Worth Publishing / Social approval surfaces
+ * (/admin/deals, /admin/social) — this page never duplicates either.
  *
- * The original single-link "Analyse Deal" form (ShopeeIntakeForm) still
- * exists and is still fully wired to the same underlying server
- * actions/analysis engine — it's just no longer the primary UI. It's tucked
- * under a collapsed "Advanced / Manual Test" `<details>` for debugging a
- * single link in isolation, per the task's own explicit instruction not to
- * delete it.
+ * Everything else — deal freshness tracking and the original single-link
+ * "Analyse Deal" form — still exists and is still fully wired to the same
+ * underlying server actions/analysis engine, just no longer competing with
+ * the primary workflow for attention. Both are tucked under one collapsed
+ * "Advanced" `<details>` (task section 8: "remove clutter from primary UI"),
+ * per the task's own explicit instruction not to delete either.
  *
  * Deliberately NOT the website Retailer Scout (/admin/sources) — no crawler
  * controls, no scheduling, no watch pages. See src/shopee/analyze.ts for
@@ -40,18 +40,17 @@ export default async function AdminShopeeSourcePage() {
     <div className="max-w-4xl space-y-6">
       <AdminPageHeader
         title="Shopee Bulk Intake"
-        description="Paste Shopee affiliate links, one per line, and process the queue. Cheapskit resolves each product, checks whether the discount is genuine, and asks the AI Deal Judge whether it's worth publishing."
+        description="Paste Shopee affiliate links, one per line, and click the button. Cheapskit grabs them all automatically — resolving each product, checking whether the discount is genuine, and asking the AI Deal Judge whether it's worth publishing."
       />
 
       <ShopeeQueuePanel />
 
-      <ShopeeFreshnessPanel initialSummary={freshnessSummary} />
-
       <details className="rounded-xl border border-line bg-surface">
         <summary className="cursor-pointer select-none px-5 py-3 text-sm font-semibold text-ink-700 hover:text-ink-900">
-          Advanced / Manual Test — analyse a single link
+          Advanced — deal freshness &amp; manual single-link test
         </summary>
-        <div className="border-t border-line p-5">
+        <div className="space-y-6 border-t border-line p-5">
+          <ShopeeFreshnessPanel initialSummary={freshnessSummary} />
           <ShopeeIntakeForm />
         </div>
       </details>
