@@ -190,6 +190,24 @@ export async function runShopeeDealPipeline(
   });
 
   if (!filterResult.passes) {
+    // Distinguish a genuine DATA GAP ("Cheapskit found no Malaysian retail
+    // comparison AND Shopee showed no reference price at all") from every
+    // other rejection reason. `qualification.evidenceType === null` can
+    // only combine with this ONE filter rejection reason (referencePrice
+    // is null by construction whenever evidenceType is null — see
+    // market-qualify.ts's own contract), so this check never masks a
+    // genuinely bad deal (UNAVAILABLE, BELOW_THRESHOLD, etc.) as a mere
+    // data gap. Never worded as "No reference/original price could be
+    // read" (task: that phrasing is misleading here — the Shopee capture
+    // itself succeeded fine).
+    if (qualification.evidenceType === null && filterResult.reason === "NO_REFERENCE_OR_PREVIOUS_PRICE") {
+      return {
+        status: "MARKET_BENCHMARK_UNAVAILABLE",
+        reason: "No credible Malaysian retail comparison was found for this product yet.",
+        facts,
+      };
+    }
+
     return { status: "NOT_A_DEAL", reason: mapRejectionReason(filterResult.reason as DealFilterRejectionReason), facts };
   }
 

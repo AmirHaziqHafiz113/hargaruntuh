@@ -32,7 +32,7 @@ import "server-only";
 
 import { computeMarketBenchmark, MARKET_MATCH_UNCERTAIN_RESULT, type MarketBenchmarkResult } from "./market/benchmark";
 import { computeShopeeVsMarketComparison, type ShopeeVsMarketComparison } from "./market/comparison";
-import { createExistingCheapskitDataProvider } from "./market/existing-data-provider";
+import { createMalaysiaRetailBenchmarkProvider } from "./market/retail-benchmark-provider";
 import type { MarketPriceProviderResult, MarketPriceQuery } from "./market/types";
 import { extractShopeeProductIdentity, type ShopeeProductIdentity } from "./product-identity";
 
@@ -75,13 +75,20 @@ export async function qualifyShopeeDealAgainstMarket(
 ): Promise<ShopeeMarketQualification> {
   const identity = extractShopeeProductIdentity(input.productTitle);
 
-  const fetchObservations = options.fetchMarketObservations ?? createExistingCheapskitDataProvider().fetchObservations;
+  const fetchObservations = options.fetchMarketObservations ?? createMalaysiaRetailBenchmarkProvider().fetchObservations;
 
   const marketEvidence =
     identity.confidence === "LOW"
       ? MARKET_MATCH_UNCERTAIN_RESULT
       : computeMarketBenchmark(
-          (await fetchObservations({ brand: identity.brand, model: identity.model, variant: identity.variant })).observations
+          (
+            await fetchObservations({
+              brand: identity.brand,
+              model: identity.model,
+              variant: identity.variant,
+              shopeeTitle: input.productTitle,
+            })
+          ).observations
         );
 
   const comparison = computeShopeeVsMarketComparison(

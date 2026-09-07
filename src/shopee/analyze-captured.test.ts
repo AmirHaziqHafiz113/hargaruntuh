@@ -111,7 +111,12 @@ describe("analyzeCapturedShopeeFacts", () => {
     expect(judge.evaluate).not.toHaveBeenCalled();
   });
 
-  it("T: no trustworthy reference price reports NO_REFERENCE_PRICE with no AI call", async () => {
+  // T (task section 1/16 B): no Shopee reference price AND no retail
+  // benchmark (the exact REAIM production case: Shopee capture succeeded,
+  // Cheapskit simply has no retail comparison yet) reports
+  // MARKET_BENCHMARK_UNAVAILABLE — a DATA GAP, never the misleading
+  // "No reference/original price could be read" NOT_A_DEAL wording.
+  it("T: no trustworthy reference price AND no retail benchmark reports MARKET_BENCHMARK_UNAVAILABLE, never the misleading NOT_A_DEAL/NO_REFERENCE_PRICE wording", async () => {
     const judge = { evaluate: vi.fn() };
     const withoutReference = { ...VALID_CAPTURE, referencePrice: undefined };
 
@@ -120,7 +125,12 @@ describe("analyzeCapturedShopeeFacts", () => {
       { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
     );
 
-    expect(result).toMatchObject({ status: "NOT_A_DEAL", reason: "NO_REFERENCE_PRICE" });
+    expect(result).toMatchObject({ status: "MARKET_BENCHMARK_UNAVAILABLE" });
+
+    if (result.status === "MARKET_BENCHMARK_UNAVAILABLE") {
+      expect(result.reason).not.toMatch(/reference|original/i);
+    }
+
     expect(judge.evaluate).not.toHaveBeenCalled();
   });
 

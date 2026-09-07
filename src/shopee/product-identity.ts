@@ -82,6 +82,7 @@ const KNOWN_BRANDS = [
   "oneplus",
   "tcl",
   "hisense",
+  "reaim",
 ] as const;
 
 /** Marketing noise stripped before model extraction — never removes brand/model text itself, only common marketplace-listing filler. */

@@ -46,6 +46,8 @@ export interface MarketPriceQuery {
   modelNumber?: string | null;
   variant?: string | null;
   category?: string | null;
+  /** The raw Shopee listing title, when available — used ONLY by an acquisition-backed provider (retail-benchmark-provider.ts) for AI ambiguous-match disambiguation; ignored by providers that don't need it (e.g. existing-data-provider.ts). */
+  shopeeTitle?: string;
 }
 
 export interface MarketPriceProviderResult {

@@ -313,6 +313,27 @@ function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult;
     );
   }
 
+  if (result.status === "MARKET_BENCHMARK_UNAVAILABLE") {
+    // A DATA GAP, not a bad deal (task: "Do not reject a product merely
+    // because Cheapskit lacks data") — Shopee's own capture succeeded
+    // fine; Cheapskit simply has no retail comparison for this product
+    // yet. Deliberately NOT the "Not a deal" warning tone below, and
+    // deliberately NOT worded as a Shopee capture problem.
+    return (
+      <div className="space-y-2 rounded-xl border border-line bg-surface p-4">
+        <StatusBadge tone="neutral">Market Benchmark Unavailable</StatusBadge>
+        <p className="text-sm font-semibold text-ink-900">{result.facts.title}</p>
+        <p className="text-sm text-ink-500">No credible Malaysian retail comparison was found for this product yet.</p>
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-500">
+          <dt>Shopee Price</dt>
+          <dd className="text-right text-ink-900">{result.facts.currentPrice !== null ? formatPrice(result.facts.currentPrice) : "—"}</dd>
+          <dt>Malaysia Retail Benchmark</dt>
+          <dd className="text-right text-ink-900">Not available</dd>
+        </dl>
+      </div>
+    );
+  }
+
   if (result.status === "NOT_A_DEAL") {
     return (
       <div className="space-y-2 rounded-xl border border-line bg-surface p-4">

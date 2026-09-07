@@ -125,6 +125,23 @@ export interface ShopeeNotADealResult {
   facts: ShopeeManualFacts;
 }
 
+/**
+ * A genuine DATA GAP, not a bad deal (task: "Do not reject a product
+ * merely because Cheapskit lacks data") — Shopee's own price capture
+ * succeeded fine, but Cheapskit found NEITHER a credible Malaysia retail
+ * benchmark NOR any Shopee-listed reference price to compare against at
+ * all. Deliberately a SEPARATE status from `ShopeeNotADealResult`'s
+ * `NO_REFERENCE_PRICE` — that phrasing ("No reference/original price
+ * could be read") wrongly implies a Shopee CAPTURE problem when the real
+ * cause is Cheapskit's own retail evidence being incomplete for this
+ * product today.
+ */
+export interface ShopeeMarketBenchmarkUnavailable {
+  status: "MARKET_BENCHMARK_UNAVAILABLE";
+  reason: string;
+  facts: ShopeeManualFacts;
+}
+
 export interface ShopeeJudgedResult {
   status: "IGNORE" | "WATCH" | "STRONG_DEAL" | "ALREADY_EXISTS";
   facts: ShopeeManualFacts;
@@ -197,4 +214,5 @@ export type AnalyzeShopeeLinkResult =
   | ShopeeAnalysisFailure
   | ShopeeBrowserResolutionRequired
   | ShopeeNotADealResult
+  | ShopeeMarketBenchmarkUnavailable
   | ShopeeJudgedResult;

@@ -360,4 +360,32 @@ describe("analyzeShopeeAffiliateLink — default judge is Malaysia-market-aware"
     expect(result).not.toHaveProperty("marketBenchmark");
     expect(upsertManualShopeeDeal).toHaveBeenCalledWith(expect.objectContaining({ marketBenchmark: null, marketEvidenceType: "RETAILER_REFERENCE" }), null);
   });
+
+  // B (task section 16): the exact production REAIM case — Shopee capture
+  // succeeded, but NEITHER a retail benchmark NOR a Shopee reference price
+  // exists at all. Must be MARKET_BENCHMARK_UNAVAILABLE, never the
+  // misleading "No reference/original price could be read" NOT_A_DEAL.
+  it("B: reports MARKET_BENCHMARK_UNAVAILABLE (never NOT_A_DEAL/NO_REFERENCE_PRICE) when no retailer is found and Shopee showed no reference price at all", async () => {
+    const judge = { evaluate: vi.fn() };
+    const fetchMarketObservations = vi.fn(async () => ({ observations: [] }));
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      // No referencePrice at all — the exact REAIM Air Compressor case
+      // (Shopee capture succeeded at RM296.98, no struck-through price).
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(296.98, undefined, "REAIM Air Compressor Engin 30L 1500W")),
+      judge,
+      fetchMarketObservations,
+    });
+
+    expect(result.status).toBe("MARKET_BENCHMARK_UNAVAILABLE");
+    expect(result.status).not.toBe("NOT_A_DEAL");
+
+    if (result.status === "MARKET_BENCHMARK_UNAVAILABLE") {
+      expect(result.reason).not.toMatch(/reference|original/i);
+      expect(result.facts.currentPrice).toBe(296.98);
+    }
+
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
+  });
 });
