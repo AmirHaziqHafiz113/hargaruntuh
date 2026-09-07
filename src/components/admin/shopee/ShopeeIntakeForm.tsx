@@ -8,6 +8,7 @@ import { IDLE_SHOPEE_INTAKE_STATE, type ShopeeIntakeActionState } from "@/lib/ad
 import { formatPrice } from "@/lib/format";
 import type { AnalyzeShopeeLinkResult } from "@/shopee/types";
 
+import { extractCapturedResult, selectDisplayResult } from "./select-display-result";
 import { useShopeeCapture, type CapturedShopeeFacts, type ShopeeCaptureFailureReason } from "./useShopeeCapture";
 
 type FailureStatus =
@@ -93,6 +94,14 @@ interface CaptureFromShopeeSectionProps {
   itemId: string | null;
   /** Tailors the idle-phase description to why browser capture is being offered here — defaults to the NEEDS_PRODUCT_DATA wording. */
   idleMessage?: string;
+  /**
+   * Notifies the parent once a browser-captured analysis produces a real
+   * result — the parent then displays THAT as the current, authoritative
+   * result instead of the stale outer failure banner (NEEDS_PRODUCT_DATA /
+   * BROWSER_RESOLUTION_REQUIRED) that offered this capture bridge in the
+   * first place. Optional so this component still works standalone.
+   */
+  onCaptured?: (result: AnalyzeShopeeLinkResult) => void;
 }
 
 /**
@@ -111,6 +120,7 @@ function CaptureFromShopeeSection({
   shopId,
   itemId,
   idleMessage = "Shopee does not expose enough product information to Cheapskit's server.",
+  onCaptured,
 }: CaptureFromShopeeSectionProps) {
   const { state: captureState, startCapture, reset } = useShopeeCapture();
   const [analysisState, setAnalysisState] = useState<ShopeeIntakeActionState>(IDLE_SHOPEE_INTAKE_STATE);
@@ -121,6 +131,12 @@ function CaptureFromShopeeSection({
       const result = await analyzeCapturedShopeeLinkAction(affiliateUrl, facts);
 
       setAnalysisState(result);
+
+      const captured = extractCapturedResult(result);
+
+      if (captured) {
+        onCaptured?.(captured);
+      }
     });
   }
 
@@ -260,7 +276,15 @@ function CaptureFromShopeeSection({
   );
 }
 
-function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult; affiliateUrl: string }) {
+function ResultView({
+  result,
+  affiliateUrl,
+  onCaptured,
+}: {
+  result: AnalyzeShopeeLinkResult;
+  affiliateUrl: string;
+  onCaptured?: (result: AnalyzeShopeeLinkResult) => void;
+}) {
   if (result.status === "BROWSER_RESOLUTION_REQUIRED") {
     // NOT an error (task: "Do not show the scary red RESOLUTION_FAILED
     // state for this normal case") — a real, recognised Shopee page simply
@@ -281,6 +305,7 @@ function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult;
             shopId={null}
             itemId={null}
             idleMessage="Shopee's server redirect did not expose the product identity."
+            onCaptured={onCaptured}
           />
         </div>
       </div>
@@ -306,7 +331,7 @@ function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult;
         ) : null}
         {result.status === "NEEDS_PRODUCT_DATA" && result.shopId && result.itemId ? (
           <div className="border-t border-line pt-3">
-            <CaptureFromShopeeSection affiliateUrl={affiliateUrl} shopId={result.shopId} itemId={result.itemId} />
+            <CaptureFromShopeeSection affiliateUrl={affiliateUrl} shopId={result.shopId} itemId={result.itemId} onCaptured={onCaptured} />
           </div>
         ) : null}
       </div>
@@ -503,6 +528,30 @@ function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult;
 export function ShopeeIntakeForm() {
   const [affiliateUrl, setAffiliateUrl] = useState("");
   const [state, formAction, isPending] = useActionState<ShopeeIntakeActionState, FormData>(analyzeShopeeLinkAction, IDLE_SHOPEE_INTAKE_STATE);
+  // Once the "Capture from Shopee" bridge (nested inside a NEEDS_PRODUCT_DATA
+  // or BROWSER_RESOLUTION_REQUIRED result below) produces a real analysis,
+  // THAT becomes the current, authoritative result — replacing the stale
+  // outer failure banner that offered the capture bridge in the first place,
+  // rather than rendering both at once.
+  const [capturedResult, setCapturedResult] = useState<AnalyzeShopeeLinkResult | null>(null);
+
+  // A fresh top-level submission supersedes any earlier captured result —
+  // cleared the moment a new "Analyse Deal" run starts, before its own
+  // result arrives. Adjusted DURING render (React's documented pattern for
+  // resetting state when a value changes — react.dev "You Might Not Need an
+  // Effect") rather than in a useEffect, so it takes effect in the same
+  // render pass instead of triggering an extra cascading render.
+  const [wasPending, setWasPending] = useState(isPending);
+
+  if (isPending !== wasPending) {
+    setWasPending(isPending);
+
+    if (isPending) {
+      setCapturedResult(null);
+    }
+  }
+
+  const displayResult = selectDisplayResult(state, capturedResult);
 
   return (
     <div className="space-y-4">
@@ -537,7 +586,7 @@ export function ShopeeIntakeForm() {
         </div>
       </form>
 
-      {state.status === "result" ? <ResultView result={state.result} affiliateUrl={affiliateUrl} /> : null}
+      {displayResult ? <ResultView result={displayResult} affiliateUrl={affiliateUrl} onCaptured={setCapturedResult} /> : null}
     </div>
   );
 }
