@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 
 import { computeMarketBenchmark } from "./benchmark";
-import type { BraveSearchResult, BraveWebResult } from "./brave/client";
 import { createMalaysiaRetailBenchmarkProvider } from "./retail-benchmark-provider";
 import { matchRetailCandidate, type RetailMatchDecision } from "./retail-matching";
 import type { FetchRetailProductParams, FetchRetailProductResult } from "./retail-fetch";
 import type { RetailCandidate } from "./retail-types";
 import type { DiscoveredUrlCandidate, RetailUrlDiscoveryProvider } from "./retail-url-discovery-types";
+import type { TavilySearchResult, TavilyWebResult } from "./tavily/client";
+import { createTavilyRetailUrlDiscoveryProvider } from "./tavily/tavily-retail-url-discovery";
 import type { IdentityConfidence, MarketPriceObservation, MarketPriceProviderResult, MarketPriceQuery } from "./types";
 
 const REAIM_QUERY: MarketPriceQuery = { brand: "reaim", model: "air compressor engin 30l 1500w", shopeeTitle: "REAIM Air Compressor Engin 30L 1500W" };
@@ -191,7 +192,7 @@ function discoveredUrl(url: string, title = "Razer Barracuda X Wireless Gaming H
 }
 
 function fakeUrlDiscoveryProvider(candidates: DiscoveredUrlCandidate[]): RetailUrlDiscoveryProvider {
-  return { providerName: "fake-brave", discoverCandidateUrls: async () => ({ candidates }) };
+  return { providerName: "fake-discovery", discoverCandidateUrls: async () => ({ candidates }) };
 }
 
 function makeFetchCandidatePage(
@@ -222,9 +223,9 @@ function makeFetchCandidatePage(
   };
 }
 
-describe("createMalaysiaRetailBenchmarkProvider — Brave broad discovery stage", () => {
+describe("createMalaysiaRetailBenchmarkProvider — broad web-discovery stage", () => {
   // Test E: a search snippet's RM price is NEVER used as evidence — only the fetched/extracted page's own price becomes the observation.
-  it("E: a Brave title/snippet mentioning RM999 never becomes the observed price — only the fetched page's real price does", async () => {
+  it("E: a search snippet mentioning RM999 never becomes the observed price — only the fetched page's real price does", async () => {
     const url = "https://machines.com.my/razer-barracuda-x";
     const provider = createMalaysiaRetailBenchmarkProvider({
       fetchCached: async () => ({ observations: [] }),
@@ -278,8 +279,8 @@ describe("createMalaysiaRetailBenchmarkProvider — Brave broad discovery stage"
     expect(result.observations).toHaveLength(0);
   });
 
-  // Test J: stops fetching further Brave candidates once 3 credible retailers have been verified.
-  it("J: stops fetching further Brave candidates once 3 credible retailers have been verified", async () => {
+  // Test J: stops fetching further discovered candidates once 3 credible retailers have been verified.
+  it("J: stops fetching further discovered candidates once 3 credible retailers have been verified", async () => {
     const urls = [1, 2, 3, 4, 5].map((i) => `https://retailer${i}.com.my/razer-barracuda-x`);
     const fetchCandidatePage = vi.fn(makeFetchCandidatePage(Object.fromEntries(urls.map((u) => [u, 319]))));
 
@@ -301,8 +302,8 @@ describe("createMalaysiaRetailBenchmarkProvider — Brave broad discovery stage"
     expect(result.observations).toHaveLength(3);
   });
 
-  // Test K: an already-sufficient (>=3 credible) cached benchmark makes zero Brave (and zero sitemap-acquisition) calls.
-  it("K: existing cached HIGH benchmark (>=3 credible) triggers zero Brave discovery calls", async () => {
+  // Test K: an already-sufficient (>=3 credible) cached benchmark makes zero web-discovery (and zero sitemap-acquisition) calls.
+  it("K: existing cached HIGH benchmark (>=3 credible) triggers zero web-discovery calls", async () => {
     const cachedObservations: MarketPriceObservation[] = [1, 2, 3].map((i) => ({
       merchantName: `Retailer ${i}`,
       productTitle: null,
@@ -319,7 +320,7 @@ describe("createMalaysiaRetailBenchmarkProvider — Brave broad discovery stage"
     const provider = createMalaysiaRetailBenchmarkProvider({
       fetchCached: async () => ({ observations: cachedObservations }),
       acquisitionProvider: { providerName: "fake", acquireCandidates },
-      urlDiscoveryProvider: { providerName: "fake-brave", discoverCandidateUrls },
+      urlDiscoveryProvider: { providerName: "fake-discovery", discoverCandidateUrls },
     });
 
     await provider.fetchObservations(RAZER_QUERY);
@@ -328,8 +329,8 @@ describe("createMalaysiaRetailBenchmarkProvider — Brave broad discovery stage"
     expect(discoverCandidateUrls).not.toHaveBeenCalled();
   });
 
-  // Test G: a Brave-discovered but genuinely different product (Razer Kraken X, not Barracuda X) is rejected by the real matcher.
-  it("G: a Brave-discovered but unrelated product (Razer Kraken X) is rejected by the real matcher, never entering observations", async () => {
+  // Test G: a discovered but genuinely different product (Razer Kraken X, not Barracuda X) is rejected by the real matcher.
+  it("G: a discovered but unrelated product (Razer Kraken X) is rejected by the real matcher, never entering observations", async () => {
     const url = "https://machines.com.my/razer-kraken-x";
 
     const provider = createMalaysiaRetailBenchmarkProvider({
@@ -347,7 +348,7 @@ describe("createMalaysiaRetailBenchmarkProvider — Brave broad discovery stage"
   });
 
   // Test O: every accepted observation carries its exact source URL.
-  it("O: every accepted Brave-sourced observation carries its exact source URL", async () => {
+  it("O: every accepted discovered observation carries its exact source URL", async () => {
     const url = "https://machines.com.my/razer-barracuda-x";
     const provider = createMalaysiaRetailBenchmarkProvider({
       fetchCached: async () => ({ observations: [] }),
@@ -363,54 +364,58 @@ describe("createMalaysiaRetailBenchmarkProvider — Brave broad discovery stage"
     expect(result.observations[0].url).toBe(url);
   });
 
-  // Test P + the section-20 production fixture: official Razer MY page + 2 exact-model Malaysian retailers verified;
-  // Shopee (blocklist), the review article (non-commerce content), and the unrelated BlackShark (identity mismatch) are all excluded.
-  it("P: Razer Barracuda X production-shaped Brave fixture -> benchmark produced from 3 verified, credible pages", async () => {
+  // Test Y (section 16): official Razer MY page + a known Malaysian retailer + a genuinely verified unknown
+  // retailer — Shopee (blocklist), the review article (non-commerce content), and the unrelated BlackShark
+  // (identity mismatch) are all excluded. Tavily's own misleading snippet prices (RM999-shaped) must never
+  // enter the benchmark — only the independently fetched pages' real prices (349/319/329) may.
+  it("Y: Razer Barracuda X production-shaped Tavily fixture -> benchmark produced from 3 independently verified pages, query #2 never called", async () => {
     const officialUrl = "https://www.razer.com/my-en/gaming-headsets/razer-barracuda-x";
-    const retailerAUrl = "https://machines.com.my/products/razer-barracuda-x";
-    const retailerBUrl = "https://otherstore.com.my/product/razer-barracuda-x";
+    const knownUrl = "https://machines.com.my/products/razer-barracuda-x";
+    const unknownUrl = "https://coolgadgets.com.my/product/razer-barracuda-x";
     const blackSharkUrl = "https://distinctdomain.com.my/products/razer-blackshark-v2-x";
     const shopeeUrl = "https://shopee.com.my/Razer-Barracuda-X-i.1.1";
     const reviewUrl = "https://techsite.my/blog/razer-barracuda-x-review";
 
-    const rawResults: BraveWebResult[] = [
-      { title: "Razer Barracuda X Wireless Gaming Headset | Razer Malaysia", url: officialUrl, description: null },
-      { title: "Razer Barracuda X Wireless Gaming Headset - Machines", url: retailerAUrl, description: null },
-      { title: "Razer Barracuda X Gaming Headset - Buy Online", url: retailerBUrl, description: null },
-      { title: "Razer BlackShark V2 X Gaming Headset", url: blackSharkUrl, description: null },
-      { title: "Razer Barracuda X - Shopee Malaysia", url: shopeeUrl, description: null },
-      { title: "Razer Barracuda X Review - Is It Worth It?", url: reviewUrl, description: null },
+    const rawResults: TavilyWebResult[] = [
+      { title: "Razer Barracuda X Wireless Gaming Headset | Razer Malaysia", url: officialUrl, content: "Buy now for RM999 — misleading Tavily snippet, never trusted" },
+      { title: "Razer Barracuda X Wireless Gaming Headset - Machines", url: knownUrl, content: "RM299 best price — misleading Tavily snippet, never trusted" },
+      { title: "Razer Barracuda X Gaming Headset - Buy Online", url: unknownUrl, content: "RM199 clearance — misleading Tavily snippet, never trusted" },
+      { title: "Razer BlackShark V2 X Gaming Headset", url: blackSharkUrl, content: "RM199" },
+      { title: "Razer Barracuda X - Shopee Malaysia", url: shopeeUrl, content: "RM249 on Shopee" },
+      { title: "Razer Barracuda X Review - Is It Worth It?", url: reviewUrl, content: "In our review, we found it retails around RM280" },
     ];
 
-    const search = vi.fn(async (): Promise<BraveSearchResult> => ({ status: "ok", results: rawResults, latencyMs: 5 }));
+    const search = vi.fn(async (): Promise<TavilySearchResult> => ({ status: "ok", results: rawResults, latencyMs: 5 }));
 
     const fetchCandidatePage = vi.fn(
       makeFetchCandidatePage(
-        { [officialUrl]: 349, [retailerAUrl]: 319, [retailerBUrl]: 329, [blackSharkUrl]: 199 },
+        { [officialUrl]: 349, [knownUrl]: 319, [unknownUrl]: 329, [blackSharkUrl]: 199 },
         {
           [officialUrl]: "Razer Barracuda X Wireless Gaming Headset",
-          [retailerAUrl]: "Razer Barracuda X Wireless Gaming Headset",
-          [retailerBUrl]: "Razer Barracuda X Gaming Headset",
+          [knownUrl]: "Razer Barracuda X Wireless Gaming Headset",
+          [unknownUrl]: "Razer Barracuda X Gaming Headset",
           [blackSharkUrl]: "Razer BlackShark V2 X Gaming Headset",
         }
       )
     );
 
-    const { createBraveRetailUrlDiscoveryProvider } = await import("./brave/brave-retail-url-discovery");
-
     const provider = createMalaysiaRetailBenchmarkProvider({
       fetchCached: async () => ({ observations: [] }),
       acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
-      urlDiscoveryProvider: createBraveRetailUrlDiscoveryProvider({ search }),
+      urlDiscoveryProvider: createTavilyRetailUrlDiscoveryProvider({ search }),
       fetchCandidatePage,
       matchCandidate: (shopeeTitle: string, candidateTitle: string, q) => matchRetailCandidate(shopeeTitle, candidateTitle, q, { resolveAmbiguous: async () => "DIFFERENT_PRODUCT" }),
-      // machines.com.my and otherstore.com.my are already-onboarded (Retailer
-      // Scout) retailers in this fixture — an admin has vetted them, so they
-      // are trusted KNOWN_RETAILER evidence, not arbitrary unknown domains.
-      listKnownRetailerHostnames: async () => new Set(["machines.com.my", "otherstore.com.my"]),
+      // machines.com.my is an already-onboarded (Retailer Scout) retailer in
+      // this fixture — an admin has vetted it, so it's trusted KNOWN_RETAILER
+      // evidence; coolgadgets.com.my is genuinely unknown, and must clear the
+      // full VERIFIED_UNKNOWN_RETAILER gate on its own merits.
+      listKnownRetailerHostnames: async () => new Set(["machines.com.my"]),
     });
 
     const result = await provider.fetchObservations(RAZER_QUERY);
+
+    // Query #1 alone reached sufficient evidence (3 credible) -> query #2 MUST NOT be called.
+    expect(search).toHaveBeenCalledTimes(1);
 
     // Shopee/review were excluded before ever being fetched; BlackShark was fetched (discovery has no identity opinion) but rejected by matching.
     expect(fetchCandidatePage).not.toHaveBeenCalledWith(expect.objectContaining({ url: shopeeUrl }));
@@ -419,25 +424,101 @@ describe("createMalaysiaRetailBenchmarkProvider — Brave broad discovery stage"
     const acceptedUrls = result.observations.map((o) => o.url);
 
     expect(acceptedUrls).toContain(officialUrl);
-    expect(acceptedUrls).toContain(retailerAUrl);
-    expect(acceptedUrls).toContain(retailerBUrl);
+    expect(acceptedUrls).toContain(knownUrl);
+    expect(acceptedUrls).toContain(unknownUrl);
     expect(acceptedUrls).not.toContain(blackSharkUrl);
     expect(acceptedUrls).not.toContain(shopeeUrl);
     expect(acceptedUrls).not.toContain(reviewUrl);
+
+    // Tavily's misleading snippet prices (RM999/RM299/RM199) never entered
+    // the benchmark — only the independently fetched, real page prices did.
+    const prices = result.observations.map((o) => o.price).sort((a, b) => a - b);
+    expect(prices).toEqual([319, 329, 349]);
 
     // The official Razer MY page's RM349 is its CURRENT selling price, never
     // explicitly labelled RRP by this pipeline — it becomes a truthful
     // AUTHORIZED_RETAILER current-price observation, NOT OFFICIAL_MY_RRP.
     const officialObservation = result.observations.find((o) => o.url === officialUrl);
     expect(officialObservation?.sourceType).toBe("AUTHORIZED_RETAILER");
+    const knownObservation = result.observations.find((o) => o.url === knownUrl);
+    expect(knownObservation?.sourceType).toBe("AUTHORIZED_RETAILER");
+    const unknownObservation = result.observations.find((o) => o.url === unknownUrl);
+    expect(unknownObservation?.sourceType).toBe("VERIFIED_UNKNOWN_RETAILER");
 
     const benchmark = computeMarketBenchmark(result.observations);
 
     expect(benchmark.status).toBe("ok");
     // officialRrp MUST remain null — this pipeline never fabricates an RRP
-    // claim from a plain current-selling-price page (see domain-credibility.ts).
+    // claim from a plain current-selling-price page.
     expect(benchmark.officialRrp).toBeNull();
-    expect(benchmark.medianRetailPrice).not.toBeNull();
+    expect(benchmark.medianRetailPrice).toBe(329);
+    expect(benchmark.lowestRetailPrice).toBe(319);
+    expect(benchmark.retailerCount).toBe(3);
+    // Trust-weighted: 2 trusted (official + known) + 1 verified-unknown -> MEDIUM, never HIGH from the unknown alone.
+    expect(benchmark.confidence).toBe("MEDIUM");
+
+    // Shopee RM274.88 vs median RM329 -> real savings RM54.12, ~16.45% discount.
+    const shopeePrice = 274.88;
+    const savings = Math.round((benchmark.medianRetailPrice! - shopeePrice) * 100) / 100;
+    const discountPercent = Math.round((savings / benchmark.medianRetailPrice!) * 100 * 100) / 100;
+
+    expect(savings).toBeCloseTo(54.12, 2);
+    expect(discountPercent).toBeCloseTo(16.45, 1);
+  });
+
+  // Section 17: query #1 alone is insufficient (only 1 valid source) -> query #2 runs and finds more; total Tavily calls = 2, never more.
+  it("second search: query #1 alone is insufficient -> query #2 runs and contributes additional verified retailers (2 Tavily calls total, never more)", async () => {
+    const query1OnlyUrl = "https://machines.com.my/product/razer-barracuda-x";
+    const query2UrlA = "https://gamerstore.com.my/product/razer-barracuda-x";
+    const query2UrlB = "https://techbargain.com.my/product/razer-barracuda-x";
+
+    const searchResultsByQuery = new Map<string, TavilyWebResult[]>([
+      ["price", [{ title: "Razer Barracuda X - Machines", url: query1OnlyUrl, content: "RM319" }]],
+      [
+        "buy",
+        [
+          { title: "Razer Barracuda X - Gamer Store", url: query2UrlA, content: "RM329" },
+          { title: "Razer Barracuda X - Tech Bargain", url: query2UrlB, content: "RM339" },
+        ],
+      ],
+    ]);
+
+    const search = vi.fn(async (input: { query: string }): Promise<TavilySearchResult> => {
+      const key = input.query.includes("buy") ? "buy" : "price";
+
+      return { status: "ok", results: searchResultsByQuery.get(key) ?? [], latencyMs: 5 };
+    });
+
+    const fetchCandidatePage = makeFetchCandidatePage(
+      { [query1OnlyUrl]: 319, [query2UrlA]: 329, [query2UrlB]: 339 },
+      {
+        [query1OnlyUrl]: "Razer Barracuda X Wireless Gaming Headset",
+        [query2UrlA]: "Razer Barracuda X Wireless Gaming Headset",
+        [query2UrlB]: "Razer Barracuda X Wireless Gaming Headset",
+      }
+    );
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: createTavilyRetailUrlDiscoveryProvider({ search }),
+      fetchCandidatePage,
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(["machines.com.my", "gamerstore.com.my", "techbargain.com.my"]),
+    });
+
+    const result = await provider.fetchObservations(RAZER_QUERY);
+
+    expect(search).toHaveBeenCalledTimes(2);
+
+    const acceptedUrls = result.observations.map((o) => o.url);
+
+    expect(acceptedUrls).toContain(query1OnlyUrl);
+    expect(acceptedUrls).toContain(query2UrlA);
+    expect(acceptedUrls).toContain(query2UrlB);
+
+    const benchmark = computeMarketBenchmark(result.observations);
+
     expect(benchmark.retailerCount).toBe(3);
     expect(benchmark.confidence).toBe("HIGH");
   });
@@ -470,7 +551,7 @@ describe("createMalaysiaRetailBenchmarkProvider — credibility semantics fix (o
   // Test D: even when everything about the discovered candidate SUGGESTS an explicit RRP label, officialRrp is never fabricated from it —
   // this pipeline cannot currently distinguish "explicitly labelled RRP" from "current selling price" without touching frozen page-fetching code,
   // and it fails safe (null) rather than guessing. A documented, reported limitation, not a bug.
-  it("D: officialRrp stays null even when the Brave title itself claims 'RRP' — snippets are never evidence and the page fetch primitive doesn't yet expose a distinct RRP field", async () => {
+  it("D: officialRrp stays null even when the discovered title itself claims 'RRP' — snippets are never evidence and the page fetch primitive doesn't yet expose a distinct RRP field", async () => {
     const url = "https://www.razer.com/my-en/gaming-headsets/razer-barracuda-x";
     const provider = createMalaysiaRetailBenchmarkProvider({
       fetchCached: async () => ({ observations: [] }),
@@ -488,8 +569,8 @@ describe("createMalaysiaRetailBenchmarkProvider — credibility semantics fix (o
     expect(result.observations[0].sourceType).toBe("AUTHORIZED_RETAILER");
   });
 
-  // Test F: 1 known retailer + 5 unknown Brave stores -> confidence reflects only the 1 trusted retailer.
-  it("F: 1 known retailer plus 5 unknown Brave-discovered stores -> confidence based on the 1 trusted retailer only", async () => {
+  // Test F: 1 known retailer + 5 unknown discovered stores -> confidence reflects only the 1 trusted retailer.
+  it("F: 1 known retailer plus 5 unknown discovered stores -> confidence based on the 1 trusted retailer only", async () => {
     const knownUrl = "https://machines.com.my/razer-barracuda-x";
     const unknownUrls = [1, 2, 3, 4, 5].map((i) => `https://unknownstore${i}.com.my/razer-barracuda-x`);
     const allUrls = [knownUrl, ...unknownUrls];
@@ -535,8 +616,8 @@ describe("createMalaysiaRetailBenchmarkProvider — credibility semantics fix (o
     expect(benchmark.confidence).toBe("HIGH");
   });
 
-  // Test H: a compelling, price-bearing Brave snippet from an UNKNOWN domain is never evidence, regardless of how convincing it sounds.
-  it("H: an unknown domain's Brave snippet claiming a specific price is discarded entirely — never fetched into trusted evidence just because it's plausible", async () => {
+  // Test H: a compelling, price-bearing search snippet from an UNKNOWN domain is never evidence, regardless of how convincing it sounds.
+  it("H: an unknown domain's search snippet claiming a specific price is discarded entirely — never fetched into trusted evidence just because it's plausible", async () => {
     const knownUrl = "https://machines.com.my/razer-barracuda-x";
     const unknownUrl = "https://totally-legit-shop.com.my/razer-barracuda-x";
 
@@ -642,5 +723,107 @@ describe("createMalaysiaRetailBenchmarkProvider — credibility semantics fix (o
     expect(benchmark.officialRrp).toBeNull();
     expect(benchmark.confidence).toBe("MEDIUM");
     expect(benchmark.medianRetailPrice).not.toBeNull();
+  });
+});
+
+describe("createMalaysiaRetailBenchmarkProvider — Tavily two-query cost control", () => {
+  function queryAwareDiscoveryProvider(byQueryIndex: Record<1 | 2, DiscoveredUrlCandidate[]>): { provider: RetailUrlDiscoveryProvider; discoverCandidateUrls: ReturnType<typeof vi.fn> } {
+    const discoverCandidateUrls = vi.fn(async (_query: unknown, options?: { queryIndex?: 1 | 2 }) => ({
+      candidates: byQueryIndex[options?.queryIndex ?? 1] ?? [],
+    }));
+
+    return { provider: { providerName: "fake-discovery", discoverCandidateUrls }, discoverCandidateUrls };
+  }
+
+  // Test I: maximum two Tavily calls, never more, no matter how insufficient evidence remains after query #2.
+  it("I: never calls discovery more than twice, even when evidence remains insufficient after query #2", async () => {
+    const { provider: urlDiscoveryProvider, discoverCandidateUrls } = queryAwareDiscoveryProvider({
+      1: [discoveredUrl("https://q1.com.my/product/razer-barracuda-x")],
+      2: [discoveredUrl("https://q2.com.my/product/razer-barracuda-x")],
+    });
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider,
+      fetchCandidatePage: makeFetchCandidatePage({ "https://q1.com.my/product/razer-barracuda-x": 319, "https://q2.com.my/product/razer-barracuda-x": 329 }),
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    await provider.fetchObservations(RAZER_QUERY);
+
+    expect(discoverCandidateUrls).toHaveBeenCalledTimes(2);
+  });
+
+  // Test J: query #1 alone already yields sufficient (>=3 credible) evidence -> query #2 MUST NOT be called.
+  it("J: query #2 is never called once query #1 alone already yields sufficient evidence", async () => {
+    const urls = [1, 2, 3].map((i) => `https://retailer${i}.com.my/product/razer-barracuda-x`);
+    const { provider: urlDiscoveryProvider, discoverCandidateUrls } = queryAwareDiscoveryProvider({
+      1: urls.map((u) => discoveredUrl(u)),
+      2: [discoveredUrl("https://shouldneverbecalled.com.my/product/razer-barracuda-x")],
+    });
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider,
+      fetchCandidatePage: makeFetchCandidatePage(Object.fromEntries(urls.map((u) => [u, 319]))),
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(urls.map((u) => new URL(u).hostname)),
+    });
+
+    const result = await provider.fetchObservations(RAZER_QUERY);
+
+    expect(discoverCandidateUrls).toHaveBeenCalledTimes(1);
+    expect(discoverCandidateUrls).toHaveBeenCalledWith(expect.anything(), { queryIndex: 1 });
+    expect(result.observations).toHaveLength(3);
+  });
+
+  // Test K: query #1 alone is insufficient -> query #2 IS called.
+  it("K: query #2 is called when query #1 alone leaves evidence insufficient", async () => {
+    const { provider: urlDiscoveryProvider, discoverCandidateUrls } = queryAwareDiscoveryProvider({
+      1: [discoveredUrl("https://onlyone.com.my/product/razer-barracuda-x")],
+      2: [discoveredUrl("https://another.com.my/product/razer-barracuda-x")],
+    });
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider,
+      fetchCandidatePage: makeFetchCandidatePage({ "https://onlyone.com.my/product/razer-barracuda-x": 319, "https://another.com.my/product/razer-barracuda-x": 329 }),
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    await provider.fetchObservations(RAZER_QUERY);
+
+    expect(discoverCandidateUrls).toHaveBeenCalledTimes(2);
+    expect(discoverCandidateUrls).toHaveBeenNthCalledWith(2, expect.anything(), { queryIndex: 2 });
+  });
+
+  // Test R: sufficient cached evidence -> zero Tavily discovery calls at all.
+  it("R: cached HIGH evidence triggers zero discovery calls (neither query #1 nor #2)", async () => {
+    const cachedObservations: MarketPriceObservation[] = [1, 2, 3].map((i) => ({
+      merchantName: `Retailer ${i}`,
+      productTitle: null,
+      price: 319 + i,
+      url: `https://retailer${i}.my/p`,
+      availability: "in_stock",
+      sourceType: "ESTABLISHED_RETAILER",
+      observedAt: "2026-01-01T00:00:00.000Z",
+      identityConfidence: "HIGH",
+    }));
+    const { provider: urlDiscoveryProvider, discoverCandidateUrls } = queryAwareDiscoveryProvider({ 1: [], 2: [] });
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: cachedObservations }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider,
+    });
+
+    await provider.fetchObservations(RAZER_QUERY);
+
+    expect(discoverCandidateUrls).not.toHaveBeenCalled();
   });
 });

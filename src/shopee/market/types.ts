@@ -25,9 +25,9 @@
  * a completely separate concept from these five.
  *
  * `VERIFIED_UNKNOWN_RETAILER` is a DELIBERATELY lower-trust tier — a
- * Brave-discovered domain that isn't already onboarded/known and isn't the
+ * search-discovered domain that isn't already onboarded/known and isn't the
  * queried brand's own domain, but whose page passed every deterministic
- * verification check (see brave/unknown-retailer-verification.ts). It
+ * verification check (see retail-discovery/unknown-retailer-verification.ts). It
  * counts toward the retail median (benchmark.ts never excludes it from the
  * price calculation itself) but is weighted DOWN for confidence purposes —
  * see benchmark.ts's own doc for exactly how.

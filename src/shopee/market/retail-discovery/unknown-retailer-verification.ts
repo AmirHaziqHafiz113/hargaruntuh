@@ -1,5 +1,5 @@
 /**
- * The deterministic gate an UNKNOWN_RETAILER-classified Brave candidate
+ * The deterministic gate an UNKNOWN_RETAILER-classified search-discovered candidate
  * must clear before it can become a `VERIFIED_UNKNOWN_RETAILER` observation
  * — task's "UNKNOWN RETAILER ≠ TRUSTED, but UNKNOWN RETAILER ≠
  * AUTOMATICALLY DISCARD" follow-up. Every check is structural/deterministic

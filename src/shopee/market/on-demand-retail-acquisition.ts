@@ -81,7 +81,7 @@ export interface KnownProductPage {
 
 /**
  * Exported so retail-benchmark-provider.ts can reuse the SAME "which
- * retailers has an admin already onboarded" read for its own Brave-result
+ * retailers has an admin already onboarded" read for its own search-discovery-result
  * credibility classification (a domain Cheapskit already vetted via
  * Retailer Scout is AUTHORIZED_RETAILER, never merely ESTABLISHED_RETAILER)
  * — never a second, independently-written copy of this query.

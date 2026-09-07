@@ -1,5 +1,5 @@
 /**
- * Pre-fetch filtering and ranking for Brave web-search results — task
+ * Pre-fetch filtering and ranking for web-search results — task
  * section 5 (domain/result filtering) and section 10 (result ranking).
  * Pure — no network, no DB. Runs BEFORE any candidate URL is ever fetched,
  * so a blocked/irrelevant result never spends any of the bounded candidate-
@@ -92,7 +92,7 @@ export function looksLikeNonCommerceContent(url: string, title: string): boolean
   return NON_COMMERCE_CONTENT_WORDS.some((word) => words.has(word));
 }
 
-/** The one hard gate applied to every raw Brave result before it is ever considered for fetching. */
+/** The one hard gate applied to every raw web-search result before it is ever considered for fetching. */
 export function isExcludedResult(url: string, title: string): boolean {
   return isBlockedDomain(url) || looksLikeNonCommerceContent(url, title);
 }

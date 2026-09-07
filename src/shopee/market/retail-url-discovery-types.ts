@@ -11,7 +11,7 @@
  *     observations feeding the benchmark.
  *
  * A URL a discovery provider finds is NEVER treated as evidence by itself —
- * see brave/brave-retail-url-discovery.ts's own doc for why search
+ * see tavily/tavily-retail-url-discovery.ts's own doc for why search
  * snippets specifically can never become a MarketPriceObservation.
  */
 
@@ -37,8 +37,22 @@ export interface RetailUrlDiscoveryResult {
   candidates: DiscoveredUrlCandidate[];
 }
 
+export interface RetailUrlDiscoveryOptions {
+  /**
+   * Which single deterministic query to run — 1 (the default) or 2. A
+   * provider runs EXACTLY ONE search per call; the caller
+   * (retail-benchmark-provider.ts) decides for itself whether a second call
+   * with `queryIndex: 2` is even worth making, based on how much evidence
+   * the first call's candidates yielded once fetched/verified — this keeps
+   * "only spend the second search when the first wasn't enough" a caller-
+   * side decision, never something a provider decides on its own (cost
+   * control for metered search APIs like Tavily's free tier).
+   */
+  queryIndex?: 1 | 2;
+}
+
 /** A source of candidate retail-product URLs for one Shopee product. Finds URLs only — never fetches them, never asserts a price. */
 export interface RetailUrlDiscoveryProvider {
   readonly providerName: string;
-  discoverCandidateUrls(query: RetailUrlDiscoveryQuery): Promise<RetailUrlDiscoveryResult>;
+  discoverCandidateUrls(query: RetailUrlDiscoveryQuery, options?: RetailUrlDiscoveryOptions): Promise<RetailUrlDiscoveryResult>;
 }

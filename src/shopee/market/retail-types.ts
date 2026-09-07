@@ -39,7 +39,7 @@ export interface RetailCandidate {
   /**
    * How confidently extractProductFromHtml's structural confirmation
    * recognised this as a genuine product page — reused (not re-derived) by
-   * brave/unknown-retailer-verification.ts as the deterministic proxy for
+   * retail-discovery/unknown-retailer-verification.ts as the deterministic proxy for
    * "clear purchase-commerce context", since `confirmed_product` already
    * requires either an explicit structured Product declaration or a
    * corroborated type/URL signal (see confirm.ts's own doc) — a stronger,

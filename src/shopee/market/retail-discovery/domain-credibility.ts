@@ -1,6 +1,6 @@
 /**
  * Deterministic retailer credibility classification for a VERIFIED
- * (already fetched + product-identity-matched) Brave-discovered page —
+ * (already fetched + product-identity-matched) search-discovered page —
  * task section 13, corrected per the follow-up credibility-semantics fix.
  * DeepSeek never decides this (task: "Do not let DeepSeek invent retailer
  * credibility"); every rule here is a plain domain check.
@@ -8,7 +8,7 @@
  * -----------------------------------------------------------------------------
  * Corrected semantics (read before changing this file again)
  * -----------------------------------------------------------------------------
- * Only THREE outcomes exist for a Brave-discovered domain — deliberately a
+ * Only THREE outcomes exist for a search-discovered domain — deliberately a
  * narrower vocabulary than market/types.ts's `MarketEvidenceSourceType`:
  *
  *   OFFICIAL_BRAND    — the hostname is confidently the queried brand's own
@@ -16,7 +16,7 @@
  *   KNOWN_RETAILER     — the hostname is already onboarded/approved in
  *                        Cheapskit (present in `data_sources`) — an admin
  *                        has already vetted it.
- *   UNKNOWN_RETAILER   — EVERYTHING ELSE Brave discovers. Being a valid,
+ *   UNKNOWN_RETAILER   — EVERYTHING ELSE a discovery provider finds. Being a valid,
  *                        commerce-shaped, Malaysian-looking, or ".my" domain
  *                        proves NOTHING about credibility on its own — no
  *                        heuristic here (shop/store in the URL, an .my TLD,
@@ -40,7 +40,7 @@
  * actually verify — see retail-benchmark-provider.ts's own doc for how this
  * is handled instead (an OFFICIAL_BRAND candidate's current price becomes a
  * truthful `AUTHORIZED_RETAILER` observation; `officialRrp` is never set
- * from a Brave-discovered candidate at all, a documented, reported
+ * from a search-discovered candidate at all, a documented, reported
  * limitation rather than a guess).
  */
 

@@ -80,9 +80,9 @@ function excludeOutliers(prices: number[]): number[] {
 
 /**
  * Confidence tiers — TRUST-WEIGHTED (credibility-semantics follow-up):
- * `VERIFIED_UNKNOWN_RETAILER` observations (a Brave-discovered domain that
+ * `VERIFIED_UNKNOWN_RETAILER` observations (a search-discovered domain that
  * passed every deterministic verification check but isn't already known/
- * official — see brave/unknown-retailer-verification.ts) still contribute
+ * official — see retail-discovery/unknown-retailer-verification.ts) still contribute
  * to the median/lowest price below, but count for LESS than a trusted
  * source (OFFICIAL_MY_RRP/AUTHORIZED_RETAILER/ESTABLISHED_RETAILER/
  * MARKETPLACE — every EXISTING evidence type retains its prior, unchanged
