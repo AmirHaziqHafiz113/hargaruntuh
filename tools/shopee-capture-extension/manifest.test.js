@@ -35,3 +35,29 @@ describe("manifest.json — cart-discount capture removed (task Part 1)", () => 
     expect(allJs).toEqual(["content/admin-bridge.js", "content/shopee-capture.js"]);
   });
 });
+
+describe("manifest.json — active Shopee deal revalidation (task Part B)", () => {
+  it("grants the alarms permission, required for periodic rechecks", () => {
+    expect(manifest.permissions).toContain("alarms");
+  });
+
+  it("adds no unrelated broad permission alongside alarms", () => {
+    expect(manifest.permissions.sort()).toEqual(["alarms", "storage", "tabs"]);
+  });
+
+  it("host_permissions stay scoped to Shopee Malaysia and the existing Cheapskit admin Shopee route — never broadened", () => {
+    expect(manifest.host_permissions.sort()).toEqual(
+      [
+        "http://localhost:3000/admin/sources/shopee*",
+        "https://cheapskit.com/admin/sources/shopee*",
+        "https://shopee.com.my/*",
+        "https://*.shopee.com.my/*",
+      ].sort()
+    );
+  });
+
+  it("no externally_connectable / broad <all_urls> was introduced", () => {
+    expect(manifest.externally_connectable).toBeUndefined();
+    expect(JSON.stringify(manifest)).not.toContain("<all_urls>");
+  });
+});

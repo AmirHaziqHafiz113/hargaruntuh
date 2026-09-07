@@ -124,8 +124,21 @@ export function useShopeeCapture() {
         }
 
         resultTimerRef.current = setTimeout(() => {
+          const timedOutCaptureId = captureIdRef.current;
+
           captureIdRef.current = null;
           setState({ phase: "failed", reason: "CAPTURE_TIMEOUT" });
+
+          // Tells the extension to close the orphaned Shopee tab it opened
+          // for this capture (task Part A section 5/9) — the tab's own
+          // content script never reported back in time, so nothing else
+          // would ever ask for it to be closed.
+          if (timedOutCaptureId) {
+            window.postMessage(
+              { source: PAGE_MESSAGE_SOURCE, type: "CHEAPSKIT_SHOPEE_CAPTURE_ABORT", captureId: timedOutCaptureId },
+              window.location.origin
+            );
+          }
         }, RESULT_TIMEOUT_MS);
 
         return;

@@ -88,7 +88,11 @@ export async function handleCaptureStart(message, sender, sendResponse) {
   await writeSessions(sessions);
   console.log(LOG_PREFIX, "session_saved");
 
-  const tab = await chrome.tabs.create({ url: affiliateUrl });
+  // `active: false` — queue/bulk processing (and any capture in general)
+  // must never steal focus from the admin's own tab; the admin stays on
+  // Cheapskit the whole time. See handleCaptureResult/handleCaptureAbort
+  // below for the matching tab CLOSE, which never existed before this.
+  const tab = await chrome.tabs.create({ url: affiliateUrl, active: false });
   console.log(LOG_PREFIX, "shopee_tab_created", "tabId=" + tab.id);
 
   sessions = attachShopeeTabId(await readSessions(), captureId, tab.id);
@@ -124,6 +128,24 @@ export async function handleCaptureQuery(_message, sender, sendResponse) {
   });
 }
 
+/**
+ * Best-effort tab close — swallows any error (the tab may already be gone,
+ * e.g. the admin closed it manually) so a close failure never blocks
+ * delivering the capture result or responding to the caller. Never called
+ * with a null/undefined id (both call sites below check first).
+ */
+async function closeShopeeTab(shopeeTabId) {
+  if (typeof shopeeTabId !== "number") {
+    return;
+  }
+
+  try {
+    await chrome.tabs.remove(shopeeTabId);
+  } catch {
+    // Already closed, or never fully opened — nothing further to do.
+  }
+}
+
 export async function handleCaptureResult(message, _sender, sendResponse) {
   const { captureId, status, facts } = message;
 
@@ -143,6 +165,11 @@ export async function handleCaptureResult(message, _sender, sendResponse) {
 
   await writeSessions(removeSession(sessions, captureId));
 
+  // Every terminal result — success, rejection, or any other status the
+  // content script reports — closes the Shopee tab. Sequential queue
+  // processing (task Part A section 5) must never accumulate open tabs.
+  await closeShopeeTab(session.shopeeTabId);
+
   try {
     await chrome.tabs.sendMessage(session.adminTabId, { type: "CAPTURE_RESULT", captureId, status, facts });
     sendResponse({ ok: true });
@@ -151,6 +178,35 @@ export async function handleCaptureResult(message, _sender, sendResponse) {
     // to do; never throws back into the Shopee tab's content script.
     sendResponse({ ok: false, reason: "Could not reach the original Cheapskit admin tab." });
   }
+}
+
+/**
+ * The admin tab's own RESULT_TIMEOUT_MS backstop (useShopeeCapture.ts) has
+ * fired — the content script never reported a terminal result in time.
+ * Cleans up the orphaned session/tab so a timed-out item never leaves a
+ * Shopee tab open (task Part A section 5/9). A safe no-op if the session
+ * already completed normally in the meantime (the race is harmless either
+ * way — whichever side acts first wins, and this handler never throws back
+ * to the caller for an already-gone session).
+ */
+export async function handleCaptureAbort(message, _sender, sendResponse) {
+  const { captureId } = message;
+
+  console.log(LOG_PREFIX, "capture_abort_received");
+
+  const sessions = await readSessions();
+  const session = sessions[captureId];
+
+  if (!session) {
+    sendResponse({ ok: true });
+
+    return;
+  }
+
+  await writeSessions(removeSession(sessions, captureId));
+  await closeShopeeTab(session.shopeeTabId);
+
+  sendResponse({ ok: true });
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -169,6 +225,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     case "CAPTURE_RESULT":
       handleCaptureResult(message, sender, sendResponse);
+
+      return true;
+    case "CAPTURE_ABORT":
+      handleCaptureAbort(message, sender, sendResponse);
 
       return true;
     default:
@@ -194,4 +254,84 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (findSessionByShopeeTabId(sessions, tabId)) {
     console.log(LOG_PREFIX, "shopee_tab_updated", "status=" + changeInfo.status);
   }
+});
+
+/**
+ * -----------------------------------------------------------------------------
+ * Active Shopee deal revalidation — alarm + BEST-EFFORT relay (task Part B)
+ * -----------------------------------------------------------------------------
+ * This service worker has no network access to Cheapskit at all (see this
+ * file's own top-of-file doc) and no way to hold Cheapskit's admin auth
+ * independently of an already-logged-in browser tab — so a recheck can only
+ * ever run INSIDE the admin's own /admin/sources/shopee tab, via the exact
+ * same message-relay trust model the capture bridge above already uses.
+ * What this alarm actually does is narrow and honest: wake up on schedule,
+ * and if (and only if) a matching Cheapskit tab happens to be open right
+ * now, ask it to run its own due-check. If no such tab is open, this is a
+ * documented no-op — never a new credential, never a new endpoint, never a
+ * way to act with no Cheapskit tab open anywhere.
+ */
+export const RECHECK_ALARM_NAME = "shopee-recheck";
+const RECHECK_ALARM_PERIOD_MINUTES = 60;
+const ADMIN_TAB_URL_PATTERNS = [
+  "https://cheapskit.com/admin/sources/shopee*",
+  "http://localhost:3000/admin/sources/shopee*",
+];
+const STARTUP_CATCH_UP_KEY = "cheapskitShopeeStartupCatchUp";
+
+/** Idempotent — chrome.alarms.create with an existing name simply resets that alarm's schedule, never creates a second one. */
+export function registerRecheckAlarm() {
+  chrome.alarms.create(RECHECK_ALARM_NAME, { periodInMinutes: RECHECK_ALARM_PERIOD_MINUTES });
+}
+
+/**
+ * Relays the alarm to an open, matching admin tab if one exists — the ONLY
+ * two outcomes are "a tab was found and messaged" or "nothing to do right
+ * now" (task section 22: honest no-op, never pretends to act with no tab
+ * open). `startupCatchUp` marks this as the one-time post-launch check
+ * (task section Z) rather than a routine hourly wake.
+ */
+export async function handleRecheckAlarm(startupCatchUp = false) {
+  const tabs = await chrome.tabs.query({ url: ADMIN_TAB_URL_PATTERNS });
+
+  if (tabs.length === 0) {
+    console.log(LOG_PREFIX, "recheck_alarm_no_admin_tab_open");
+
+    return { relayed: false };
+  }
+
+  for (const tab of tabs) {
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: "RECHECK_ALARM", startupCatchUp });
+    } catch {
+      // That specific tab may be mid-navigation/unreachable — try the rest.
+    }
+  }
+
+  return { relayed: true, tabCount: tabs.length };
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === RECHECK_ALARM_NAME) {
+    handleRecheckAlarm(false);
+  }
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  registerRecheckAlarm();
+});
+
+/**
+ * Chrome cannot be woken from fully off (task section 19) — this only ever
+ * fires when Chrome itself starts up while already running is a no-op
+ * concept for onStartup. Sets a flag content/admin-bridge.js reads on
+ * injection so that whenever /admin/sources/shopee is next opened, it
+ * prioritizes overdue deals immediately (listDueActiveShopeeDeals already
+ * orders most-overdue-first) rather than waiting for the next hourly alarm
+ * (task section Z) — still bounded by "only when that tab actually opens,"
+ * same honest limitation as the alarm relay above.
+ */
+chrome.runtime.onStartup.addListener(async () => {
+  registerRecheckAlarm();
+  await chrome.storage.local.set({ [STARTUP_CATCH_UP_KEY]: true });
 });

@@ -12,6 +12,20 @@
 
 import type { CategorySlug } from "@/types";
 
+/**
+ * Shared shape for a simple static content page (About, Contact, Terms,
+ * Privacy, Affiliate Disclosure) — a short intro paragraph followed by named
+ * sections, each with its own heading and body. Every field is a plain
+ * string (no functions): this is long-form, locale-authored copy, not
+ * data-templated UI text.
+ */
+export interface StaticContentPageCopy {
+  pageTitle: string;
+  metaDescription: string;
+  intro: string;
+  sections: Array<{ heading: string; body: string }>;
+}
+
 export interface Dictionary {
   common: {
     searchLabel: string;
@@ -285,4 +299,15 @@ export interface Dictionary {
     backToProductCta: string;
     backHomeCta: string;
   };
+
+  /** /about — footer "About Us" link. */
+  about: StaticContentPageCopy;
+  /** /contact — footer "Contact Us" link. No support inbox exists yet, so this stays purely informational (see the copy itself). */
+  contact: StaticContentPageCopy;
+  /** /terms — footer "Terms of Use" link. */
+  terms: StaticContentPageCopy;
+  /** /privacy — footer "Privacy Policy" link. */
+  privacy: StaticContentPageCopy;
+  /** /affiliate-disclosure — footer "Affiliate Disclosure" link. */
+  affiliateDisclosure: StaticContentPageCopy;
 }

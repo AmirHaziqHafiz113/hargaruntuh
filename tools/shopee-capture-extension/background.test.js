@@ -3,13 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let handleCaptureStart;
 let handleCaptureQuery;
 let handleCaptureResult;
+let handleCaptureAbort;
+let handleRecheckAlarm;
+let registerRecheckAlarm;
 let chromeMock;
 let sessionStorage;
+let localStorage;
 
 async function loadBackground() {
   vi.resetModules();
 
   sessionStorage = {};
+  localStorage = {};
 
   chromeMock = {
     storage: {
@@ -19,20 +24,40 @@ async function loadBackground() {
           Object.assign(sessionStorage, obj);
         }),
       },
+      local: {
+        get: vi.fn(async (key) => ({ [key]: localStorage[key] })),
+        set: vi.fn(async (obj) => {
+          Object.assign(localStorage, obj);
+        }),
+        remove: vi.fn(async (key) => {
+          delete localStorage[key];
+        }),
+      },
     },
     tabs: {
       create: vi.fn(async () => ({ id: 999 })),
+      remove: vi.fn(async () => undefined),
       sendMessage: vi.fn(async () => undefined),
+      query: vi.fn(async () => []),
       onUpdated: { addListener: vi.fn() },
     },
-    runtime: { onMessage: { addListener: vi.fn() } },
+    runtime: {
+      onMessage: { addListener: vi.fn() },
+      onInstalled: { addListener: vi.fn() },
+      onStartup: { addListener: vi.fn() },
+    },
+    alarms: {
+      create: vi.fn(),
+      onAlarm: { addListener: vi.fn() },
+    },
   };
 
   vi.stubGlobal("chrome", chromeMock);
 
   const backgroundModule = await import("./background.js");
 
-  ({ handleCaptureStart, handleCaptureQuery, handleCaptureResult } = backgroundModule);
+  ({ handleCaptureStart, handleCaptureQuery, handleCaptureResult, handleCaptureAbort, handleRecheckAlarm, registerRecheckAlarm } =
+    backgroundModule);
 }
 
 beforeEach(async () => {
@@ -107,9 +132,19 @@ describe("handleCaptureStart", () => {
       sendResponse
     );
 
-    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: "https://s.shopee.com.my/9zxWtA5oTZ" });
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: "https://s.shopee.com.my/9zxWtA5oTZ", active: false });
     expect(sendResponse).toHaveBeenCalledWith({ ok: true });
     expect(sessionStorage.cheapskitShopeeCaptures.cap1).toMatchObject({ shopId: null, itemId: null });
+  });
+
+  it("F: opens the Shopee tab in the background — never steals focus (task Part A section 5)", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith(expect.objectContaining({ active: false }));
   });
 
   it("rejects a mixed-identity start — one of shopId/itemId present, the other missing", async () => {
@@ -205,6 +240,125 @@ describe("handleCaptureResult", () => {
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), vi.fn());
 
     expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
+  });
+
+  it("task-G: closes the Shopee tab after a successful result", async () => {
+    await startSession("cap1", 777, 1);
+
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), vi.fn());
+
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(777);
+  });
+
+  it("task-H: closes the Shopee tab after a rejection/failure result too", async () => {
+    await startSession("cap1", 777, 1);
+
+    await handleCaptureResult({ captureId: "cap1", status: "CAPTURE_UNSUPPORTED_PAGE" }, makeSender(777), vi.fn());
+
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(777);
+  });
+
+  it("still delivers the result to the admin tab even if closing the Shopee tab fails", async () => {
+    chromeMock.tabs.remove.mockRejectedValueOnce(new Error("tab already closed"));
+    await startSession("cap1", 777, 1);
+
+    const sendResponse = vi.fn();
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), sendResponse);
+
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(1, expect.objectContaining({ type: "CAPTURE_RESULT" }));
+  });
+});
+
+describe("handleCaptureAbort", () => {
+  async function startSession(captureId, shopeeTabId, adminTabId) {
+    chromeMock.tabs.create.mockResolvedValueOnce({ id: shopeeTabId });
+    await handleCaptureStart({ captureId, shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" }, makeSender(adminTabId), vi.fn());
+  }
+
+  it("task-H: closes the Shopee tab and removes the session on a page-side timeout abort", async () => {
+    await startSession("cap1", 777, 1);
+
+    const sendResponse = vi.fn();
+    await handleCaptureAbort({ captureId: "cap1" }, makeSender(1), sendResponse);
+
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(777);
+    expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it("is a safe no-op for an already-completed/unknown captureId", async () => {
+    const sendResponse = vi.fn();
+
+    await handleCaptureAbort({ captureId: "never-existed" }, makeSender(1), sendResponse);
+
+    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it("the runtime message listener routes CAPTURE_ABORT to handleCaptureAbort", async () => {
+    await startSession("cap1", 777, 1);
+
+    const [[listener]] = chromeMock.runtime.onMessage.addListener.mock.calls;
+    const sendResponse = vi.fn();
+
+    const handled = listener({ type: "CAPTURE_ABORT", captureId: "cap1" }, makeSender(1), sendResponse);
+
+    expect(handled).toBe(true);
+  });
+});
+
+describe("active Shopee deal revalidation — alarm + best-effort relay (task Part B)", () => {
+  it("Q: registers the recheck alarm on install", () => {
+    const [[listener]] = chromeMock.runtime.onInstalled.addListener.mock.calls;
+
+    listener();
+
+    expect(chromeMock.alarms.create).toHaveBeenCalledWith("shopee-recheck", { periodInMinutes: 60 });
+  });
+
+  it("Q: registerRecheckAlarm creates the alarm with the documented hourly period", () => {
+    registerRecheckAlarm();
+
+    expect(chromeMock.alarms.create).toHaveBeenCalledWith("shopee-recheck", { periodInMinutes: 60 });
+  });
+
+  it("S: relays the alarm to a matching open admin tab", async () => {
+    chromeMock.tabs.query.mockResolvedValueOnce([{ id: 42 }]);
+
+    const result = await handleRecheckAlarm();
+
+    expect(chromeMock.tabs.query).toHaveBeenCalledWith({
+      url: ["https://cheapskit.com/admin/sources/shopee*", "http://localhost:3000/admin/sources/shopee*"],
+    });
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(42, { type: "RECHECK_ALARM", startupCatchUp: false });
+    expect(result).toEqual({ relayed: true, tabCount: 1 });
+  });
+
+  it("AA: is an honest no-op with no fetch/network call when no matching admin tab is open", async () => {
+    chromeMock.tabs.query.mockResolvedValueOnce([]);
+
+    const result = await handleRecheckAlarm();
+
+    expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(result).toEqual({ relayed: false });
+  });
+
+  it("the alarms.onAlarm listener only reacts to this extension's own named alarm", () => {
+    const [[listener]] = chromeMock.alarms.onAlarm.addListener.mock.calls;
+
+    listener({ name: "some-other-extensions-alarm" });
+
+    expect(chromeMock.tabs.query).not.toHaveBeenCalled();
+  });
+
+  it("Z: onStartup re-registers the alarm and sets the startup catch-up flag", async () => {
+    const [[listener]] = chromeMock.runtime.onStartup.addListener.mock.calls;
+
+    await listener();
+
+    expect(chromeMock.alarms.create).toHaveBeenCalledWith("shopee-recheck", { periodInMinutes: 60 });
+    expect(localStorage.cheapskitShopeeStartupCatchUp).toBe(true);
   });
 });
 

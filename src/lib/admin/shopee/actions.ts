@@ -23,14 +23,15 @@ import { type ShopeeIntakeActionState } from "./types";
 
 const MAX_URL_LENGTH = 2048;
 
-export async function analyzeShopeeLinkAction(
-  _prevState: ShopeeIntakeActionState,
-  formData: FormData
-): Promise<ShopeeIntakeActionState> {
-  await requireAdmin();
-
-  const raw = formData.get("affiliateUrl");
-  const affiliateUrl = typeof raw === "string" ? raw.trim() : "";
+/**
+ * Shared body behind both `analyzeShopeeLinkAction` (bound to the single-link
+ * `<form>`) and `analyzeShopeeLinkForQueueAction` (called imperatively, one
+ * call per queue item — see useShopeeQueue.ts) — the exact same validation,
+ * the exact same call into `analyzeShopeeAffiliateLink`, the exact same
+ * revalidation. Neither caller re-implements any of this.
+ */
+async function runAnalyzeShopeeLink(rawAffiliateUrl: string): Promise<ShopeeIntakeActionState> {
+  const affiliateUrl = typeof rawAffiliateUrl === "string" ? rawAffiliateUrl.trim() : "";
 
   if (affiliateUrl.length === 0) {
     return { status: "error", message: "Paste a Shopee affiliate link first." };
@@ -55,6 +56,30 @@ export async function analyzeShopeeLinkAction(
   }
 
   return { status: "result", result };
+}
+
+export async function analyzeShopeeLinkAction(
+  _prevState: ShopeeIntakeActionState,
+  formData: FormData
+): Promise<ShopeeIntakeActionState> {
+  await requireAdmin();
+
+  const raw = formData.get("affiliateUrl");
+
+  return runAnalyzeShopeeLink(typeof raw === "string" ? raw : "");
+}
+
+/**
+ * The bulk-queue's per-item entry point (task Part A section 6: "reuse the
+ * existing proven flow") — a plain callable action (not `<form action>`
+ * bound, since useShopeeQueue.ts drives this programmatically, one item at
+ * a time) around the exact same `runAnalyzeShopeeLink` the single-link form
+ * uses. No second analysis implementation.
+ */
+export async function analyzeShopeeLinkForQueueAction(affiliateUrl: string): Promise<ShopeeIntakeActionState> {
+  await requireAdmin();
+
+  return runAnalyzeShopeeLink(affiliateUrl);
 }
 
 /**

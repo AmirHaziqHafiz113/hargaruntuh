@@ -193,6 +193,34 @@ export async function expireManualShopeeDeal(dealId: string): Promise<void> {
   }
 }
 
+/**
+ * Stamps `last_evaluated_at` (and `updated_at`) ONLY — the cheap "still
+ * fresh, nothing changed" recheck path (task Part B section 14: "unchanged
+ * price -> update verification freshness only, do NOT rerun Tavily +
+ * DeepSeek"). Never touches `status`, `score`, `reason`, or any factual
+ * price/discount column — those only ever change via a genuine
+ * `runShopeeDealPipeline` re-run (upsertManualShopeeDeal/expireManualShopeeDeal
+ * above), never from a mere freshness touch.
+ *
+ * `last_evaluated_at` (not `updated_at`) is what src/shopee/recheck.ts reads
+ * back to decide a deal's Fresh/Due/Overdue status — `updated_at` is also
+ * written by unrelated admin moderation actions (hide/reject/expire/activate,
+ * src/lib/admin/deals/actions.ts) and would misrepresent freshness if used
+ * for that purpose.
+ */
+export async function touchShopeeDealVerifiedAt(dealId: string): Promise<void> {
+  const now = new Date().toISOString();
+
+  const { error } = await supabaseAdmin
+    .from("deals")
+    .update({ last_evaluated_at: now, updated_at: now })
+    .eq("id", dealId);
+
+  if (error) {
+    fail("manual shopee deal freshness touch failed", error);
+  }
+}
+
 export interface UpsertManualShopeeDealResult {
   dealId: string;
   alreadyExisted: boolean;

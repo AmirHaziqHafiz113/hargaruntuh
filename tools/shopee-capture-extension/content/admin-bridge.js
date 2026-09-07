@@ -33,6 +33,18 @@ function postToPage(payload) {
 
 log("admin_bridge_ready");
 
+// One-time, best-effort: if background.js's onStartup handler left the
+// catch-up flag set (task Part B section Z — "browser startup prioritizes
+// overdue items"), tell the page immediately on load rather than waiting
+// for the next hourly alarm. Cleared right after reading so a later
+// reload of this same tab doesn't repeat the catch-up notice forever.
+chrome.storage.local.get("cheapskitShopeeStartupCatchUp").then((stored) => {
+  if (stored.cheapskitShopeeStartupCatchUp) {
+    chrome.storage.local.remove("cheapskitShopeeStartupCatchUp");
+    postToPage({ type: "CHEAPSKIT_SHOPEE_RECHECK_ALARM", startupCatchUp: true });
+  }
+});
+
 window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== window.location.origin) {
     return;
@@ -60,6 +72,19 @@ window.addEventListener("message", (event) => {
         postToPage({ type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT", captureId, status: "CAPTURE_EXTENSION_NOT_FOUND" });
       }
     });
+
+    return;
+  }
+
+  // The page's own RESULT_TIMEOUT_MS backstop fired (useShopeeCapture.ts) —
+  // relay to the background worker so it can close the orphaned Shopee tab
+  // (task Part A section 5/9: no leftover tabs on timeout).
+  if (data.type === "CHEAPSKIT_SHOPEE_CAPTURE_ABORT") {
+    const { captureId } = data;
+
+    log("capture_abort_forwarded");
+
+    chrome.runtime.sendMessage({ type: "CAPTURE_ABORT", captureId });
   }
 });
 
@@ -77,5 +102,13 @@ chrome.runtime.onMessage.addListener((message) => {
       status: message.status,
       facts: message.facts,
     });
+
+    return;
+  }
+
+  if (message.type === "RECHECK_ALARM") {
+    log("recheck_alarm_forwarded_to_admin");
+
+    postToPage({ type: "CHEAPSKIT_SHOPEE_RECHECK_ALARM", startupCatchUp: Boolean(message.startupCatchUp) });
   }
 });

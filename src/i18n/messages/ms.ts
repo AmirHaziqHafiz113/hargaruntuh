@@ -272,4 +272,133 @@ export const ms: Dictionary = {
     backToProductCta: "Kembali ke produk",
     backHomeCta: "Kembali ke laman utama",
   },
+
+  about: {
+    pageTitle: "Tentang Cheapskit",
+    metaDescription:
+      "Cheapskit ialah laman penemuan tawaran tertumpu Malaysia yang menyemak sama ada diskaun itu benar-benar berbaloi sebelum dipaparkan kepada anda.",
+    intro:
+      "Cheapskit wujud atas satu sebab: diskaun kedai dalam talian tidak selalu seperti yang kelihatan. Kami menjejak harga dan menyemaknya berdasarkan bukti sebenar sebelum mengisytiharkan sesuatu sebagai tawaran, supaya anda tidak perlu berbuat demikian.",
+    sections: [
+      {
+        heading: "Apa Yang Kami Lakukan",
+        body: "Kami memantau harga daripada kedai dalam talian dan pasaran, dan — apabila bukti tersedia — membandingkan harga semasa dengan harga runcit biasa di Malaysia. Sesuatu penyenaraian hanya dipaparkan sebagai tawaran di Cheapskit apabila perbandingan itu benar-benar menyokongnya, bukan sekadar kerana kedai meletakkan lencana diskaun.",
+      },
+      {
+        heading: "Bagaimana Kami Menjana Pendapatan",
+        body: "Sebahagian pautan di Cheapskit ialah pautan gabungan (affiliate). Jika anda membeli melalui pautan tersebut, kami mungkin memperoleh komisen kecil daripada kedai atau pasaran itu — ini tidak meningkatkan harga yang anda bayar. Sama ada sesuatu dipaparkan sebagai tawaran ditentukan sebelum sebarang komisen diambil kira.",
+      },
+      {
+        heading: "Bukan Penjual",
+        body: "Cheapskit ialah laman penemuan dan perbandingan, bukan peruncit atau pasaran. Apabila anda mengklik pautan, anda membeli daripada kedai atau pasaran asal — seperti Shopee atau peruncit yang disenaraikan — dan penyenaraian, stok serta harga akhir mereka yang terpakai, bukan milik kami.",
+      },
+    ],
+  },
+
+  contact: {
+    pageTitle: "Hubungi Kami",
+    metaDescription: "Cara menghubungi Cheapskit dan di mana untuk mendapatkan jawapan buat masa ini.",
+    intro:
+      "Cheapskit belum mempunyai peti masuk sokongan khusus lagi. Berikut adalah apa yang tersedia sekarang, dan ke mana untuk merujuk semasa ciri ini sedang dibina.",
+    sections: [
+      {
+        heading: "Sesuatu Kelihatan Tidak Kena?",
+        body: "Maklumat tawaran disemak pada masa ia diterbitkan, tetapi harga dan stok berubah dengan pantas, dan kesilapan mungkin berlaku. Jika harga atau diskaun kelihatan tidak kena, anggap penyenaraian kedai itu sendiri sebagai sumber rujukan sebenar — angka harga dan penjimatan Cheapskit adalah panduan, bukan jaminan.",
+      },
+      {
+        heading: "Buat Masa Ini",
+        body: "Anda boleh melayari tawaran aktif, membaca cara Cheapskit berfungsi, atau menyemak Terma Penggunaan, Dasar Privasi dan Pendedahan Gabungan kami untuk maklumat lanjut tentang cara laman ini beroperasi.",
+      },
+    ],
+  },
+
+  terms: {
+    pageTitle: "Terma Penggunaan",
+    metaDescription: "Terma yang terpakai untuk penggunaan Cheapskit, dalam bahasa yang mudah difahami.",
+    intro:
+      "Terma ini merangkumi penggunaan anda terhadap Cheapskit. Ini adalah ringkasan praktikal peringkat MVP tentang cara laman ini berfungsi, bukan nasihat undang-undang formal. Dengan menggunakan Cheapskit, anda bersetuju dengan perkara di bawah.",
+    sections: [
+      {
+        heading: "Apakah Cheapskit",
+        body: "Cheapskit ialah laman penemuan tawaran dan perbandingan harga yang meliputi kedai dalam talian dan pasaran yang tersedia di Malaysia. Kami tidak menjual, menghantar atau memenuhi sebarang produk secara langsung, dan kami bukan pihak dalam sebarang pembelian yang anda buat melalui pautan di laman ini.",
+      },
+      {
+        heading: "Pautan Gabungan",
+        body: "Banyak pautan di Cheapskit ialah pautan gabungan. Mengklik pautan tersebut dan menyelesaikan pembelian mungkin memperoleh Cheapskit komisen daripada kedai atau pasaran itu. Ini tidak sama sekali meningkatkan harga yang anda dikenakan. Rujuk Pendedahan Gabungan kami untuk maklumat lanjut.",
+      },
+      {
+        heading: "Ketepatan Maklumat",
+        body: "Harga, diskaun, tahap stok dan skor tawaran yang dipaparkan di Cheapskit adalah berdasarkan maklumat yang tersedia semasa ia terakhir disemak, dan boleh berubah di kedai atau pasaran pada bila-bila masa, termasuk selepas anda mengklik pautan. Sentiasa sahkan harga akhir, ketersediaan dan terma di laman kedai atau pasaran itu sendiri sebelum membeli.",
+      },
+      {
+        heading: "Tiada Jaminan",
+        body: "Cheapskit disediakan \"seadanya,\" tanpa sebarang jaminan dalam apa jua bentuk, sama ada nyata atau tersirat, termasuk berkaitan ketepatan, kesempurnaan atau ketepatan masa bagi sebarang maklumat harga, diskaun atau produk yang dipaparkan.",
+      },
+      {
+        heading: "Had Liabiliti",
+        body: "Setakat yang dibenarkan oleh undang-undang, Cheapskit tidak bertanggungjawab atas sebarang kerugian atau kerosakan yang timbul daripada pergantungan anda terhadap maklumat yang dipaparkan di laman ini, atau daripada urusan anda dengan mana-mana kedai atau pasaran pihak ketiga yang dipautkan daripadanya.",
+      },
+      {
+        heading: "Perubahan Kepada Terma Ini",
+        body: "Kami mungkin mengemas kini terma ini apabila Cheapskit berubah. Terus menggunakan laman ini selepas kemas kini bermakna anda menerima terma yang disemak semula.",
+      },
+    ],
+  },
+
+  privacy: {
+    pageTitle: "Dasar Privasi",
+    metaDescription: "Apa yang Cheapskit kumpul, sebabnya, dan cara ia digunakan.",
+    intro:
+      "Ini adalah ringkasan praktikal peringkat MVP tentang apa yang Cheapskit kumpul dan sebabnya, bukan pengganti nasihat undang-undang formal. Kami mengumpul seminimum mungkin untuk menjalankan laman ini.",
+    sections: [
+      {
+        heading: "Apa Yang Kami Kumpul",
+        body: "Jika anda menyediakan makluman harga, kami mengumpul alamat e-mel yang anda berikan dan produk/harga yang anda ingin dimaklumkan, semata-mata untuk menghantar makluman tersebut. Maklumat teknikal standard, seperti halaman yang dilawati, juga mungkin dikumpul untuk memastikan laman ini berjalan dengan lancar dan memahami penggunaan keseluruhan.",
+      },
+      {
+        heading: "Bagaimana Kami Menggunakannya",
+        body: "E-mel makluman harga digunakan hanya untuk memberitahu anda apabila syarat harga pilihan anda dipenuhi, dan untuk membolehkan anda mengesahkan atau berhenti melanggan makluman tersebut. Kami tidak menjual maklumat peribadi anda.",
+      },
+      {
+        heading: "Kuki & Analitik",
+        body: "Cheapskit mungkin menggunakan analitik asas yang mengambil kira privasi untuk memahami cara laman ini digunakan, dan kuki fungsian yang diperlukan untuk laman ini berfungsi dengan betul, seperti mengingati pilihan bahasa anda.",
+      },
+      {
+        heading: "Pautan Pihak Ketiga & Gabungan",
+        body: "Mengklik pautan ke kedai atau pasaran akan membawa anda ke pihak ketiga dengan amalan privasi tersendiri, berasingan daripada Cheapskit. Kami menggalakkan anda menyemak dasar mereka sebelum memberikan sebarang maklumat di sana.",
+      },
+      {
+        heading: "Keselamatan Data",
+        body: "Kami mengambil langkah munasabah dan praktikal untuk melindungi maklumat terhad yang kami simpan, tetapi tiada perkhidmatan dalam talian dapat menjamin keselamatan sepenuhnya.",
+      },
+      {
+        heading: "Hubungi Kami",
+        body: "Cheapskit belum mempunyai peti masuk privasi khusus lagi — lihat halaman Hubungi Kami kami untuk apa yang tersedia sekarang.",
+      },
+    ],
+  },
+
+  affiliateDisclosure: {
+    pageTitle: "Pendedahan Gabungan",
+    metaDescription: "Cara Cheapskit menggunakan pautan gabungan, dan apa maksudnya untuk anda.",
+    intro: "Cheapskit disokong oleh pembaca melalui pautan gabungan. Berikut adalah maksud sebenarnya.",
+    sections: [
+      {
+        heading: "Apakah Pautan Gabungan?",
+        body: "Pautan gabungan ialah pautan yang dijejak ke kedai atau pasaran. Jika anda mengklik pautan tersebut dan membuat pembelian, kedai atau pasaran itu mungkin membayar Cheapskit komisen kecil, tanpa sebarang kos tambahan kepada anda.",
+      },
+      {
+        heading: "Ia Tidak Menyebabkan Anda Membayar Lebih",
+        body: "Menggunakan pautan gabungan tidak sama sekali meningkatkan harga yang anda bayar. Harga yang dipaparkan di laman kedai atau pasaran itu sendiri ialah harga yang anda dikenakan, sama ada dengan komisen atau tidak.",
+      },
+      {
+        heading: "Tawaran Dinilai Secara Bebas",
+        body: "Sama ada sesuatu dipaparkan sebagai tawaran di Cheapskit ditentukan dengan membandingkan harganya berdasarkan bukti yang tersedia, bukan berdasarkan pautan mana yang membayar komisen. Sesuatu produk tidak dipromosikan lebih, atau dinilai dengan piawaian lebih rendah, kerana ia kebetulan pautan gabungan.",
+      },
+      {
+        heading: "Bukan Penjual",
+        body: "Cheapskit tidak menjual, menghantar atau mengendalikan pembayaran untuk sebarang produk yang dipaparkan di laman ini, melainkan dinyatakan sebaliknya secara jelas pada sesuatu halaman. Kedai atau pasaran yang anda diarahkan kepada adalah penjual, dan terma, stok serta harga mereka yang terpakai.",
+      },
+    ],
+  },
 };

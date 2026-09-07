@@ -67,7 +67,13 @@ import { buildShopeeMarketJudge } from "./market-deal-judge";
 import type { MarketPriceProviderResult, MarketPriceQuery } from "./market/types";
 import { qualifyShopeeDealAgainstMarket, type ShopeeMarketQualification } from "./market-qualify";
 import { resolveShopeeAffiliateLink } from "./resolve-link";
-import type { AnalyzeShopeeLinkResult, ShopeeManualFactsWithPrice, ShopeeNotADealResult } from "./types";
+import type {
+  AnalyzeShopeeLinkResult,
+  ShopeeAnalysisFailure,
+  ShopeeBrowserResolutionRequired,
+  ShopeeManualFactsWithPrice,
+  ShopeeNotADealResult,
+} from "./types";
 
 /** The shape both `deals.reason.marketBenchmark` (deal-write.ts) and the admin-facing result echo — admin transparency only, never re-derived from this stored copy. */
 type ShopeeDealMarketBenchmark = NonNullable<UpsertManualShopeeDealInput["marketBenchmark"]>;
@@ -116,6 +122,17 @@ export interface AnalyzeShopeeLinkOptions extends ShopeeDealPipelineOptions {
   /** Overridable for tests — see resolve-link.ts. Defaults to a real bounded HTTPS fetch. */
   fetcher?: (url: string) => Promise<BoundedFetchResult>;
 }
+
+export interface ResolveShopeeManualFactsOptions {
+  /** Overridable for tests — see resolve-link.ts. Defaults to a real bounded HTTPS fetch. */
+  fetcher?: (url: string) => Promise<BoundedFetchResult>;
+}
+
+/** Either a terminal early-exit result (the caller must stop here) or the trusted facts ready for `runShopeeDealPipeline`. */
+export type ResolveShopeeManualFactsResult =
+  | ShopeeAnalysisFailure
+  | ShopeeBrowserResolutionRequired
+  | { status: "ok"; facts: ShopeeManualFactsWithPrice };
 
 function mapRejectionReason(reason: DealFilterRejectionReason): ShopeeNotADealResult["reason"] {
   switch (reason) {
@@ -434,10 +451,21 @@ export async function runShopeeDealPipeline(
   };
 }
 
-export async function analyzeShopeeAffiliateLink(
+/**
+ * The resolve -> fetch -> extract prefix of the manual Shopee intake flow,
+ * pulled out on its own so a caller can get trusted `ShopeeManualFactsWithPrice`
+ * WITHOUT running the rest of the pipeline (market qualification, DealJudge,
+ * persistence) — needed by the recheck flow's cheap "is the price still the
+ * same" peek (src/shopee/recheck.ts), which must never touch Tavily/DeepSeek
+ * for an unchanged deal. `analyzeShopeeAffiliateLink` below is just this
+ * function followed by `runShopeeDealPipeline` — a pure refactor, not a
+ * behavior change (see analyze.test.ts, which exercises the combined flow
+ * end-to-end and must keep passing unmodified).
+ */
+export async function resolveShopeeManualFacts(
   affiliateUrl: string,
-  options: AnalyzeShopeeLinkOptions = {}
-): Promise<AnalyzeShopeeLinkResult> {
+  options: ResolveShopeeManualFactsOptions = {}
+): Promise<ResolveShopeeManualFactsResult> {
   const resolution = await resolveShopeeAffiliateLink(affiliateUrl, { fetcher: options.fetcher });
 
   if (resolution.status === "INVALID_URL") {
@@ -506,5 +534,18 @@ export async function analyzeShopeeAffiliateLink(
     shopName: extracted.shopName,
   };
 
-  return runShopeeDealPipeline(facts, options);
+  return { status: "ok", facts };
+}
+
+export async function analyzeShopeeAffiliateLink(
+  affiliateUrl: string,
+  options: AnalyzeShopeeLinkOptions = {}
+): Promise<AnalyzeShopeeLinkResult> {
+  const resolved = await resolveShopeeManualFacts(affiliateUrl, { fetcher: options.fetcher });
+
+  if (resolved.status !== "ok") {
+    return resolved;
+  }
+
+  return runShopeeDealPipeline(resolved.facts, options);
 }
