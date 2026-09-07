@@ -38,7 +38,8 @@ import type { FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
 
 import { classifyRetailDomainCredibility } from "./retail-discovery/domain-credibility";
-import { verifyUnknownRetailerCandidate } from "./retail-discovery/unknown-retailer-verification";
+import { logAcceptedObservation, logCandidateOutcome, type CandidateRejectionReason } from "./retail-discovery/diagnostics";
+import { verifyUnknownRetailerCandidate, type IdentityResolution } from "./retail-discovery/unknown-retailer-verification";
 import { createTavilyRetailUrlDiscoveryProvider } from "./tavily/tavily-retail-url-discovery";
 import { fetchExistingCheapskitMarketObservations } from "./existing-data-provider";
 import { listActiveRetailerSources, createOnDemandRetailAcquisitionProvider } from "./on-demand-retail-acquisition";
@@ -127,6 +128,27 @@ interface FetchAndAcceptContext {
   existingUrls: Set<string>;
   observations: MarketPriceObservation[];
   credibleCount: () => number;
+  /** Which discovery pass this is — surfaced in diagnostics only (task section 4), e.g. "tavily_query_1". */
+  stage: string;
+}
+
+/** Maps retail-fetch.ts's own failure reasons to the stable, log-safe vocabulary (task section 4). */
+function fetchFailureReasonCode(reason: "fetch_failed" | "not_a_product" | "no_price"): CandidateRejectionReason {
+  switch (reason) {
+    case "fetch_failed":
+      return "FETCH_FAILED";
+    case "not_a_product":
+      return "NOT_PRODUCT_PAGE";
+    case "no_price":
+      return "NO_PRICE";
+    default:
+      return "EXTRACTION_FAILED";
+  }
+}
+
+/** The FINAL identity-acceptance signal (task section 2) — never re-derived by any downstream gate. */
+function identityResolutionFromDecision(decision: Awaited<ReturnType<typeof matchRetailCandidate>>): IdentityResolution {
+  return decision.identityConfidence === "HIGH" ? "DETERMINISTIC_HIGH" : "AI_CONFIRMED_SAME_PRODUCT";
 }
 
 /**
@@ -160,18 +182,40 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
     });
 
     if (!fetched.ok) {
+      logCandidateOutcome({ domain: discoveredUrl.domain, stage: ctx.stage, outcome: "rejected", reason: fetchFailureReasonCode(fetched.reason), pricePresent: false });
       continue;
     }
 
     const decision = await ctx.matchCandidate(ctx.shopeeTitle, fetched.candidate.title, ctx.acquisitionQuery);
 
     if (!decision.accepted) {
+      const reason: CandidateRejectionReason =
+        decision.identityConfidence === "LOW" && decision.aiOutcome === "NOT_USED"
+          ? "IDENTITY_LOW"
+          : decision.aiOutcome === "DIFFERENT_PRODUCT"
+            ? "AI_DIFFERENT_PRODUCT"
+            : decision.aiOutcome === "UNAVAILABLE"
+              ? "AI_UNAVAILABLE"
+              : "AI_UNCERTAIN";
+
+      logCandidateOutcome({
+        domain: discoveredUrl.domain,
+        stage: ctx.stage,
+        outcome: "rejected",
+        reason,
+        identityConfidence: decision.identityConfidence,
+        aiMatch: decision.aiOutcome,
+        pageConfirmation: fetched.candidate.pageConfirmation,
+        pricePresent: true,
+        availability: fetched.candidate.availability,
+      });
       continue;
     }
 
     const credibility = classifyRetailDomainCredibility({ url: fetched.candidate.url, brand: ctx.brand, knownRetailerHostnames: ctx.knownRetailerHostnames });
 
     let sourceType: MarketEvidenceSourceType;
+    let identityResolution: IdentityResolution;
 
     if (credibility === "OFFICIAL_BRAND" || credibility === "KNOWN_RETAILER") {
       // Both map to the SAME existing, truthful evidence type —
@@ -183,12 +227,15 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
       // intentionally never populated from a discovered candidate, a
       // documented limitation rather than a fabricated fact.
       sourceType = "AUTHORIZED_RETAILER";
+      identityResolution = identityResolutionFromDecision(decision);
     } else {
       // UNKNOWN_RETAILER is NOT automatically trusted, but is NOT
       // automatically discarded either — it must clear every deterministic
       // verification check (HTTPS, product-shaped URL, MYR price, in-stock,
-      // corroborated commerce-page confirmation, HIGH-confidence identity,
-      // not a generic hosted-store platform) before becoming a
+      // corroborated commerce-page confirmation, an ACCEPTED identity —
+      // deterministic HIGH or AI-confirmed SAME_PRODUCT, see
+      // unknown-retailer-verification.ts's own incident doc — and not a
+      // generic hosted-store platform) before becoming a
       // VERIFIED_UNKNOWN_RETAILER observation, a deliberately LOWER-trust
       // tier (see benchmark.ts's own doc for how confidence weighting
       // reflects that).
@@ -199,13 +246,27 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
         availability: fetched.candidate.availability,
         pageConfirmation: fetched.candidate.pageConfirmation,
         identityConfidence: decision.identityConfidence,
+        aiOutcome: decision.aiOutcome,
       });
 
       if (!verification.qualifies) {
+        logCandidateOutcome({
+          domain: discoveredUrl.domain,
+          stage: ctx.stage,
+          outcome: "rejected",
+          reason: verification.reasonCode ?? "UNKNOWN_RETAILER_VERIFICATION_FAILED",
+          identityConfidence: decision.identityConfidence,
+          aiMatch: decision.aiOutcome,
+          pageConfirmation: fetched.candidate.pageConfirmation,
+          pricePresent: true,
+          availability: fetched.candidate.availability,
+          credibility: "UNKNOWN_RETAILER",
+        });
         continue;
       }
 
       sourceType = "VERIFIED_UNKNOWN_RETAILER";
+      identityResolution = verification.identityResolution ?? identityResolutionFromDecision(decision);
     }
 
     const observation = toObservation(fetched.candidate, decision.identityConfidence, sourceType);
@@ -213,6 +274,19 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
     if (observation) {
       ctx.observations.push(observation);
       ctx.existingUrls.add(observation.url);
+
+      logCandidateOutcome({
+        domain: discoveredUrl.domain,
+        stage: ctx.stage,
+        outcome: "accepted",
+        identityConfidence: decision.identityConfidence,
+        aiMatch: decision.aiOutcome,
+        pageConfirmation: fetched.candidate.pageConfirmation,
+        pricePresent: true,
+        availability: fetched.candidate.availability,
+        credibility,
+      });
+      logAcceptedObservation({ domain: discoveredUrl.domain, sourceType, price: observation.price, identityResolution });
     }
   }
 }
@@ -302,7 +376,7 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
 
       const knownRetailerHostnames = await listKnownRetailerHostnames();
       const budget: FetchBudget = { remaining: TAVILY_FETCH_BUDGET };
-      const fetchContext: FetchAndAcceptContext = {
+      const baseFetchContext = {
         fetchCandidatePage,
         matchCandidate,
         shopeeTitle,
@@ -318,7 +392,7 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
       try {
         const firstQuery = (await urlDiscoveryProvider.discoverCandidateUrls(acquisitionQuery, { queryIndex: 1 })).candidates;
 
-        await fetchVerifyAndAcceptCandidates(firstQuery, fetchContext);
+        await fetchVerifyAndAcceptCandidates(firstQuery, { ...baseFetchContext, stage: "tavily_query_1" });
       } catch (error) {
         console.error("[shopee-retail-benchmark] Tavily query #1 failed:", error);
       }
@@ -330,7 +404,7 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
       try {
         const secondQuery = (await urlDiscoveryProvider.discoverCandidateUrls(acquisitionQuery, { queryIndex: 2 })).candidates;
 
-        await fetchVerifyAndAcceptCandidates(secondQuery, fetchContext);
+        await fetchVerifyAndAcceptCandidates(secondQuery, { ...baseFetchContext, stage: "tavily_query_2" });
       } catch (error) {
         console.error("[shopee-retail-benchmark] Tavily query #2 failed:", error);
       }

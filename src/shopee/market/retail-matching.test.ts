@@ -119,4 +119,71 @@ describe("matchRetailCandidate", () => {
     expect(decision.accepted).toBe(true);
     expect(decision.identityConfidence).toBe("MEDIUM");
   });
+
+  describe("RetailMatchDecision.aiOutcome — the FINAL match result, explicit rather than re-derivable from identityConfidence alone", () => {
+    it("is 'NOT_USED' on a deterministic HIGH accept — AI never consulted", async () => {
+      const decision = await matchRetailCandidate("Razer BlackShark V2 X", "Razer BlackShark V2 X Wired Gaming Headset", query());
+
+      expect(decision.aiOutcome).toBe("NOT_USED");
+    });
+
+    it("is 'NOT_USED' on a deterministic LOW reject — AI never consulted", async () => {
+      const decision = await matchRetailCandidate("Razer BlackShark V2 X", "Logitech G Pro X Headset", query());
+
+      expect(decision.aiOutcome).toBe("NOT_USED");
+    });
+
+    it("is 'SAME_PRODUCT' on an AI-confirmed MEDIUM accept — the exact signal unknown-retailer-verification.ts's fix depends on", async () => {
+      const q: RetailAcquisitionQuery = { brand: "razer", model: null, searchName: "razer" };
+      const decision = await matchRetailCandidate("Razer Something", "Razer Something Else Entirely", q, { resolveAmbiguous: async () => "SAME_PRODUCT" });
+
+      expect(decision.accepted).toBe(true);
+      expect(decision.identityConfidence).toBe("MEDIUM");
+      expect(decision.aiOutcome).toBe("SAME_PRODUCT");
+    });
+
+    it("is 'DIFFERENT_PRODUCT' on an AI-rejected MEDIUM reject", async () => {
+      const q: RetailAcquisitionQuery = { brand: "razer", model: null, searchName: "razer" };
+      const decision = await matchRetailCandidate("Razer Something", "Razer Something Else Entirely", q, { resolveAmbiguous: async () => "DIFFERENT_PRODUCT" });
+
+      expect(decision.aiOutcome).toBe("DIFFERENT_PRODUCT");
+    });
+
+    it("is 'UNCERTAIN' when the AI resolver itself answers UNCERTAIN", async () => {
+      const q: RetailAcquisitionQuery = { brand: "razer", model: null, searchName: "razer" };
+      const decision = await matchRetailCandidate("Razer Something", "Razer Something Else Entirely", q, { resolveAmbiguous: async () => "UNCERTAIN" });
+
+      expect(decision.aiOutcome).toBe("UNCERTAIN");
+    });
+
+    it("is 'UNAVAILABLE' when the resolver itself reports the AI call as unavailable — distinct from a genuine UNCERTAIN answer", async () => {
+      const q: RetailAcquisitionQuery = { brand: "razer", model: null, searchName: "razer" };
+      const decision = await matchRetailCandidate("Razer Something", "Razer Something Else Entirely", q, { resolveAmbiguous: async () => "UNAVAILABLE" });
+
+      expect(decision.accepted).toBe(false);
+      expect(decision.aiOutcome).toBe("UNAVAILABLE");
+    });
+  });
+});
+
+describe("resolveAmbiguousRetailMatchWithAI — distinguishes AI-unavailable from AI-genuinely-uncertain", () => {
+  it("returns UNAVAILABLE (not UNCERTAIN) when the underlying DeepSeek call fails/isn't configured", async () => {
+    vi.doMock("@/ai/deepseek/client", () => ({
+      callDeepSeekChatJSON: vi.fn(async () => ({ status: "not_configured" as const, latencyMs: 0 })),
+    }));
+    vi.resetModules();
+
+    const { resolveAmbiguousRetailMatchWithAI } = await import("./retail-matching");
+
+    const outcome = await resolveAmbiguousRetailMatchWithAI("Razer Something", "Razer Something Else", {
+      brand: "razer",
+      model: null,
+      searchName: "razer",
+    });
+
+    expect(outcome).toBe("UNAVAILABLE");
+
+    vi.doUnmock("@/ai/deepseek/client");
+    vi.resetModules();
+  });
 });

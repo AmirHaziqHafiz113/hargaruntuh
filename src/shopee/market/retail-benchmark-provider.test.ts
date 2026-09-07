@@ -28,7 +28,12 @@ function candidate(merchant: string, url: string, price: number, title = "REAIM 
 }
 
 function acceptAllMatcher(identityConfidence: IdentityConfidence = "HIGH") {
-  return async (): Promise<RetailMatchDecision> => ({ accepted: true, identityConfidence, reason: "test" });
+  return async (): Promise<RetailMatchDecision> => ({
+    accepted: true,
+    identityConfidence,
+    aiOutcome: identityConfidence === "HIGH" ? "NOT_USED" : "SAME_PRODUCT",
+    reason: "test",
+  });
 }
 
 describe("createMalaysiaRetailBenchmarkProvider", () => {
@@ -160,7 +165,7 @@ describe("createMalaysiaRetailBenchmarkProvider", () => {
       matchCandidate: async (shopeeTitle: string): Promise<RetailMatchDecision> => {
         receivedShopeeTitle = shopeeTitle;
 
-        return { accepted: true, identityConfidence: "HIGH", reason: "test" };
+        return { accepted: true, identityConfidence: "HIGH", aiOutcome: "NOT_USED", reason: "test" };
       },
     });
 
@@ -176,7 +181,7 @@ describe("createMalaysiaRetailBenchmarkProvider", () => {
         providerName: "fake",
         acquireCandidates: async () => ({ candidates: [candidate("Wrong Product Retailer", "https://wrong.my/p", 50)] }),
       },
-      matchCandidate: async (): Promise<RetailMatchDecision> => ({ accepted: false, identityConfidence: "LOW", reason: "different product" }),
+      matchCandidate: async (): Promise<RetailMatchDecision> => ({ accepted: false, identityConfidence: "LOW", aiOutcome: "NOT_USED", reason: "different product" }),
     });
 
     const result = await provider.fetchObservations(REAIM_QUERY);
@@ -825,5 +830,64 @@ describe("createMalaysiaRetailBenchmarkProvider — Tavily two-query cost contro
     await provider.fetchObservations(RAZER_QUERY);
 
     expect(discoverCandidateUrls).not.toHaveBeenCalled();
+  });
+});
+
+describe("createMalaysiaRetailBenchmarkProvider — production incident fix: MEDIUM + AI SAME_PRODUCT must not be re-rejected", () => {
+  // Section 9: the exact Razer Barracuda X production-shaped fixture — an unknown Malaysian retailer whose page
+  // title is close-but-not-identical to Shopee's (deterministic MEDIUM), DeepSeek confirms SAME_PRODUCT, and the
+  // candidate must be allowed to proceed through VERIFIED_UNKNOWN_RETAILER checks and be accepted at its real price.
+  it("Razer Barracuda X fixture: an unknown retailer resolved MEDIUM+SAME_PRODUCT by DeepSeek is accepted at RM329, never rejected for being MEDIUM", async () => {
+    const url = "https://coolgadgets.com.my/product/razer-barracuda-x";
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([discoveredUrl(url, "Razer Barracuda X Wireless Gaming Mouse Headset Combo")]),
+      // Fetched page title is real but different enough from the Shopee title that deterministic matching only reaches MEDIUM.
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 329 }, { [url]: "Razer Barracuda X Wireless Gaming Headset - Malaysia Edition" }),
+      matchCandidate: (shopeeTitle: string, candidateTitle: string, q) => matchRetailCandidate(shopeeTitle, candidateTitle, q, { resolveAmbiguous: async () => "SAME_PRODUCT" }),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    const result = await provider.fetchObservations(RAZER_QUERY);
+
+    expect(result.observations).toHaveLength(1);
+    expect(result.observations[0].sourceType).toBe("VERIFIED_UNKNOWN_RETAILER");
+    // Test H: the price is the actual fetched page price — never a Tavily/DeepSeek value (neither ever supplies one).
+    expect(result.observations[0].price).toBe(329);
+  });
+
+  // Test I: safe diagnostics expose no API key, snippet, raw HTML, or tracking query values.
+  it("I: candidate/observation diagnostic logs never contain API keys, snippets, or full URLs with query strings", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    const url = "https://coolgadgets.com.my/product/razer-barracuda-x?utm_source=tavily&fbclid=SENSITIVE_TRACKING_TOKEN";
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([discoveredUrl(url, "Razer Barracuda X Wireless Gaming Headset")]),
+      fetchCandidatePage: makeFetchCandidatePage({ [url]: 329 }),
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    await provider.fetchObservations(RAZER_QUERY);
+
+    const loggedText = logSpy.mock.calls.map((call) => JSON.stringify(call)).join("\n");
+
+    expect(loggedText).not.toContain("SENSITIVE_TRACKING_TOKEN");
+    expect(loggedText).not.toContain("utm_source");
+    expect(loggedText).not.toContain("fbclid");
+    expect(loggedText).not.toContain("?");
+    expect(loggedText).not.toContain("api_key");
+    expect(loggedText).not.toContain("Authorization");
+
+    const candidateLogCall = logSpy.mock.calls.find((call) => call[0] === "[retail-discovery-candidate]");
+    expect(candidateLogCall).toBeDefined();
+    const loggedPayload = candidateLogCall?.[1] as Record<string, unknown>;
+    expect(loggedPayload.domain).toBe("coolgadgets.com.my");
+
+    logSpy.mockRestore();
   });
 });

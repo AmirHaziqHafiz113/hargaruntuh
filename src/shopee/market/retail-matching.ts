@@ -119,7 +119,15 @@ export function classifyRetailCandidateMatch(candidateTitle: string, query: Reta
   return { confidence: base, sizeConflict: false };
 }
 
-export type AiMatchOutcome = "SAME_PRODUCT" | "DIFFERENT_PRODUCT" | "UNCERTAIN";
+/**
+ * `UNAVAILABLE` is a LOCAL sentinel this module adds — DeepSeek itself never
+ * returns it (its own JSON contract is 3-valued, see isAiMatchOutcome
+ * below); it distinguishes "the AI call itself failed/wasn't configured"
+ * from "the AI genuinely responded but couldn't decide" (UNCERTAIN) for
+ * diagnostics — both still reject identically, this is a logging-precision
+ * distinction only, never a behavior difference.
+ */
+export type AiMatchOutcome = "SAME_PRODUCT" | "DIFFERENT_PRODUCT" | "UNCERTAIN" | "UNAVAILABLE";
 
 const AI_MATCH_SYSTEM_PROMPT = `You resolve whether two e-commerce product titles refer to the EXACT SAME sellable product (same model, same capacity/variant) — never a similar or related one.
 
@@ -177,7 +185,7 @@ export async function resolveAmbiguousRetailMatchWithAI(shopeeTitle: string, can
   });
 
   if (result.status !== "ok" || !result.content) {
-    return "UNCERTAIN";
+    return "UNAVAILABLE";
   }
 
   return parseAiMatchContent(result.content) ?? "UNCERTAIN";
@@ -186,6 +194,14 @@ export async function resolveAmbiguousRetailMatchWithAI(shopeeTitle: string, can
 export interface RetailMatchDecision {
   accepted: boolean;
   identityConfidence: IdentityConfidence;
+  /**
+   * The FINAL matching signal, explicit rather than re-derivable — a
+   * downstream gate (e.g. unknown-retailer-verification.ts) must never
+   * infer "was this AI-confirmed" from `identityConfidence` alone.
+   * "NOT_USED" means the deterministic layer alone decided (HIGH or LOW,
+   * AI never consulted).
+   */
+  aiOutcome: AiMatchOutcome | "NOT_USED";
   reason: string;
 }
 
@@ -209,13 +225,14 @@ export async function matchRetailCandidate(
   const deterministic = classifyRetailCandidateMatch(candidateTitle, query);
 
   if (deterministic.confidence === "HIGH") {
-    return { accepted: true, identityConfidence: "HIGH", reason: "Deterministic brand+model match." };
+    return { accepted: true, identityConfidence: "HIGH", aiOutcome: "NOT_USED", reason: "Deterministic brand+model match." };
   }
 
   if (deterministic.confidence === "LOW") {
     return {
       accepted: false,
       identityConfidence: "LOW",
+      aiOutcome: "NOT_USED",
       reason: deterministic.sizeConflict ? "Rejected: conflicting capacity/size token (e.g. different L/W/V variant)." : "Rejected: brand or variant mismatch.",
     };
   }
@@ -224,12 +241,20 @@ export async function matchRetailCandidate(
   const outcome = await resolveAmbiguous(shopeeTitle, candidateTitle, query);
 
   if (outcome === "SAME_PRODUCT") {
-    return { accepted: true, identityConfidence: "MEDIUM", reason: "AI-resolved ambiguous title match (SAME_PRODUCT)." };
+    // MEDIUM + AI-confirmed SAME_PRODUCT is an explicit, successful identity
+    // verification — accepted here, and this SAME signal (identityConfidence
+    // "MEDIUM" + aiOutcome "SAME_PRODUCT") must be honored by every
+    // downstream gate, never re-rejected merely because the ORIGINAL
+    // deterministic confidence was MEDIUM.
+    return { accepted: true, identityConfidence: "MEDIUM", aiOutcome: "SAME_PRODUCT", reason: "AI-resolved ambiguous title match (SAME_PRODUCT)." };
   }
 
-  return {
-    accepted: false,
-    identityConfidence: "LOW",
-    reason: outcome === "DIFFERENT_PRODUCT" ? "AI-resolved ambiguous title match: DIFFERENT_PRODUCT." : "AI match UNCERTAIN — rejected, never accepted on unproven evidence.",
-  };
+  const reason =
+    outcome === "DIFFERENT_PRODUCT"
+      ? "AI-resolved ambiguous title match: DIFFERENT_PRODUCT."
+      : outcome === "UNAVAILABLE"
+        ? "AI unavailable — rejected, never accepted without proof."
+        : "AI match UNCERTAIN — rejected, never accepted on unproven evidence.";
+
+  return { accepted: false, identityConfidence: "LOW", aiOutcome: outcome, reason };
 }
