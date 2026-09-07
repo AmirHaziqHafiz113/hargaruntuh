@@ -77,6 +77,66 @@ describe("extractShopeeProductFacts", () => {
     expect(result).toMatchObject({ ready: true, incomplete: false, facts: { currentPrice: 100, referencePrice: 150 } });
   });
 
+  it("a normal price with no nearby qualifier text defaults to priceQualifier NORMAL", () => {
+    const doc = parse(`<h1>Normal Product</h1><div class="price-current">RM100</div>`);
+
+    const result = extractShopeeProductFacts(doc);
+
+    expect(result).toMatchObject({ facts: { currentPrice: 100, priceQualifier: "NORMAL" } });
+  });
+
+  it("AFTER-VOUCHER SAFETY: a price with a bare-text-sibling 'After Voucher' label is captured with priceQualifier AFTER_VOUCHER, never dropped as an excluded voucher amount", () => {
+    const doc = parse(`
+      <h1>Razer BlackShark V2 X</h1>
+      <div class="price-block"><span class="price-current">RM88.91</span> After Voucher</div>
+    `);
+
+    const result = extractShopeeProductFacts(doc);
+
+    expect(result).toMatchObject({
+      ready: true,
+      incomplete: false,
+      facts: { currentPrice: 88.91, priceQualifier: "AFTER_VOUCHER" },
+    });
+  });
+
+  it("AFTER-VOUCHER SAFETY: an 'After Voucher' label wrapped in its OWN sibling element is also recognised", () => {
+    const doc = parse(`
+      <h1>Razer BlackShark V2 X</h1>
+      <div class="price-row">
+        <div class="price-current">RM88.91</div>
+        <div class="price-qualifier">After Voucher</div>
+      </div>
+    `);
+
+    const result = extractShopeeProductFacts(doc);
+
+    expect(result).toMatchObject({
+      ready: true,
+      incomplete: false,
+      facts: { currentPrice: 88.91, priceQualifier: "AFTER_VOUCHER" },
+    });
+  });
+
+  it("AFTER-VOUCHER SAFETY: an UNRELATED voucher-claim banner elsewhere is still excluded even when a legitimate After-Voucher price is also present", () => {
+    const doc = parse(`
+      <h1>Razer BlackShark V2 X</h1>
+      <div class="price-row">
+        <div class="price-current">RM88.91</div>
+        <div class="price-qualifier">After Voucher</div>
+      </div>
+      <div class="voucher-banner"><span class="price-current">RM20</span> voucher</div>
+    `);
+
+    const result = extractShopeeProductFacts(doc);
+
+    expect(result).toMatchObject({
+      ready: true,
+      incomplete: false,
+      facts: { currentPrice: 88.91, priceQualifier: "AFTER_VOUCHER" },
+    });
+  });
+
   it("F: a line-through price that is not genuinely higher yields referencePrice null", () => {
     const doc = parse(`
       <h1>Product F</h1>

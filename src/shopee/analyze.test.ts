@@ -6,29 +6,29 @@ const {
   findExistingDeal,
   loadExistingShopeeDealSnapshot,
   upsertManualShopeeDeal,
-  buildShopeeMarketAwareJudgeMock,
+  buildShopeeMarketJudgeMock,
 } = vi.hoisted(() => ({
   persistNormalizedListingObservation: vi.fn(),
   loadMarketplaceIds: vi.fn(),
   findExistingDeal: vi.fn(),
   loadExistingShopeeDealSnapshot: vi.fn(),
   upsertManualShopeeDeal: vi.fn(),
-  buildShopeeMarketAwareJudgeMock: vi.fn(),
+  buildShopeeMarketJudgeMock: vi.fn(),
 }));
 
 vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation }));
 vi.mock("@/ingestion/repository", () => ({ loadMarketplaceIds }));
 vi.mock("./deal-write", () => ({ findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal }));
-// analyze.ts's default judge (market-deal-judge.ts) statically imports the
+// analyze.ts's default judge (market-deal-judge.ts) transitively imports the
 // existing-data-provider, which imports the real supabaseAdmin singleton —
 // this throws at module-evaluation time without an env var these tests
-// never set. No test here relies on the market-aware judge actually
-// querying real data (they inject `judge` explicitly).
+// never set. No test here relies on the real provider actually querying
+// data (they inject `fetchMarketObservations` explicitly, or `judge`).
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 // Only the "default judge" describe block below exercises this — every
 // other test in this file passes `judge` explicitly, short-circuiting
-// analyze.ts's call to buildShopeeMarketAwareJudge entirely.
-vi.mock("./market-deal-judge", () => ({ buildShopeeMarketAwareJudge: buildShopeeMarketAwareJudgeMock }));
+// analyze.ts's call to buildShopeeMarketJudge entirely.
+vi.mock("./market-deal-judge", () => ({ buildShopeeMarketJudge: buildShopeeMarketJudgeMock }));
 
 import { analyzeShopeeAffiliateLink } from "./analyze";
 import type { BoundedFetchResult } from "./http";
@@ -289,93 +289,75 @@ describe("analyzeShopeeAffiliateLink", () => {
   });
 });
 
+function retailObservation(price: number, merchantName = "Retailer") {
+  return {
+    merchantName,
+    productTitle: null,
+    url: `https://retailer.my/${merchantName.toLowerCase().replace(/\s+/g, "-")}`,
+    price,
+    availability: "in_stock" as const,
+    sourceType: "MARKETPLACE" as const,
+    observedAt: "2026-01-01T00:00:00.000Z",
+    identityConfidence: "HIGH" as const,
+  };
+}
+
 describe("analyzeShopeeAffiliateLink — default judge is Malaysia-market-aware", () => {
-  it("builds the market-aware judge from facts.title/currentPrice/referencePrice and threads a real marketBenchmark through to both the persisted deal and the returned result", async () => {
+  it("uses buildShopeeMarketJudge as the default when options.judge is omitted, and threads a real marketBenchmark through to both the persisted deal and the returned result", async () => {
     const marketAwareEvaluate = vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 91, reason: "Well below the typical Malaysian price." });
 
-    buildShopeeMarketAwareJudgeMock.mockResolvedValue({
-      evaluate: marketAwareEvaluate,
-      marketEvidence: {
-        status: "ok",
-        officialRrp: null,
-        medianMarketPrice: 299,
-        lowestCrediblePrice: 289,
-        observationCount: 3,
-        confidence: "HIGH",
-        observations: [
-          {
-            merchant: "Retailer A",
-            url: "https://retailer.my/a",
-            price: 289,
-            referencePrice: null,
-            availability: "in_stock",
-            sourceType: "MARKETPLACE_CURRENT_PRICE",
-            capturedAt: "2026-01-01T00:00:00.000Z",
-            identityConfidence: "HIGH",
-          },
-        ],
-      },
-      comparison: {
-        sellerClaimedDiscountPercent: 33.33,
-        marketSavingsAmount: 199,
-        marketSavingsPercent: 66.55,
-        officialRrpSavingsPercent: null,
-        vsLowestCredibleSavingsPercent: 65.4,
-      },
-    });
+    buildShopeeMarketJudgeMock.mockReturnValue({ evaluate: marketAwareEvaluate });
 
+    const fetchMarketObservations = vi.fn(async () => ({
+      observations: [retailObservation(289, "Retailer A"), retailObservation(299, "Retailer B"), retailObservation(309, "Retailer C")],
+    }));
+
+    // No Shopee reference price at all here (task: "Shopee seller Original
+    // Price is OPTIONAL information only") — the market benchmark alone
+    // must still qualify and drive the primary discount.
     const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
-      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100)),
+      fetchMarketObservations,
     });
 
-    expect(buildShopeeMarketAwareJudgeMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        productTitle: "Haier 20KG Washer",
-        shopeeEvidence: expect.objectContaining({ sellerOriginalPrice: 150, baseProductPrice: 100, voucherPrice: null, voucherSavings: null }),
-      })
+    expect(buildShopeeMarketJudgeMock).toHaveBeenCalledWith(
+      "Haier 20KG Washer",
+      expect.objectContaining({ price: 100, sellerOriginalPrice: null }),
+      expect.objectContaining({ evidenceType: "MALAYSIA_RETAIL_BENCHMARK", referencePrice: 299 })
     );
     expect(marketAwareEvaluate).toHaveBeenCalledTimes(1);
 
     const expectedMarketBenchmark = {
       officialRrp: null,
-      medianMarketPrice: 299,
-      lowestCrediblePrice: 289,
-      observationCount: 3,
+      officialRrpUrl: null,
+      medianRetailPrice: 299,
+      lowestRetailPrice: 289,
+      retailerCount: 3,
       confidence: "HIGH",
-      observations: [{ merchant: "Retailer A", url: "https://retailer.my/a", price: 289, capturedAt: "2026-01-01T00:00:00.000Z" }],
+      observations: [
+        { merchantName: "Retailer A", price: 289, url: "https://retailer.my/retailer-a", observedAt: "2026-01-01T00:00:00.000Z", identityConfidence: "HIGH" },
+        { merchantName: "Retailer B", price: 299, url: "https://retailer.my/retailer-b", observedAt: "2026-01-01T00:00:00.000Z", identityConfidence: "HIGH" },
+        { merchantName: "Retailer C", price: 309, url: "https://retailer.my/retailer-c", observedAt: "2026-01-01T00:00:00.000Z", identityConfidence: "HIGH" },
+      ],
     };
 
-    expect(result).toMatchObject({ status: "STRONG_DEAL", marketBenchmark: expectedMarketBenchmark });
+    expect(result).toMatchObject({ status: "STRONG_DEAL", evidenceType: "MALAYSIA_RETAIL_BENCHMARK", marketBenchmark: expectedMarketBenchmark });
     expect(upsertManualShopeeDeal).toHaveBeenCalledWith(expect.objectContaining({ marketBenchmark: expectedMarketBenchmark }), null);
   });
 
-  it("omits marketBenchmark from the persisted deal and the result when market evidence is INSUFFICIENT_EVIDENCE", async () => {
-    buildShopeeMarketAwareJudgeMock.mockResolvedValue({
-      evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 70, reason: "ok" }),
-      marketEvidence: {
-        status: "INSUFFICIENT_EVIDENCE",
-        officialRrp: null,
-        medianMarketPrice: null,
-        lowestCrediblePrice: null,
-        observationCount: 0,
-        confidence: "INSUFFICIENT_EVIDENCE",
-        observations: [],
-      },
-      comparison: {
-        sellerClaimedDiscountPercent: 33.33,
-        marketSavingsAmount: null,
-        marketSavingsPercent: null,
-        officialRrpSavingsPercent: null,
-        vsLowestCredibleSavingsPercent: null,
-      },
-    });
+  it("falls back to Shopee's own referencePrice (RETAILER_REFERENCE) and omits marketBenchmark when no retail benchmark could be computed at all", async () => {
+    buildShopeeMarketJudgeMock.mockReturnValue({ evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 70, reason: "ok" }) });
+
+    const fetchMarketObservations = vi.fn(async () => ({ observations: [] }));
 
     const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
       fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      fetchMarketObservations,
     });
 
     expect(result.status).toBe("STRONG_DEAL");
+    expect(result).toMatchObject({ evidenceType: "RETAILER_REFERENCE" });
     expect(result).not.toHaveProperty("marketBenchmark");
-    expect(upsertManualShopeeDeal).toHaveBeenCalledWith(expect.objectContaining({ marketBenchmark: null }), null);
+    expect(upsertManualShopeeDeal).toHaveBeenCalledWith(expect.objectContaining({ marketBenchmark: null, marketEvidenceType: "RETAILER_REFERENCE" }), null);
   });
 });

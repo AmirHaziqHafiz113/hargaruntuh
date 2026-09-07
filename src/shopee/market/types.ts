@@ -1,38 +1,42 @@
 /**
- * Provider-neutral Malaysia market-price benchmark contracts (task Part B
- * section 8: "Create a provider-neutral layer, conceptually:
- * MalaysiaMarketPriceProvider"). Pure types only.
+ * Provider-neutral Malaysia market-price benchmark contracts. Pure types
+ * only.
  *
  * The DealJudge (src/shopee/market-deal-judge.ts) never cares how these
  * observations were acquired — only src/shopee/market/*-provider.ts
  * modules know that. This keeps the door open for a future acquisition
  * provider (see that module's own doc for the audited gap) without
  * changing anything downstream.
+ *
+ * -----------------------------------------------------------------------------
+ * Malaysia retail benchmark IS PRIMARY now (task: "Cheapskit should
+ * primarily compare: SHOPEE CURRENT PRICE vs REAL MALAYSIAN RETAIL PRICE")
+ * -----------------------------------------------------------------------------
+ * Every observation MUST carry a source URL — src/shopee/market/benchmark.ts
+ * drops any observation without one before it is ever counted toward a
+ * benchmark; a price with no independently-checkable source is not
+ * evidence Cheapskit will show an admin or a reader.
  */
 
-/** Evidence priority (task section 10), highest first. Never treat a random seller's own "original price" as nationwide Malaysian RRP — that is MARKETPLACE_REFERENCE_PRICE territory (src/shopee/validate-price-breakdown.ts), a completely separate concept from these four. */
-export const MARKET_EVIDENCE_SOURCE_TYPES = [
-  "OFFICIAL_MY_RRP",
-  "AUTHORIZED_RETAILER_REFERENCE",
-  "RETAILER_CURRENT_PRICE",
-  "MARKETPLACE_CURRENT_PRICE",
-] as const;
+/** Evidence priority, highest first. Never treat a random seller's own "original price" as nationwide Malaysian RRP — that is MARKETPLACE_REFERENCE_PRICE territory (src/shopee/validate-price-breakdown.ts), a completely separate concept from these four. */
+export const MARKET_EVIDENCE_SOURCE_TYPES = ["OFFICIAL_MY_RRP", "AUTHORIZED_RETAILER", "ESTABLISHED_RETAILER", "MARKETPLACE"] as const;
 export type MarketEvidenceSourceType = (typeof MARKET_EVIDENCE_SOURCE_TYPES)[number];
 
 export type MarketObservationAvailability = "in_stock" | "out_of_stock" | "unknown";
 export type IdentityConfidence = "HIGH" | "MEDIUM" | "LOW";
 
-/** One independent Malaysia price observation for a specific product/model. */
+/** One independent Malaysia price observation for a specific product/model. `url` is REQUIRED and non-blank — see this module's own doc: no source URL means this observation can never be used. */
 export interface MarketPriceObservation {
-  merchant: string;
-  url: string;
+  merchantName: string;
+  /** Best-effort listing title at the source, when available — display/transparency context only, never used for identity matching (identityConfidence already reflects that). */
+  productTitle: string | null;
   price: number;
-  referencePrice: number | null;
+  url: string;
   availability: MarketObservationAvailability;
   sourceType: MarketEvidenceSourceType;
   /** ISO 8601 — when THIS observation was recorded (never re-derived/guessed at benchmark time). */
-  capturedAt: string;
-  /** How confidently this observation was matched to the queried product — never counted toward the benchmark below MEDIUM (task section 7: "Do not compare unrelated products"). */
+  observedAt: string;
+  /** How confidently this observation was matched to the queried product — never counted toward the benchmark below MEDIUM (task: "Do not compare unrelated products"). */
   identityConfidence: IdentityConfidence;
 }
 

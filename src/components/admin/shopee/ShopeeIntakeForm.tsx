@@ -16,9 +16,7 @@ type FailureStatus =
   | "RESOLUTION_FAILED"
   | "NEEDS_PRODUCT_DATA"
   | "AI_UNAVAILABLE"
-  | "CAPTURE_IDENTITY_MISMATCH"
-  | "NO_PRODUCT_DISCOUNT"
-  | "PRICE_BREAKDOWN_INCONSISTENT";
+  | "CAPTURE_IDENTITY_MISMATCH";
 
 const FAILURE_MESSAGES: Record<FailureStatus, string> = {
   INVALID_URL: "That doesn't look like a valid URL.",
@@ -27,8 +25,6 @@ const FAILURE_MESSAGES: Record<FailureStatus, string> = {
   NEEDS_PRODUCT_DATA: "Could not read reliable product data from this page.",
   AI_UNAVAILABLE: "The AI Deal Judge is unavailable right now.",
   CAPTURE_IDENTITY_MISMATCH: "The captured page did not match this affiliate link's product.",
-  NO_PRODUCT_DISCOUNT: "Shopee's Price Breakdown shows no genuine product discount — any savings shown are voucher-only.",
-  PRICE_BREAKDOWN_INCONSISTENT: "Shopee's Price Breakdown popup numbers did not add up — nothing was analysed.",
 };
 
 const NOT_A_DEAL_MESSAGES: Record<Extract<AnalyzeShopeeLinkResult, { status: "NOT_A_DEAL" }>["reason"], string> = {
@@ -80,9 +76,7 @@ function isFailureResult(result: AnalyzeShopeeLinkResult): result is Extract<Ana
     result.status === "RESOLUTION_FAILED" ||
     result.status === "NEEDS_PRODUCT_DATA" ||
     result.status === "AI_UNAVAILABLE" ||
-    result.status === "CAPTURE_IDENTITY_MISMATCH" ||
-    result.status === "NO_PRODUCT_DISCOUNT" ||
-    result.status === "PRICE_BREAKDOWN_INCONSISTENT"
+    result.status === "CAPTURE_IDENTITY_MISMATCH"
   );
 }
 
@@ -177,48 +171,66 @@ function CaptureFromShopeeSection({
   // captureState.phase === "captured"
   const { facts } = captureState;
   // DISPLAY-ONLY client-side preview — analyzeCapturedShopeeLinkAction
-  // re-validates/re-derives every one of these numbers itself server-side
-  // (validate-price-breakdown.ts) before trusting any of it. When Shopee's
-  // Price Breakdown popup was captured and looks readable (obtained
-  // automatically — see useShopeeCapture.ts), it takes precedence over the
-  // plain struck-through price for THIS preview too, so the admin isn't
-  // shown a number the server is about to override.
+  // re-validates/re-derives every one of these numbers itself server-side.
+  // `currentPrice` is ALWAYS the plain captured Shopee price (task: "STOP
+  // trying to make Shopee's Product Discount / Original Price popup a
+  // required source of truth") — a captured Price Breakdown popup, when
+  // present, only ever contributes the SECONDARY "Shopee-listed reference"
+  // (Original Price / Product Discount), never overrides the price itself.
   const breakdownOriginalPrice = toPreviewNumber(facts.priceBreakdown?.originalPrice);
   const breakdownProductDiscount = toPreviewNumber(facts.priceBreakdown?.productDiscount);
   const hasReadableBreakdown = breakdownOriginalPrice !== null && breakdownProductDiscount !== null && breakdownProductDiscount > 0;
-  const effectiveCurrentPrice = hasReadableBreakdown ? breakdownOriginalPrice! - breakdownProductDiscount! : facts.currentPrice;
-  const effectiveReferencePrice = hasReadableBreakdown ? breakdownOriginalPrice : facts.referencePrice;
-  const productDiscountAmount = effectiveReferencePrice !== null ? effectiveReferencePrice - effectiveCurrentPrice : null;
+  const sellerOriginalPricePreview = hasReadableBreakdown ? breakdownOriginalPrice : facts.referencePrice;
+  const sellerProductDiscountPreview = hasReadableBreakdown
+    ? breakdownProductDiscount
+    : sellerOriginalPricePreview !== null
+      ? sellerOriginalPricePreview - facts.currentPrice
+      : null;
   // The voucher-conditional price Shopee's own popup shows ("Estimated
-  // Price") — display-only preview, never used to qualify the deal itself
-  // (see validate-price-breakdown.ts's own doc: marketplaceBasePrice above
-  // is the factual price, this is CONTEXT only).
+  // Price") — display-only preview, never used to qualify the deal itself.
   const voucherPricePreview = toPreviewNumber(facts.priceBreakdown?.estimatedPrice);
 
   return (
     <div className="space-y-3 rounded-xl border border-line bg-surface p-4">
       <p className="text-sm font-semibold text-ink-900">Captured from Shopee</p>
       <p className="text-sm font-semibold text-ink-900">{facts.title}</p>
-      {hasReadableBreakdown ? <p className="text-xs text-ink-500">Using Shopee&apos;s Price Breakdown popup (preferred evidence).</p> : null}
 
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-500">
         <dt>Product</dt>
         <dd className="truncate text-right text-ink-900">{facts.title}</dd>
-        <dt>Original Price</dt>
-        <dd className="text-right text-ink-900">{effectiveReferencePrice !== null ? formatPrice(effectiveReferencePrice) : "—"}</dd>
-        <dt>Product Price</dt>
-        <dd className="text-right text-ink-900">{formatPrice(effectiveCurrentPrice)}</dd>
-        <dt>Product Discount</dt>
-        <dd className="text-right text-ink-900">{productDiscountAmount !== null ? formatPrice(productDiscountAmount) : "—"}</dd>
-        {voucherPricePreview !== null ? (
+        <dt>Price</dt>
+        <dd className="text-right text-ink-900">{formatPrice(facts.currentPrice)}</dd>
+        {facts.priceQualifier === "AFTER_VOUCHER" ? (
           <>
-            <dt>Voucher Price</dt>
-            <dd className="text-right text-ink-900">{formatPrice(voucherPricePreview)}</dd>
+            <dt>Price condition</dt>
+            <dd className="text-right text-ink-900">With applicable voucher</dd>
           </>
         ) : null}
         <dt>Availability</dt>
         <dd className="text-right text-ink-900">{facts.availability.replace(/_/g, " ")}</dd>
       </dl>
+
+      {sellerOriginalPricePreview !== null ? (
+        <div className="space-y-1 border-t border-line pt-2">
+          <p className="text-xs font-medium text-ink-500">Shopee-listed reference (secondary)</p>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-500">
+            <dt>Original Price</dt>
+            <dd className="text-right text-ink-900">{formatPrice(sellerOriginalPricePreview)}</dd>
+            {sellerProductDiscountPreview !== null ? (
+              <>
+                <dt>Product Discount</dt>
+                <dd className="text-right text-ink-900">{formatPrice(sellerProductDiscountPreview)}</dd>
+              </>
+            ) : null}
+            {voucherPricePreview !== null ? (
+              <>
+                <dt>Voucher Price</dt>
+                <dd className="text-right text-ink-900">{formatPrice(voucherPricePreview)}</dd>
+              </>
+            ) : null}
+          </dl>
+        </div>
+      ) : null}
 
       {facts.imageUrl ? (
         // eslint-disable-next-line @next/next/no-img-element -- admin-only review thumbnail from an arbitrary, unconfigured Shopee CDN host; next/image would require a remotePatterns config change out of scope here.
@@ -319,68 +331,101 @@ function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult;
 
   // IGNORE / WATCH / STRONG_DEAL / ALREADY_EXISTS — every one of these
   // reached the AI Deal Judge (or, for ALREADY_EXISTS, already has one).
-  // Displayed as three clearly separated sections (task Part B section 16):
-  // SHOPEE PRICE (what the seller/marketplace claims), MALAYSIA MARKET
-  // (independent evidence — only shown when the market-aware judge actually
-  // found any, never fabricated), CHEAPSKIT VERDICT (the AI's judgment).
+  // Displayed as four clearly separated sections (task section 12):
+  // SHOPEE OFFER (the price actually being compared, PRIMARY), MALAYSIA
+  // RETAIL COMPARISON (independent evidence — only shown when found, never
+  // fabricated), REAL SAVING (the primary metric, vs the retail median —
+  // never Shopee's own claimed discount), CHEAPSKIT VERDICT (the AI's
+  // judgment). Shopee's own "Original Price"/"Product Discount" are shown
+  // only as a clearly-labelled SECONDARY "Shopee-listed reference" (task
+  // section 14) — optional metadata, never the headline number.
   const tone = result.status === "STRONG_DEAL" || result.status === "ALREADY_EXISTS" ? "success" : result.status === "IGNORE" ? "danger" : "warning";
   const market = result.marketBenchmark;
+  const comparison = result.comparison;
+  const isRetailBenchmarked = result.evidenceType === "MALAYSIA_RETAIL_BENCHMARK";
+  const retailPriceLabel = market?.confidence === "LOW" ? "Limited retail evidence" : "Typical retail price";
 
   return (
     <div className="space-y-4 rounded-xl border border-line bg-surface p-4">
       <p className="text-sm font-semibold text-ink-900">{result.facts.title}</p>
 
       <section className="space-y-1.5">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">Shopee Price</h3>
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">Shopee Offer</h3>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-500">
-          <dt>Original price</dt>
-          <dd className="text-right text-ink-900">{result.facts.referencePrice !== null ? formatPrice(result.facts.referencePrice) : "—"}</dd>
-          <dt>Product discount price</dt>
+          <dt>Price</dt>
           <dd className="text-right text-ink-900">{result.facts.currentPrice !== null ? formatPrice(result.facts.currentPrice) : "—"}</dd>
-          <dt>Savings</dt>
-          <dd className="text-right text-ink-900">{formatPrice(result.savingsAmount)}</dd>
-          <dt>Discount</dt>
-          <dd className="text-right text-ink-900">{Math.round(result.discountPercent)}%</dd>
-          {result.voucherPrice != null ? (
+          {result.facts.priceQualifier === "AFTER_VOUCHER" ? (
             <>
-              <dt>With voucher (conditional)</dt>
-              <dd className="text-right text-ink-900">{formatPrice(result.voucherPrice)}</dd>
-            </>
-          ) : null}
-          {result.voucherSavings != null ? (
-            <>
-              <dt>Voucher savings (conditional)</dt>
-              <dd className="text-right text-ink-900">{formatPrice(result.voucherSavings)}</dd>
+              <dt>Price condition</dt>
+              <dd className="text-right text-ink-900">With applicable voucher</dd>
             </>
           ) : null}
         </dl>
+
+        {result.sellerOriginalPrice != null ? (
+          <div className="space-y-1 border-t border-line pt-2">
+            <p className="text-xs font-medium text-ink-500">Shopee-listed reference (secondary)</p>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-500">
+              <dt>Original Price</dt>
+              <dd className="text-right text-ink-900">{formatPrice(result.sellerOriginalPrice)}</dd>
+              {result.sellerProductDiscount != null ? (
+                <>
+                  <dt>Product Discount</dt>
+                  <dd className="text-right text-ink-900">{formatPrice(result.sellerProductDiscount)}</dd>
+                </>
+              ) : null}
+              {result.voucherPrice != null ? (
+                <>
+                  <dt>With voucher (conditional)</dt>
+                  <dd className="text-right text-ink-900">{formatPrice(result.voucherPrice)}</dd>
+                </>
+              ) : null}
+            </dl>
+          </div>
+        ) : null}
       </section>
 
       <section className="space-y-1.5 border-t border-line pt-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">Malaysia Market</h3>
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">Malaysia Retail Comparison</h3>
         {market ? (
           <>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-500">
-              <dt>Official RRP</dt>
-              <dd className="text-right text-ink-900">{market.officialRrp !== null ? formatPrice(market.officialRrp) : "—"}</dd>
-              <dt>Typical market price</dt>
-              <dd className="text-right text-ink-900">{market.medianMarketPrice !== null ? formatPrice(market.medianMarketPrice) : "—"}</dd>
-              <dt>Lowest credible price</dt>
-              <dd className="text-right text-ink-900">{market.lowestCrediblePrice !== null ? formatPrice(market.lowestCrediblePrice) : "—"}</dd>
-              <dt>Sources</dt>
-              <dd className="text-right text-ink-900">{market.observationCount}</dd>
+              {market.officialRrp !== null ? (
+                <>
+                  <dt>Official RRP</dt>
+                  <dd className="text-right text-ink-900">
+                    {formatPrice(market.officialRrp)}
+                    {market.officialRrpUrl ? (
+                      <>
+                        {" "}
+                        <a href={market.officialRrpUrl} target="_blank" rel="noreferrer" className="text-brand-600 hover:underline">
+                          View source
+                        </a>
+                      </>
+                    ) : null}
+                  </dd>
+                </>
+              ) : null}
+              <dt>{retailPriceLabel}</dt>
+              <dd className="text-right text-ink-900">{market.medianRetailPrice !== null ? formatPrice(market.medianRetailPrice) : "—"}</dd>
+              <dt>Lowest retail price</dt>
+              <dd className="text-right text-ink-900">{market.lowestRetailPrice !== null ? formatPrice(market.lowestRetailPrice) : "—"}</dd>
+              <dt>Retail sources</dt>
+              <dd className="text-right text-ink-900">{market.retailerCount}</dd>
               <dt>Confidence</dt>
-              <dd className="text-right text-ink-900">{market.confidence}</dd>
+              <dd className="text-right text-ink-900">{market.confidence.replace(/_/g, " ")}</dd>
             </dl>
             {market.observations.length > 0 ? (
               <ul className="space-y-1 text-xs text-ink-500">
                 {market.observations.map((observation, index) => (
                   <li key={`${observation.url}-${index}`} className="flex items-center justify-between gap-2">
-                    <a href={observation.url} target="_blank" rel="noreferrer" className="truncate text-brand-600 hover:underline">
-                      {observation.merchant}
-                    </a>
+                    <span className="truncate">{observation.merchantName}</span>
                     <span className="shrink-0 text-ink-900">
-                      {formatPrice(observation.price)} · {new Date(observation.capturedAt).toLocaleDateString()}
+                      {formatPrice(observation.price)} ·{" "}
+                      <a href={observation.url} target="_blank" rel="noreferrer" className="text-brand-600 hover:underline">
+                        View
+                      </a>{" "}
+                      · {new Date(observation.observedAt).toLocaleDateString()}
                     </span>
                   </li>
                 ))}
@@ -389,10 +434,26 @@ function ResultView({ result, affiliateUrl }: { result: AnalyzeShopeeLinkResult;
           </>
         ) : (
           <p className="text-xs text-ink-500">
-            Not enough independent Malaysia price evidence was found for this product — the verdict below relies on Shopee&apos;s own evidence
+            Not enough independent Malaysia retail evidence was found for this product — the verdict below relies on Shopee&apos;s own evidence
             alone.
           </p>
         )}
+      </section>
+
+      <section className="space-y-1.5 border-t border-line pt-3">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">{isRetailBenchmarked ? "Real Saving" : "Savings"}</h3>
+        <p className="text-lg font-semibold text-ink-900">{formatPrice(result.savingsAmount)}</p>
+        <p className="text-xs text-ink-500">
+          {Math.round(result.discountPercent)}% cheaper than {isRetailBenchmarked ? retailPriceLabel.toLowerCase() : "Shopee's own listed reference"}
+        </p>
+        {comparison?.vsRrpDiscountPercent != null ? (
+          <p className="text-xs text-ink-500">{Math.round(comparison.vsRrpDiscountPercent)}% cheaper vs Official RRP</p>
+        ) : null}
+        {comparison?.vsLowestRetailSavings != null && comparison.vsLowestRetailSavings > 0 ? (
+          <p className="text-xs text-ink-500">
+            Still {formatPrice(comparison.vsLowestRetailSavings)} cheaper than the lowest credible Malaysian retailer found.
+          </p>
+        ) : null}
       </section>
 
       <section className="space-y-1.5 border-t border-line pt-3">

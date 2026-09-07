@@ -6,72 +6,79 @@ import type { MarketPriceObservation } from "./types";
 
 function observation(price: number): MarketPriceObservation {
   return {
-    merchant: "Retailer",
+    merchantName: "Retailer",
+    productTitle: null,
     url: "https://example.my/product",
     price,
-    referencePrice: null,
     availability: "in_stock",
-    sourceType: "MARKETPLACE_CURRENT_PRICE",
-    capturedAt: "2026-01-01T00:00:00.000Z",
+    sourceType: "MARKETPLACE",
+    observedAt: "2026-01-01T00:00:00.000Z",
     identityConfidence: "HIGH",
   };
 }
 
 describe("computeShopeeVsMarketComparison", () => {
-  // K. Seller 649->299, market median ~309 -> small real-market saving.
-  it("K: a huge seller-claimed discount that barely beats the typical Malaysian price shows a SMALL real market saving", () => {
-    const market = computeMarketBenchmark([observation(309), observation(309), observation(309)]);
+  // C/D. Seller claimed discount does not drive the primary real-discount metric.
+  it("C/D: a huge seller-claimed discount that barely beats the typical Malaysian price shows a SMALL real saving", () => {
+    const market = computeMarketBenchmark([observation(259), observation(259), observation(259)]);
 
-    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 999, baseProductPrice: 299 }, market);
+    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 999, shopeePrice: 249 }, market);
 
-    expect(result.sellerClaimedDiscountPercent).toBeCloseTo(70.07, 1);
-    expect(result.marketSavingsPercent).toBeCloseTo(3.24, 1);
-    expect(result.marketSavingsPercent).toBeLessThan(10);
+    expect(result.sellerClaimedDiscountPercent).toBeCloseTo(75.08, 1);
+    expect(result.realDiscountPercent).toBeCloseTo(3.86, 1);
+    expect(result.realDiscountPercent).toBeLessThan(10);
   });
 
-  // L. Seller 649->92.91, market median 299 -> extremely strong real saving.
-  it("L: a genuinely strong Shopee discount ALSO beats the typical Malaysian price by a large margin", () => {
-    const market = computeMarketBenchmark([observation(299), observation(299), observation(299)]);
+  // E. Genuinely strong Shopee price also beats the typical Malaysian price by a large margin.
+  it("E: a genuinely strong Shopee price beats the typical Malaysian price by a large margin", () => {
+    const market = computeMarketBenchmark([observation(259), observation(259), observation(259)]);
 
-    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 649, baseProductPrice: 92.91 }, market);
+    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 649, shopeePrice: 88.91 }, market);
 
-    expect(result.sellerClaimedDiscountPercent).toBeCloseTo(85.68, 1);
-    expect(result.marketSavingsPercent).toBeCloseTo(68.93, 1);
-    expect(result.marketSavingsPercent).toBeGreaterThan(60);
+    expect(result.sellerClaimedDiscountPercent).toBeCloseTo(86.3, 1);
+    expect(result.realDiscountPercent).toBeCloseTo(65.67, 1);
+    expect(result.realDiscountPercent).toBeGreaterThan(60);
   });
 
-  it("reports null market metrics when the benchmark has insufficient evidence", () => {
+  it("reports null real/vs-market metrics when the benchmark has insufficient evidence", () => {
     const market = computeMarketBenchmark([]);
 
-    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 649, baseProductPrice: 92.91 }, market);
+    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 649, shopeePrice: 92.91 }, market);
 
     expect(result).toMatchObject({
-      marketSavingsAmount: null,
-      marketSavingsPercent: null,
-      officialRrpSavingsPercent: null,
-      vsLowestCredibleSavingsPercent: null,
+      realSavings: null,
+      realDiscountPercent: null,
+      vsRrpSavings: null,
+      vsRrpDiscountPercent: null,
+      vsLowestRetailSavings: null,
+      vsLowestRetailDiscountPercent: null,
     });
     // The seller-claimed figure is still computable from Shopee's own evidence alone.
     expect(result.sellerClaimedDiscountPercent).toBeCloseTo(85.68, 1);
   });
 
-  it("reports a negative vsLowestCredibleSavingsPercent when Shopee's price does not even beat the cheapest known source", () => {
-    const market = computeMarketBenchmark([observation(50), observation(55), observation(52)]);
+  it("sellerClaimedDiscountPercent is null when Shopee showed no reference price at all — never blocks the rest of the comparison", () => {
+    const market = computeMarketBenchmark([observation(259), observation(259), observation(259)]);
 
-    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 649, baseProductPrice: 92.91 }, market);
+    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: null, shopeePrice: 92.91 }, market);
 
-    expect(result.vsLowestCredibleSavingsPercent).toBeLessThan(0);
+    expect(result.sellerClaimedDiscountPercent).toBeNull();
+    expect(result.realDiscountPercent).not.toBeNull();
   });
 
-  it("includes officialRrpSavingsPercent when an official RRP is available", () => {
-    const market = computeMarketBenchmark([
-      { ...observation(399), sourceType: "OFFICIAL_MY_RRP" },
-      observation(299),
-      observation(309),
-    ]);
+  it("reports a negative vsLowestRetailDiscountPercent when Shopee's price does not even beat the cheapest known source", () => {
+    const market = computeMarketBenchmark([observation(50), observation(55), observation(52)]);
 
-    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 649, baseProductPrice: 92.91 }, market);
+    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 649, shopeePrice: 92.91 }, market);
 
-    expect(result.officialRrpSavingsPercent).toBeCloseTo(76.71, 1);
+    expect(result.vsLowestRetailDiscountPercent).toBeLessThan(0);
+  });
+
+  it("includes vsRrpDiscountPercent when an official RRP is available", () => {
+    const market = computeMarketBenchmark([{ ...observation(399), sourceType: "OFFICIAL_MY_RRP" }, observation(299), observation(309)]);
+
+    const result = computeShopeeVsMarketComparison({ sellerOriginalPrice: 649, shopeePrice: 92.91 }, market);
+
+    expect(result.vsRrpDiscountPercent).toBeCloseTo(76.71, 1);
   });
 });

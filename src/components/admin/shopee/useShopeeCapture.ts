@@ -44,6 +44,8 @@ export interface CapturedShopeeFacts {
   itemId: string;
   title: string;
   currentPrice: number;
+  /** "After Voucher" price safety (task: AFTER-VOUCHER SAFETY) — the extension's own DOM-scan qualifier for `currentPrice`, re-validated server-side (validate-captured-facts.ts) before trusting it. */
+  priceQualifier: "NORMAL" | "AFTER_VOUCHER" | "UNKNOWN";
   referencePrice: number | null;
   currency: string;
   availability: "in_stock" | "out_of_stock" | "unknown";

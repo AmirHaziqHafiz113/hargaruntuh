@@ -174,6 +174,53 @@ function hasExcludedTextNearby(el) {
   return false;
 }
 
+/**
+ * "After Voucher" price qualifier (task: "AFTER-VOUCHER SAFETY" — Shopee
+ * sometimes shows ONLY a voucher-conditional price, e.g. "RM88.91 After
+ * Voucher", with no other displayed price at all). This is DELIBERATELY
+ * narrower than, and checked SEPARATELY from, the generic `/voucher/i`
+ * entry in EXCLUDED_TEXT_PATTERNS above — that broad pattern exists to
+ * reject unrelated voucher-CLAIM promotional text ("Get RM10 Voucher!",
+ * "Shop Vouchers available"), which is not the product's own price and
+ * must stay excluded. A price specifically labelled "After Voucher",
+ * however, IS the product's own currently-displayed price — Cheapskit may
+ * still use it (conditionally, see priceQualifier below), so it must never
+ * be silently dropped to null the way the generic voucher exclusion would.
+ *
+ * Checks both a bare text-node sibling (`<div>RM88.91<span/>After
+ * Voucher</div>`) and a wrapped leaf sibling ELEMENT (`<div>RM88.91</div>
+ * <div>After Voucher</div>`), at each bounded ancestor level — Shopee's
+ * real markup is not known in advance, so both shapes are checked rather
+ * than assuming one.
+ */
+const AFTER_VOUCHER_QUALIFIER_PATTERN = /after\s*voucher/i;
+
+function hasQualifierLabelNearby(el, pattern) {
+  let node = el;
+  let depth = 0;
+
+  while (isElement(node) && depth < MAX_ANCESTOR_EXCLUSION_DEPTH) {
+    if (pattern.test(directText(node))) {
+      return true;
+    }
+
+    const parent = node.parentElement;
+
+    if (isElement(parent)) {
+      for (const sibling of parent.children) {
+        if (sibling !== node && sibling.children.length === 0 && pattern.test((sibling.textContent ?? "").trim())) {
+          return true;
+        }
+      }
+    }
+
+    node = node.parentElement;
+    depth += 1;
+  }
+
+  return false;
+}
+
 /** How far to climb checking for a hidden ancestor — bounded, and deliberately NOT a `getComputedStyle` walk (task: "do not implement expensive whole-page style walking"). Only attributes/inline styles actually present on the element are consulted. */
 const MAX_VISIBILITY_ANCESTOR_DEPTH = 6;
 
@@ -414,9 +461,15 @@ function isSiblingOfPriceBreakdownLabel(el) {
  * candidates and dropping anything inside an excluded subtree or near
  * excluded text. `doc.body` is the search root — never `<head>`, where a
  * meta/JSON-LD price does not represent a rendered, visible price.
+ *
+ * `current` is a `Map<amount, qualifier>` (not a plain `Set`) so a single
+ * unambiguous current-price candidate can carry its "After Voucher"
+ * qualifier (task: AFTER-VOUCHER SAFETY) through to the caller — `.size`
+ * still gives the count of DISTINCT amounts, exactly like the `Set` this
+ * replaces, so the existing ambiguous-price logic below is unaffected.
  */
 function collectPriceCandidates(doc) {
-  const current = new Set();
+  const current = new Map();
   const reference = new Set();
 
   if (!doc.body) {
@@ -440,7 +493,17 @@ function collectPriceCandidates(doc) {
       continue;
     }
 
-    if (isInExcludedSubtree(el) || hasExcludedTextNearby(el) || isSiblingOfPriceBreakdownLabel(el)) {
+    if (isInExcludedSubtree(el) || isSiblingOfPriceBreakdownLabel(el)) {
+      continue;
+    }
+
+    const afterVoucher = hasQualifierLabelNearby(el, AFTER_VOUCHER_QUALIFIER_PATTERN);
+
+    // The generic voucher-promotion exclusion (EXCLUDED_TEXT_PATTERNS'
+    // `/voucher/i`) is deliberately bypassed for a price specifically
+    // labelled "After Voucher" — see hasQualifierLabelNearby's own doc for
+    // why that is a DIFFERENT thing from an unrelated voucher-claim banner.
+    if (!afterVoucher && hasExcludedTextNearby(el)) {
       continue;
     }
 
@@ -453,7 +516,7 @@ function collectPriceCandidates(doc) {
     if (isStruckThrough(el)) {
       reference.add(amount);
     } else {
-      current.add(amount);
+      current.set(amount, afterVoucher ? "AFTER_VOUCHER" : "NORMAL");
     }
   }
 
@@ -599,12 +662,20 @@ export function extractShopeeProductFacts(doc) {
   let currentPrice = jsonLdPrice;
   let ambiguousPrice = false;
   let referencePrice = null;
+  // JSON-LD represents the actual listed price, not a conditional one — no
+  // mechanism exists to detect an "After Voucher" qualifier from structured
+  // data, so a JSON-LD-sourced price is always NORMAL. Only the DOM-scan
+  // path below can ever produce AFTER_VOUCHER (task: AFTER-VOUCHER SAFETY).
+  let priceQualifier = "NORMAL";
 
   if (currentPrice === null) {
     const { current, reference } = collectPriceCandidates(doc);
 
     if (current.size === 1) {
-      currentPrice = [...current][0];
+      const [[amount, qualifier]] = current;
+
+      currentPrice = amount;
+      priceQualifier = qualifier;
     } else if (current.size > 1) {
       ambiguousPrice = true;
     }
@@ -644,6 +715,7 @@ export function extractShopeeProductFacts(doc) {
     facts: {
       title,
       currentPrice,
+      priceQualifier,
       referencePrice,
       currency: "MYR",
       availability,

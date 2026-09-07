@@ -129,25 +129,35 @@ export interface UpsertManualShopeeDealInput {
   aiVerdict: string;
   aiScore: number;
   aiReason: string;
+  /** Which evidence actually qualified this Shopee deal (task: "Malaysia retail benchmark is now PRIMARY") — `RETAILER_REFERENCE` here is the legacy fallback (Shopee's own reference price), used only when no retail benchmark could be computed at all. Not to be confused with the fixed `evidenceType` field above, which is the website-shared vocabulary `passesCheapDealFilter` itself always reports. */
+  marketEvidenceType: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE";
   /**
-   * Present only when this deal came from the product-page Price Breakdown
-   * popup evidence path (analyze-captured.ts) AND it showed a voucher —
-   * admin-facing/social-copy CONTEXT stored in `deals.reason` only, never
-   * sent to DealJudge (see runShopeeDealPipeline's own doc:
-   * currentPrice/referencePrice above already reflect the genuine PRODUCT
-   * discount alone; voucher figures are conditional and additional).
+   * Present only when a captured Price Breakdown popup validated
+   * successfully — admin-facing/social-copy "Shopee-listed reference"
+   * CONTEXT stored in `deals.reason` only (task section 14), never
+   * required, never sent to DealJudge, never used to compute
+   * currentPrice/referencePrice/discountPercent/savingsAmount above.
    */
   evidenceSource?: "price_breakdown";
+  sellerProductDiscount?: number | null;
   voucherPrice?: number | null;
   voucherSavings?: number | null;
-  /** Present only when the market-aware judge (src/shopee/market-deal-judge.ts) ran with real observations — admin transparency only (task section 17), never re-derived from this stored copy. */
+  /** Present only when the Malaysia retail benchmark found ANY usable evidence — admin transparency (task section 16), never re-derived from this stored copy. */
   marketBenchmark?: {
     officialRrp: number | null;
-    medianMarketPrice: number | null;
-    lowestCrediblePrice: number | null;
-    observationCount: number;
+    officialRrpUrl: string | null;
+    medianRetailPrice: number | null;
+    lowestRetailPrice: number | null;
+    retailerCount: number;
     confidence: string;
-    observations: Array<{ merchant: string; url: string; price: number; capturedAt: string }>;
+    observations: Array<{ merchantName: string; price: number; url: string; observedAt: string; identityConfidence: string }>;
+  } | null;
+  /** Derived comparison metrics — present exactly when marketBenchmark is. */
+  comparison?: {
+    vsLowestRetailSavings: number | null;
+    vsLowestRetailDiscountPercent: number | null;
+    vsRrpSavings: number | null;
+    vsRrpDiscountPercent: number | null;
   } | null;
 }
 
@@ -181,12 +191,15 @@ export async function upsertManualShopeeDeal(
     discountPercent: input.discountPercent,
     components: { priceDrop: 0, savings: 0, rating: 0, reviews: 0 },
     evidenceType: input.evidenceType,
+    marketEvidenceType: input.marketEvidenceType,
     eventType: input.eventType,
     source: "shopee-manual-affiliate",
     evidenceSource: input.evidenceSource ?? "product_page",
+    ...(input.sellerProductDiscount != null ? { sellerProductDiscount: input.sellerProductDiscount } : {}),
     ...(input.voucherPrice != null ? { voucherPrice: input.voucherPrice } : {}),
     ...(input.voucherSavings != null ? { voucherSavings: input.voucherSavings } : {}),
     ...(input.marketBenchmark ? { marketBenchmark: input.marketBenchmark } : {}),
+    ...(input.comparison ? { comparison: input.comparison } : {}),
     aiJudge: { verdict: input.aiVerdict, score: input.aiScore, reason: input.aiReason, judgedAt: now },
   };
 

@@ -82,13 +82,13 @@ describe("fetchExistingCheapskitMarketObservations", () => {
 
     expect(result.observations).toEqual([
       {
-        merchant: "Official Razer Store",
+        merchantName: "Official Razer Store",
+        productTitle: "Razer BlackShark V2 X Gaming Headset",
         url: "https://retailer.my/product",
         price: 299,
-        referencePrice: 349,
         availability: "in_stock",
-        sourceType: "AUTHORIZED_RETAILER_REFERENCE",
-        capturedAt: "2026-01-01T00:00:00.000Z",
+        sourceType: "AUTHORIZED_RETAILER",
+        observedAt: "2026-01-01T00:00:00.000Z",
         identityConfidence: "HIGH",
       },
     ]);
@@ -135,5 +135,31 @@ describe("fetchExistingCheapskitMarketObservations", () => {
     const result = await fetchExistingCheapskitMarketObservations({ brand: "razer", model: "blackshark v2 x" });
 
     expect(result).toEqual({ observations: [] });
+  });
+
+  // H (task section 18): a listing with no source URL is never returned as an observation.
+  it("H: excludes a listing with no source URL — no source URL means the price is never usable", async () => {
+    fromSpy
+      .mockReturnValueOnce(makeChain({ data: [{ id: "prod-1", name: "Razer BlackShark V2 X" }], error: null }))
+      .mockReturnValueOnce(
+        makeChain({
+          data: [
+            {
+              product_id: "prod-1",
+              current_price: 299,
+              product_url: "",
+              stock_status: "in_stock",
+              updated_at: "2026-01-01T00:00:00.000Z",
+              marketplace: { slug: "lazada", name: "Lazada Malaysia" },
+              merchant: { name: "Official Razer Store", is_official: true },
+            },
+          ],
+          error: null,
+        })
+      );
+
+    const result = await fetchExistingCheapskitMarketObservations({ brand: "razer", model: "blackshark v2 x" });
+
+    expect(result.observations).toEqual([]);
   });
 });

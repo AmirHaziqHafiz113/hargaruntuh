@@ -110,6 +110,7 @@ describe("upsertManualShopeeDeal", () => {
     savingsAmount: 50,
     discountPercent: 33.33,
     evidenceType: "RETAILER_REFERENCE" as const,
+    marketEvidenceType: "RETAILER_REFERENCE" as const,
     eventType: "NEW_DEAL" as const,
     aiVerdict: "STRONG_DEAL",
     aiScore: 85,
@@ -141,11 +142,14 @@ describe("upsertManualShopeeDeal", () => {
 
     const marketBenchmark = {
       officialRrp: null,
-      medianMarketPrice: 299,
-      lowestCrediblePrice: 289,
-      observationCount: 3,
+      officialRrpUrl: null,
+      medianRetailPrice: 259,
+      lowestRetailPrice: 239,
+      retailerCount: 3,
       confidence: "HIGH",
-      observations: [{ merchant: "Retailer A", url: "https://retailer.my/a", price: 289, capturedAt: "2026-01-01T00:00:00.000Z" }],
+      observations: [
+        { merchantName: "Retailer A", url: "https://retailer.my/a", price: 239, observedAt: "2026-01-01T00:00:00.000Z", identityConfidence: "HIGH" },
+      ],
     };
 
     await upsertManualShopeeDeal({ ...baseInput, marketBenchmark }, null);

@@ -16,6 +16,9 @@
 import type { AvailabilityStatus } from "@/ingestion/adapters/web-crawl/types";
 import type { ShopeeResolutionDiagnostic } from "./resolve-link";
 
+export const SHOPEE_PRICE_QUALIFIERS = ["NORMAL", "AFTER_VOUCHER", "UNKNOWN"] as const;
+export type ShopeePriceQualifier = (typeof SHOPEE_PRICE_QUALIFIERS)[number];
+
 export interface ShopeeManualFacts {
   marketplace: "shopee";
   /** Shopee's own item id — the core external identity. */
@@ -29,7 +32,20 @@ export interface ShopeeManualFacts {
   affiliateUrl: string;
   imageUrl: string | null;
   currentPrice: number | null;
-  /** The product's own reference/list/"was" price — a marketplace CLAIM, never Cheapskit's own price history. */
+  /**
+   * `AFTER_VOUCHER` means `currentPrice` is CONDITIONAL on a voucher the
+   * buyer may or may not receive (task: "AFTER-VOUCHER SAFETY") — never
+   * displayed/claimed as an unconditional price when this is set. Cheapskit
+   * may still compare it against the Malaysia retail benchmark.
+   */
+  priceQualifier: ShopeePriceQualifier;
+  /**
+   * Shopee's own reference/list/"was" price — a marketplace CLAIM, never
+   * Cheapskit's own price history, and now OPTIONAL, SECONDARY evidence
+   * only (task: "Shopee seller Original Price is OPTIONAL information
+   * only" — the Malaysia retail benchmark, not this field, is what
+   * primarily determines deal qualification; see market-qualify.ts).
+   */
   referencePrice: number | null;
   currency: string;
   availability: AvailabilityStatus | null;
@@ -47,7 +63,15 @@ export interface ShopeeManualFacts {
  */
 export type ShopeeManualFactsWithPrice = Omit<ShopeeManualFacts, "currentPrice"> & { currentPrice: number };
 
-/** Why a resolution/extraction/qualification attempt stopped, for the admin UI. */
+/**
+ * Why a resolution/extraction/qualification attempt stopped, for the admin
+ * UI. `NO_PRODUCT_DISCOUNT`/`PRICE_BREAKDOWN_INCONSISTENT` were retired
+ * (task: "STOP trying to make Shopee's Product Discount / Original Price
+ * popup a required source of truth... It must not block analysis") — a
+ * captured Price Breakdown that fails its own arithmetic check is now
+ * simply dropped as unusable SECONDARY metadata rather than blocking the
+ * whole analysis; see analyze-captured.ts.
+ */
 export type ShopeeAnalysisFailureStatus =
   | "INVALID_URL"
   | "NOT_SHOPEE"
@@ -55,18 +79,7 @@ export type ShopeeAnalysisFailureStatus =
   | "NEEDS_PRODUCT_DATA"
   | "AI_UNAVAILABLE"
   /** Server-side re-resolution of the affiliate URL did not identify the SAME shopId/itemId the browser capture reported — see analyze-captured.ts. Nothing is analyzed or persisted. */
-  | "CAPTURE_IDENTITY_MISMATCH"
-  /** Product Discount was zero (or absent) in the captured Price Breakdown popup — any apparent "discount" is voucher-only, which must never be presented as a genuine product markdown. */
-  | "NO_PRODUCT_DISCOUNT"
-  /**
-   * The product-page Price Breakdown popup WAS captured, but its own
-   * numbers do not arithmetically agree (see validate-price-breakdown.ts) —
-   * e.g. Estimated Price does not match Original Price minus the shown
-   * discounts within tolerance. Never silently falls back to a plain
-   * struck-through price in this case (task Part A: a captured-but-broken
-   * breakdown must be reported, not quietly ignored).
-   */
-  | "PRICE_BREAKDOWN_INCONSISTENT";
+  | "CAPTURE_IDENTITY_MISMATCH";
 
 export interface ShopeeAnalysisFailure {
   status: ShopeeAnalysisFailureStatus;
@@ -115,6 +128,13 @@ export interface ShopeeNotADealResult {
 export interface ShopeeJudgedResult {
   status: "IGNORE" | "WATCH" | "STRONG_DEAL" | "ALREADY_EXISTS";
   facts: ShopeeManualFacts;
+  /**
+   * Computed against `evidenceType`'s own referencePrice below — this IS
+   * `realDiscountPercent`/`realSavings` (the PRIMARY metric) when
+   * `evidenceType === "MALAYSIA_RETAIL_BENCHMARK"`; only ever a
+   * Shopee-vs-Shopee-own-claim figure in the legacy `RETAILER_REFERENCE`
+   * fallback, when no retail benchmark could be computed at all.
+   */
   discountPercent: number;
   savingsAmount: number;
   score: number;
@@ -123,32 +143,53 @@ export interface ShopeeJudgedResult {
   dealId?: string;
   listingId?: string;
   /**
+   * Which evidence qualified this deal (task: "Malaysia retail benchmark is
+   * now PRIMARY"). `RETAILER_REFERENCE` is the legacy fallback — Shopee's
+   * own reference price — used ONLY when no retail benchmark could be
+   * computed at all; see market-qualify.ts.
+   */
+  evidenceType?: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE";
+  /**
+   * Shopee's own declared reference/"original" price — now OPTIONAL,
+   * SECONDARY display context only ("Shopee-listed reference", task section
+   * 14), never the primary discount driver. Mirrors `facts.referencePrice`
+   * for convenience.
+   */
+  sellerOriginalPrice?: number;
+  /** Present only when a captured Price Breakdown popup validated successfully — secondary "Shopee-listed reference" context. */
+  sellerProductDiscount?: number;
+  /**
    * Present only when the captured Price Breakdown popup showed a voucher
    * discount on top of the genuine product markdown — CONDITIONAL,
-   * admin-facing display context only. Never sent to DealJudge (task
-   * section 10: "AI must not use voucher to establish whether the base
-   * markdown exists") and never used to compute `discountPercent`/
-   * `savingsAmount` above, which are always based on
-   * `facts.currentPrice`/`facts.referencePrice` (the genuine PRODUCT
-   * discount) alone.
+   * admin-facing display context only. Never sent to DealJudge and never
+   * used to compute `discountPercent`/`savingsAmount` above.
    */
   voucherPrice?: number;
   voucherSavings?: number;
   /**
-   * Present only when the market-aware judge ran with product-identity
-   * confidence high enough to query for Malaysia market observations (task
-   * Part B section 16's "MALAYSIA MARKET" admin display section) — omitted
-   * (not merely empty) when the benchmark had `INSUFFICIENT_EVIDENCE`, so
-   * the admin UI can distinguish "we checked and found nothing" naturally
-   * via absence rather than a separate flag.
+   * Present whenever the Malaysia retail benchmark found ANY usable
+   * evidence (official RRP and/or credible retailer observations) —
+   * omitted (not merely empty) when there was none at all, so the admin UI
+   * can distinguish "we checked and found nothing" naturally via absence
+   * rather than a separate flag.
    */
   marketBenchmark?: {
     officialRrp: number | null;
-    medianMarketPrice: number | null;
-    lowestCrediblePrice: number | null;
-    observationCount: number;
+    /** Source URL for officialRrp — task: "Official RRP... [View source]". */
+    officialRrpUrl: string | null;
+    medianRetailPrice: number | null;
+    lowestRetailPrice: number | null;
+    retailerCount: number;
     confidence: string;
-    observations: Array<{ merchant: string; url: string; price: number; capturedAt: string }>;
+    observations: Array<{ merchantName: string; price: number; url: string; observedAt: string; identityConfidence: string }>;
+  };
+  /** Derived comparison metrics against marketBenchmark — present exactly when marketBenchmark is. */
+  comparison?: {
+    vsLowestRetailSavings: number | null;
+    vsLowestRetailDiscountPercent: number | null;
+    /** vs the OFFICIAL RRP specifically — always labelled "vs Official RRP" wherever shown, never conflated with the primary retail-median discount (task: "clearly label it... Do not call it typical market saving"). */
+    vsRrpSavings: number | null;
+    vsRrpDiscountPercent: number | null;
   };
 }
 

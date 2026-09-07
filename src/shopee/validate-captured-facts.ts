@@ -22,12 +22,17 @@ const MAX_URL_LENGTH = 2048;
 export const CAPTURE_AVAILABILITY_VALUES = ["in_stock", "out_of_stock", "unknown"] as const;
 export type CaptureAvailability = (typeof CAPTURE_AVAILABILITY_VALUES)[number];
 
+export const CAPTURE_PRICE_QUALIFIER_VALUES = ["NORMAL", "AFTER_VOUCHER", "UNKNOWN"] as const;
+export type CapturePriceQualifier = (typeof CAPTURE_PRICE_QUALIFIER_VALUES)[number];
+
 /** The raw, untrusted shape a capture payload arrives in (from `window.postMessage`, relayed through the extension, into the server action). Every field is `unknown` on purpose. */
 export interface RawCapturedShopeeFacts {
   shopId?: unknown;
   itemId?: unknown;
   title?: unknown;
   currentPrice?: unknown;
+  /** "After Voucher" price safety (task: AFTER-VOUCHER SAFETY) — the extension's own DOM-scan qualifier for `currentPrice`. Unrecognised/absent values normalize to "UNKNOWN", never silently coerced to "NORMAL". */
+  priceQualifier?: unknown;
   referencePrice?: unknown;
   currency?: unknown;
   availability?: unknown;
@@ -52,6 +57,7 @@ export interface ValidatedCapturedShopeeFacts {
   itemId: string;
   title: string;
   currentPrice: number;
+  priceQualifier: CapturePriceQualifier;
   referencePrice: number | null;
   currency: string;
   availability: CaptureAvailability;
@@ -111,6 +117,13 @@ function toAvailability(value: unknown): CaptureAvailability {
     : "unknown";
 }
 
+/** Unrecognised/absent normalizes to "UNKNOWN" — never silently coerced to "NORMAL" (task: AFTER-VOUCHER SAFETY — an unreadable qualifier must never be assumed unconditional). */
+function toPriceQualifier(value: unknown): CapturePriceQualifier {
+  return typeof value === "string" && (CAPTURE_PRICE_QUALIFIER_VALUES as readonly string[]).includes(value)
+    ? (value as CapturePriceQualifier)
+    : "UNKNOWN";
+}
+
 /**
  * Validates one captured-facts payload. Returns `ok: false` (never throws)
  * for anything structurally wrong — the caller (analyze-captured.ts) maps a
@@ -165,6 +178,7 @@ export function validateCapturedShopeeFacts(raw: RawCapturedShopeeFacts): Valida
       itemId: itemId.value,
       title,
       currentPrice,
+      priceQualifier: toPriceQualifier(raw.priceQualifier),
       referencePrice,
       currency,
       availability: toAvailability(raw.availability),

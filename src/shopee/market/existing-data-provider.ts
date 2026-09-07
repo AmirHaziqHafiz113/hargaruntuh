@@ -89,7 +89,6 @@ interface RawProductRow {
 interface RawListingRow {
   product_id: string;
   current_price: number | string;
-  original_price: number | string | null;
   product_url: string;
   stock_status: string | null;
   updated_at: string;
@@ -126,9 +125,12 @@ export async function fetchExistingCheapskitMarketObservations(query: MarketPric
   }
 
   const confidenceByProductId = new Map<string, IdentityConfidence>();
+  const productNameById = new Map<string, string>();
 
   for (const row of productRows) {
     const confidence = classifyIdentityConfidence(row.name, query);
+
+    productNameById.set(row.id, row.name);
 
     if (confidence !== "LOW") {
       confidenceByProductId.set(row.id, confidence);
@@ -148,7 +150,6 @@ export async function fetchExistingCheapskitMarketObservations(query: MarketPric
         `
           product_id,
           current_price,
-          original_price,
           product_url,
           stock_status,
           updated_at,
@@ -185,14 +186,22 @@ export async function fetchExistingCheapskitMarketObservations(query: MarketPric
       continue;
     }
 
+    // No source URL = this observation can never be used (task: "No source
+    // URL = observation cannot be used for the final benchmark") — skipped
+    // here too, not just at benchmark time, so a URL-less row is never even
+    // retained in the returned observation list.
+    if (typeof row.product_url !== "string" || row.product_url.trim().length === 0) {
+      continue;
+    }
+
     observations.push({
-      merchant: row.merchant?.name ?? row.marketplace.name,
+      merchantName: row.merchant?.name ?? row.marketplace.name,
+      productTitle: productNameById.get(row.product_id) ?? null,
       url: row.product_url,
       price,
-      referencePrice: toNumber(row.original_price),
       availability: row.stock_status === "out_of_stock" ? "out_of_stock" : "in_stock",
-      sourceType: row.merchant?.is_official ? "AUTHORIZED_RETAILER_REFERENCE" : "MARKETPLACE_CURRENT_PRICE",
-      capturedAt: row.updated_at,
+      sourceType: row.merchant?.is_official ? "AUTHORIZED_RETAILER" : "MARKETPLACE",
+      observedAt: row.updated_at,
       identityConfidence: confidenceByProductId.get(row.product_id) ?? "MEDIUM",
     });
   }

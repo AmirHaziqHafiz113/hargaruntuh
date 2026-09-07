@@ -7,9 +7,10 @@
  * those stay completely untouched. This is a much simpler, one-shot flow:
  *
  *   resolve link -> fetch product page -> extract facts (never faked)
+ *   -> Malaysia retail benchmark qualification (market-qualify.ts, PRIMARY)
  *   -> deterministic factual qualification (reused from the existing
  *      pre-AI screen, src/watcher/deal-filter.ts)
- *   -> DealJudge (reused, src/ai/deal-judge/deepseek-judge.ts)
+ *   -> DealJudge (Shopee-market-aware, src/shopee/market-deal-judge.ts)
  *   -> STRONG_DEAL only -> persist listing/deal through the EXISTING
  *      ingestion + deal repositories, management_source = 'manual'
  *
@@ -19,16 +20,29 @@
  * worth, never re-derives a price.
  *
  * -----------------------------------------------------------------------------
+ * Malaysia retail benchmark is PRIMARY (task: "STOP trying to make
+ * Shopee's Product Discount / Original Price popup a required source of
+ * truth")
+ * -----------------------------------------------------------------------------
+ * Deal qualification is decided against `qualifyShopeeDealAgainstMarket`'s
+ * result (market-qualify.ts), computed ONCE, BEFORE the deterministic
+ * filter: the credible Malaysia retail median, when available, is what the
+ * filter qualifies against — never Shopee's own seller-claimed reference
+ * price, which is now optional, secondary "Shopee-listed reference"
+ * context only, used as a qualification fallback ONLY when no retail
+ * benchmark could be computed at all.
+ *
+ * -----------------------------------------------------------------------------
  * Shared deal pipeline (runShopeeDealPipeline)
  * -----------------------------------------------------------------------------
- * Everything from the deterministic filter onward is exported as
- * `runShopeeDealPipeline` so a SECOND way of obtaining `ShopeeManualFacts` —
- * the browser-capture bridge (analyze-captured.ts), for when server-side
- * extraction returns NEEDS_PRODUCT_DATA — reuses the exact same filter/
- * judge/deal-write logic rather than a second implementation. That module
- * is responsible for its OWN identity re-verification before ever calling
- * this function; this function itself has no idea whether facts came from
- * a server-side fetch or a browser capture.
+ * Everything from qualification onward is exported as `runShopeeDealPipeline`
+ * so a SECOND way of obtaining `ShopeeManualFacts` — the browser-capture
+ * bridge (analyze-captured.ts), for when server-side extraction returns
+ * NEEDS_PRODUCT_DATA — reuses the exact same filter/judge/deal-write logic
+ * rather than a second implementation. That module is responsible for its
+ * OWN identity re-verification before ever calling this function; this
+ * function itself has no idea whether facts came from a server-side fetch
+ * or a browser capture.
  */
 
 import "server-only";
@@ -43,12 +57,15 @@ import type { DealJudge, DealJudgeInput } from "@/watcher/types";
 import { findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal, type UpsertManualShopeeDealInput } from "./deal-write";
 import { extractShopeeProductFacts } from "./extract-product-facts";
 import type { BoundedFetchResult } from "./http";
-import { buildShopeeMarketAwareJudge } from "./market-deal-judge";
+import { buildShopeeMarketJudge } from "./market-deal-judge";
+import type { MarketPriceProviderResult, MarketPriceQuery } from "./market/types";
+import { qualifyShopeeDealAgainstMarket, type ShopeeMarketQualification } from "./market-qualify";
 import { resolveShopeeAffiliateLink } from "./resolve-link";
 import type { AnalyzeShopeeLinkResult, ShopeeManualFactsWithPrice, ShopeeNotADealResult } from "./types";
 
-/** The shape both `deals.reason.marketBenchmark` (deal-write.ts) and the admin-facing result echo — admin transparency only (task section 17), never re-derived from this stored copy. */
+/** The shape both `deals.reason.marketBenchmark` (deal-write.ts) and the admin-facing result echo — admin transparency only, never re-derived from this stored copy. */
 type ShopeeDealMarketBenchmark = NonNullable<UpsertManualShopeeDealInput["marketBenchmark"]>;
+type ShopeeDealComparison = NonNullable<UpsertManualShopeeDealInput["comparison"]>;
 
 const SHOPEE_MARKETPLACE_SLUG = "shopee";
 const SHOPEE_DEFAULT_CURRENCY = "MYR";
@@ -68,20 +85,25 @@ const AI_UNAVAILABLE_REASON_PREFIX = "AI Deal Judge unavailable";
  * Optional, admin/social-display-only context carried through to
  * `deals.reason` (and echoed back on the returned result for the admin
  * review UI) — never seen by DealJudge, never used in the deterministic
- * filter above. Produced by the Price Breakdown evidence path
- * (analyze-captured.ts) when Shopee's popup shows a conditional voucher on
- * top of the genuine product discount.
+ * filter above. Produced by the (now-optional) Price Breakdown evidence
+ * path (analyze-captured.ts) when Shopee's popup was captured and
+ * validated successfully. Task section 14: "Shopee-listed reference" —
+ * purely secondary display context, never required for the pipeline to
+ * proceed.
  */
 export interface ShopeeDealMetadata {
-  evidenceSource: "price_breakdown";
-  voucherPrice: number | null;
-  voucherSavings: number | null;
+  evidenceSource?: "price_breakdown";
+  sellerProductDiscount?: number | null;
+  voucherPrice?: number | null;
+  voucherSavings?: number | null;
 }
 
 export interface ShopeeDealPipelineOptions {
   /** Overridable for tests. Defaults to createDeepSeekDealJudge(). */
   judge?: DealJudge;
   dealMetadata?: ShopeeDealMetadata;
+  /** Overridable for tests — see market-qualify.ts. Defaults to the real (Cheapskit-existing-data-only) provider. */
+  fetchMarketObservations?: (query: MarketPriceQuery) => Promise<MarketPriceProviderResult>;
 }
 
 export interface AnalyzeShopeeLinkOptions extends ShopeeDealPipelineOptions {
@@ -104,6 +126,41 @@ function mapRejectionReason(reason: DealFilterRejectionReason): ShopeeNotADealRe
   }
 }
 
+function buildMarketBenchmark(qualification: ShopeeMarketQualification): ShopeeDealMarketBenchmark | null {
+  if (qualification.marketEvidence.status !== "ok") {
+    return null;
+  }
+
+  return {
+    officialRrp: qualification.marketEvidence.officialRrp,
+    officialRrpUrl: qualification.marketEvidence.officialRrpUrl,
+    medianRetailPrice: qualification.marketEvidence.medianRetailPrice,
+    lowestRetailPrice: qualification.marketEvidence.lowestRetailPrice,
+    retailerCount: qualification.marketEvidence.retailerCount,
+    confidence: qualification.marketEvidence.confidence,
+    observations: qualification.marketEvidence.observations.map((observation) => ({
+      merchantName: observation.merchantName,
+      price: observation.price,
+      url: observation.url,
+      observedAt: observation.observedAt,
+      identityConfidence: observation.identityConfidence,
+    })),
+  };
+}
+
+function buildComparison(qualification: ShopeeMarketQualification): ShopeeDealComparison | null {
+  if (qualification.marketEvidence.status !== "ok") {
+    return null;
+  }
+
+  return {
+    vsLowestRetailSavings: qualification.comparison.vsLowestRetailSavings,
+    vsLowestRetailDiscountPercent: qualification.comparison.vsLowestRetailDiscountPercent,
+    vsRrpSavings: qualification.comparison.vsRrpSavings,
+    vsRrpDiscountPercent: qualification.comparison.vsRrpDiscountPercent,
+  };
+}
+
 /**
  * Deterministic filter -> idempotency check -> persist -> DealJudge ->
  * deal write, for an already-trusted `ShopeeManualFacts` (currentPrice
@@ -118,9 +175,17 @@ export async function runShopeeDealPipeline(
 ): Promise<AnalyzeShopeeLinkResult> {
   const { currentPrice } = facts;
 
+  // Malaysia retail benchmark computed ONCE, BEFORE the deterministic
+  // filter — it decides what reference price qualification is even judged
+  // against (task: "Malaysia retail benchmark is now PRIMARY").
+  const qualification = await qualifyShopeeDealAgainstMarket(
+    { productTitle: facts.title, shopeePrice: currentPrice, sellerOriginalPrice: facts.referencePrice },
+    { fetchMarketObservations: options.fetchMarketObservations }
+  );
+
   const filterResult = passesCheapDealFilter({
     currentPrice,
-    referencePrice: facts.referencePrice,
+    referencePrice: qualification.referencePrice,
     availability: facts.availability,
   });
 
@@ -132,7 +197,10 @@ export async function runShopeeDealPipeline(
   // and currentPrice < referencePrice — see deal-filter.ts's own contract.
   const discountPercent = filterResult.discountPercent as number;
   const savingsAmount = filterResult.savingsAmount as number;
-  const referencePrice = facts.referencePrice as number;
+  const referencePrice = qualification.referencePrice as number;
+  const evidenceType = qualification.evidenceType as NonNullable<ShopeeMarketQualification["evidenceType"]>;
+  const marketBenchmark = buildMarketBenchmark(qualification);
+  const comparison = buildComparison(qualification);
 
   const marketplaceIds = await loadMarketplaceIds();
   const marketplaceId = marketplaceIds.get(SHOPEE_MARKETPLACE_SLUG);
@@ -161,6 +229,9 @@ export async function runShopeeDealPipeline(
       verdictReason: "This exact Shopee deal is already active in Deals Worth Publishing.",
       dealId: snapshot.dealId,
       listingId: snapshot.listingId,
+      evidenceType,
+      ...(marketBenchmark ? { marketBenchmark } : {}),
+      ...(comparison ? { comparison } : {}),
     };
   }
 
@@ -171,6 +242,8 @@ export async function runShopeeDealPipeline(
     title: facts.title,
     merchantName: facts.shopName ?? `Shopee Shop ${facts.shopId}`,
     currentPrice,
+    // Shopee's OWN raw claimed reference price — a marketplace fact,
+    // unrelated to which evidence qualified this as a deal above.
     originalPrice: facts.referencePrice ?? undefined,
     currency: facts.currency,
     productUrl: facts.canonicalUrl,
@@ -194,7 +267,7 @@ export async function runShopeeDealPipeline(
       externalProductId: facts.itemId,
       title: facts.title,
       productUrl: facts.canonicalUrl,
-      brand: null,
+      brand: qualification.identity.brand,
     },
     currentPrice,
     referencePrice,
@@ -209,46 +282,17 @@ export async function runShopeeDealPipeline(
     eventType,
   };
 
-  // Default judge is the Malaysia-market-aware adapter (task Part B section
-  // 14) — it computes the market benchmark/comparison itself (via product
-  // identity extracted from facts.title) and weighs it heavily alongside
-  // Shopee's own claimed discount, rather than judging Shopee's discount %
-  // in isolation. `options.judge` (tests, and any future evidence path that
-  // wants a plain judge) bypasses this entirely.
-  let marketBenchmark: ShopeeDealMarketBenchmark | null = null;
-
+  // Default judge is the Malaysia-market-aware adapter, reusing the SAME
+  // qualification computed above — never a second market-data fetch.
+  // `options.judge` (tests, and any future evidence path that wants a
+  // plain judge) bypasses this entirely.
   const judge: DealJudge =
     options.judge ??
-    (await (async () => {
-      const marketAwareJudge = await buildShopeeMarketAwareJudge({
-        productTitle: facts.title,
-        shopeeEvidence: {
-          sellerOriginalPrice: referencePrice,
-          baseProductPrice: currentPrice,
-          sellerDiscountPercent: discountPercent,
-          voucherPrice: options.dealMetadata?.voucherPrice ?? null,
-          voucherSavings: options.dealMetadata?.voucherSavings ?? null,
-        },
-      });
-
-      if (marketAwareJudge.marketEvidence.status === "ok") {
-        marketBenchmark = {
-          officialRrp: marketAwareJudge.marketEvidence.officialRrp,
-          medianMarketPrice: marketAwareJudge.marketEvidence.medianMarketPrice,
-          lowestCrediblePrice: marketAwareJudge.marketEvidence.lowestCrediblePrice,
-          observationCount: marketAwareJudge.marketEvidence.observationCount,
-          confidence: marketAwareJudge.marketEvidence.confidence,
-          observations: marketAwareJudge.marketEvidence.observations.map((observation) => ({
-            merchant: observation.merchant,
-            url: observation.url,
-            price: observation.price,
-            capturedAt: observation.capturedAt,
-          })),
-        };
-      }
-
-      return marketAwareJudge;
-    })());
+    buildShopeeMarketJudge(
+      facts.title,
+      { price: currentPrice, qualifier: facts.priceQualifier, sellerOriginalPrice: facts.referencePrice },
+      qualification
+    );
 
   const verdict = await judge.evaluate(judgeInput);
 
@@ -264,6 +308,9 @@ export async function runShopeeDealPipeline(
       savingsAmount,
       score: verdict.score,
       verdictReason: verdict.reason,
+      evidenceType,
+      ...(marketBenchmark ? { marketBenchmark } : {}),
+      ...(comparison ? { comparison } : {}),
     };
   }
 
@@ -282,10 +329,13 @@ export async function runShopeeDealPipeline(
         aiVerdict: verdict.verdict,
         aiScore: verdict.score,
         aiReason: verdict.reason,
+        marketEvidenceType: evidenceType,
         evidenceSource: options.dealMetadata?.evidenceSource,
+        sellerProductDiscount: options.dealMetadata?.sellerProductDiscount,
         voucherPrice: options.dealMetadata?.voucherPrice,
         voucherSavings: options.dealMetadata?.voucherSavings,
         marketBenchmark,
+        comparison,
       },
       existingDeal
     );
@@ -299,9 +349,13 @@ export async function runShopeeDealPipeline(
       verdictReason: verdict.reason,
       dealId: upserted.dealId,
       listingId: observation.listingId,
+      evidenceType,
+      ...(facts.referencePrice != null ? { sellerOriginalPrice: facts.referencePrice } : {}),
+      ...(options.dealMetadata?.sellerProductDiscount != null ? { sellerProductDiscount: options.dealMetadata.sellerProductDiscount } : {}),
       ...(options.dealMetadata?.voucherPrice != null ? { voucherPrice: options.dealMetadata.voucherPrice } : {}),
       ...(options.dealMetadata?.voucherSavings != null ? { voucherSavings: options.dealMetadata.voucherSavings } : {}),
       ...(marketBenchmark ? { marketBenchmark } : {}),
+      ...(comparison ? { comparison } : {}),
     };
   }
 
@@ -312,9 +366,13 @@ export async function runShopeeDealPipeline(
     savingsAmount,
     score: verdict.score,
     verdictReason: verdict.reason,
+    evidenceType,
+    ...(facts.referencePrice != null ? { sellerOriginalPrice: facts.referencePrice } : {}),
+    ...(options.dealMetadata?.sellerProductDiscount != null ? { sellerProductDiscount: options.dealMetadata.sellerProductDiscount } : {}),
     ...(options.dealMetadata?.voucherPrice != null ? { voucherPrice: options.dealMetadata.voucherPrice } : {}),
     ...(options.dealMetadata?.voucherSavings != null ? { voucherSavings: options.dealMetadata.voucherSavings } : {}),
     ...(marketBenchmark ? { marketBenchmark } : {}),
+    ...(comparison ? { comparison } : {}),
   };
 }
 
@@ -379,6 +437,11 @@ export async function analyzeShopeeAffiliateLink(
     affiliateUrl: affiliateUrl.trim(),
     imageUrl: extracted.imageUrl,
     currentPrice: extracted.currentPrice,
+    // Plain meta-tag/JSON-LD extraction has no mechanism to detect an
+    // "After Voucher" qualifier — always NORMAL from this path (only the
+    // browser-capture path, which reads the rendered DOM, can ever produce
+    // AFTER_VOUCHER; see extract.js's own doc).
+    priceQualifier: "NORMAL",
     referencePrice: extracted.referencePrice,
     currency: extracted.currency ?? SHOPEE_DEFAULT_CURRENCY,
     availability: extracted.availability,

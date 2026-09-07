@@ -55,6 +55,7 @@ import "server-only";
 
 import type { DealJudge } from "@/watcher/types";
 
+import type { MarketPriceProviderResult, MarketPriceQuery } from "./market/types";
 import { parseShopeeProductIdentityFromUrl, resolveShopeeAffiliateLink, type ResolveShopeeLinkOptions } from "./resolve-link";
 import type { AnalyzeShopeeLinkResult, ShopeeManualFactsWithPrice } from "./types";
 import { runShopeeDealPipeline, type ShopeeDealMetadata } from "./analyze";
@@ -72,6 +73,8 @@ export interface AnalyzeCapturedShopeeFactsOptions {
   fetcher?: ResolveShopeeLinkOptions["fetcher"];
   /** Overridable for tests. Defaults to createDeepSeekDealJudge() inside runShopeeDealPipeline. */
   judge?: DealJudge;
+  /** Overridable for tests — see market-qualify.ts. */
+  fetchMarketObservations?: (query: MarketPriceQuery) => Promise<MarketPriceProviderResult>;
 }
 
 const IDENTITY_MISMATCH_RESULT: AnalyzeShopeeLinkResult = {
@@ -162,43 +165,34 @@ export async function analyzeCapturedShopeeFacts(
     canonicalUrl = validated.value.canonicalUrl as string;
   }
 
-  // Step 4 (task Part A): the product-page Price Breakdown popup, when
-  // captured, is the PREFERRED reference-price evidence — it PROVES a
-  // genuine Product Discount rather than merely a struck-through display
-  // price. Absent entirely (the extension never attaches this field unless
-  // its own `originalPrice` was readable) -> fall back to the plain
-  // currentPrice/referencePrice above, unchanged from before this feature.
-  // Present but arithmetically broken on re-validation -> reported directly,
-  // NEVER silently downgraded to the fallback (a captured-but-broken
-  // breakdown is a data-integrity problem worth surfacing, not hiding).
-  let currentPrice = validated.value.currentPrice;
-  let referencePrice = validated.value.referencePrice;
+  // Step 4 (task: "STOP trying to make Shopee's Product Discount / Original
+  // Price popup a required source of truth"): the product-page Price
+  // Breakdown popup is now PURELY OPTIONAL, SECONDARY metadata — the
+  // "Shopee-listed reference" the admin UI shows alongside, never
+  // required, and never allowed to block analysis. `currentPrice` for
+  // qualification purposes is ALWAYS the plain captured Shopee price
+  // (`validated.value.currentPrice`) — never overridden by the popup, even
+  // when one was captured and validates successfully. A captured-but-broken
+  // breakdown (arithmetically inconsistent, or showing no genuine Product
+  // Discount) simply contributes no secondary evidence and is otherwise
+  // ignored — it is NOT reported as a failure status anymore (task: "It
+  // must not block analysis").
+  const currentPrice = validated.value.currentPrice;
+  let sellerOriginalPrice = validated.value.referencePrice;
   let dealMetadata: ShopeeDealMetadata | undefined;
 
   if (input.capture.priceBreakdown !== undefined && input.capture.priceBreakdown !== null) {
     const breakdown = validateShopeePriceBreakdown(input.capture.priceBreakdown as RawShopeePriceBreakdown);
 
-    if (!breakdown.ok) {
-      return {
-        status: breakdown.code,
-        reason: breakdown.reason,
-        // Identity is now confirmed either way — lets the admin UI offer
-        // "Capture from Shopee" again without re-submitting the link.
-        ...(breakdown.code === "NEEDS_PRODUCT_DATA" ? { shopId, itemId } : {}),
+    if (breakdown.ok) {
+      sellerOriginalPrice = breakdown.value.marketplaceReferencePrice;
+      dealMetadata = {
+        evidenceSource: "price_breakdown",
+        sellerProductDiscount: breakdown.value.productDiscount,
+        voucherPrice: breakdown.value.conditionalCheckoutPrice,
+        voucherSavings: breakdown.value.conditionalVoucherSavings,
       };
     }
-
-    // marketplaceBasePrice (never conditionalCheckoutPrice) is the FACTUAL
-    // deal-evidence price — see validate-price-breakdown.ts's own doc for
-    // why (the Razer worked example: RM649 -> RM92.91, not the
-    // voucher-conditional RM88.91).
-    currentPrice = breakdown.value.marketplaceBasePrice;
-    referencePrice = breakdown.value.marketplaceReferencePrice;
-    dealMetadata = {
-      evidenceSource: "price_breakdown",
-      voucherPrice: breakdown.value.conditionalCheckoutPrice,
-      voucherSavings: breakdown.value.conditionalVoucherSavings,
-    };
   }
 
   const facts: ShopeeManualFactsWithPrice = {
@@ -212,11 +206,12 @@ export async function analyzeCapturedShopeeFacts(
     affiliateUrl,
     imageUrl: validated.value.imageUrl,
     currentPrice,
-    referencePrice,
+    priceQualifier: validated.value.priceQualifier,
+    referencePrice: sellerOriginalPrice,
     currency: validated.value.currency,
     availability: validated.value.availability,
     shopName: null,
   };
 
-  return runShopeeDealPipeline(facts, { judge: options.judge, dealMetadata });
+  return runShopeeDealPipeline(facts, { judge: options.judge, dealMetadata, fetchMarketObservations: options.fetchMarketObservations });
 }
