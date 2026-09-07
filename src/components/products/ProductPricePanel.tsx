@@ -63,13 +63,26 @@ export function ProductPricePanel({
 
       {activeDeal ? (
         <div className="mt-2 space-y-1 text-sm">
-          <p className="text-ink-500">
-            {d.beforeThisPrice}{" "}
-            <span className="line-through">{formatPrice(activeDeal.referencePrice)}</span>
-          </p>
-          <p className="font-semibold text-save-600">
-            {d.savedAmount} {formatPrice(activeDeal.savingsAmount)}
-          </p>
+          {/*
+            Never label a Malaysia-retail-median-derived referencePrice as
+            "before this price" — that phrasing claims price HISTORY for
+            this exact Shopee listing, which a cross-retailer market median
+            is not. When the evidence IS the market median, the properly-
+            labelled figure (with retailer sources and freshness) lives in
+            MarketComparisonSection below — shown once, correctly
+            attributed, never duplicated here under the wrong label.
+          */}
+          {activeDeal.marketEvidenceType !== "MALAYSIA_RETAIL_BENCHMARK" ? (
+            <>
+              <p className="text-ink-500">
+                {d.beforeThisPrice}{" "}
+                <span className="line-through">{formatPrice(activeDeal.referencePrice)}</span>
+              </p>
+              <p className="font-semibold text-save-600">
+                {d.savedAmount} {formatPrice(activeDeal.savingsAmount)}
+              </p>
+            </>
+          ) : null}
           <p className="text-ink-500 tabular-nums">
             {d.dealScoreLabel} {activeDeal.score.toFixed(2)}
           </p>

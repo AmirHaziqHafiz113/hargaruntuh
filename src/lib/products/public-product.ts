@@ -100,7 +100,20 @@ interface RawDealRow {
   savings_amount: number | string | null;
   discount_percent: number | string | null;
   detected_at: string;
-  /** Opaque JSONB — see deals.reason's own doc (src/shopee/deal-write.ts). Only Shopee-manual deals ever carry a `marketBenchmark`; every other deal's reason simply won't parse into one (see parseMarketBenchmark below), which is expected, not an error. */
+  /**
+   * Opaque JSONB — see deals.reason's own doc (src/shopee/deal-write.ts).
+   * Only Shopee-manual deals ever carry a `marketBenchmark`; every other
+   * deal's reason simply won't parse into one (see parseMarketBenchmark
+   * below), which is expected, not an error.
+   *
+   * `deals.last_evaluated_at` is deliberately NOT selected here (production
+   * semantic fix: "Separate SHOPEE/DEAL LAST EVALUATED from MARKET
+   * BENCHMARK LAST VERIFIED... never substitute last_evaluated_at") — it
+   * can be touched by a cheap Shopee price recheck that skips the market
+   * benchmark entirely, so it is not a truthful "when was the market
+   * comparison last verified" signal. The public page reads
+   * `reason.marketBenchmarkVerifiedAt` instead — see extractMarketVerifiedAt.
+   */
   reason: unknown;
 }
 
@@ -246,7 +259,61 @@ export function parseMarketBenchmark(
   };
 }
 
+/**
+ * Reads `deals.reason.marketEvidenceType` — the ONLY signal that says
+ * whether `reference_price`/`savings_amount`/`discount_percent` were
+ * computed against the independent Malaysia retail median or Shopee's own
+ * seller-declared original price (task: "Never label market median as
+ * 'Before this'"). Never throws; anything else (absent, malformed, a
+ * non-Shopee deal's differently-shaped reason) maps to `null` — the display
+ * layer treats `null` the same as the legacy RETAILER_REFERENCE shape.
+ */
+function extractMarketEvidenceType(reason: unknown): "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | null {
+  if (typeof reason !== "object" || reason === null) {
+    return null;
+  }
+
+  const value = (reason as { marketEvidenceType?: unknown }).marketEvidenceType;
+
+  return value === "MALAYSIA_RETAIL_BENCHMARK" || value === "RETAILER_REFERENCE" ? value : null;
+}
+
+/**
+ * The ONLY timestamp the public product page may show as "Compared as of"
+ * (production semantic fix: "Separate SHOPEE/DEAL LAST EVALUATED from
+ * MARKET BENCHMARK LAST VERIFIED... never substitute last_evaluated_at").
+ *
+ * Prefers the explicit `reason.marketBenchmarkVerifiedAt` marker — set by
+ * upsertManualShopeeDeal ONLY on a genuine successful benchmark
+ * recomputation (see deal-write.ts's own doc), never by a cheap Shopee
+ * price recheck. Falls back to the MOST RECENT `observedAt` among the
+ * deal's own already-parsed retail observations for a legacy deal that
+ * predates this marker but still carries genuine evidence (task section 6:
+ * "derive the best truthful date from stored retail observations'
+ * observedAt values"). Returns `null` when neither exists — the component
+ * must then show no fabricated date at all, never a guess.
+ */
+function extractMarketVerifiedAt(reason: unknown, observations: PublicMarketBenchmarkObservation[]): string | null {
+  if (typeof reason === "object" && reason !== null) {
+    const value = (reason as { marketBenchmarkVerifiedAt?: unknown }).marketBenchmarkVerifiedAt;
+
+    if (typeof value === "string") {
+      return value;
+    }
+  }
+
+  const observedDates = observations.map((observation) => observation.observedAt).filter((value): value is string => value !== null);
+
+  if (observedDates.length === 0) {
+    return null;
+  }
+
+  return observedDates.reduce((latest, current) => (new Date(current).getTime() > new Date(latest).getTime() ? current : latest));
+}
+
 function mapDeal(deal: RawDealRow, currentPrice: number, originalPrice: number | null): PublicProductActiveDeal {
+  const marketBenchmark = parseMarketBenchmark(deal.reason, currentPrice, originalPrice);
+
   return {
     dealId: deal.id,
     // Defensive fallback only: the deal engine always populates these
@@ -256,7 +323,9 @@ function mapDeal(deal: RawDealRow, currentPrice: number, originalPrice: number |
     discountPercent: toNumber(deal.discount_percent ?? 0),
     score: toNumber(deal.score),
     detectedAt: deal.detected_at,
-    marketBenchmark: parseMarketBenchmark(deal.reason, currentPrice, originalPrice),
+    marketBenchmark,
+    marketEvidenceType: extractMarketEvidenceType(deal.reason),
+    marketVerifiedAt: extractMarketVerifiedAt(deal.reason, marketBenchmark?.observations ?? []),
   };
 }
 

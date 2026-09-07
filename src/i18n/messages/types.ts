@@ -239,6 +239,10 @@ export interface Dictionary {
      */
     marketComparisonHeading: string;
     marketComparisonSubheading: string;
+    /** Sub-group heading for the Shopee-side stats (current price, seller-original price) — kept visually separate from the retail-market group (task: "Separate: Shopee current price / Shopee seller-original price / Typical Malaysia retail / Lowest verified retail"). */
+    marketComparisonOnShopeeGroup: string;
+    /** Sub-group heading for the independently-sourced retail-market stats (typical/lowest/official RRP). */
+    marketComparisonRetailGroup: string;
     marketComparisonShopeePrice: string;
     marketComparisonTypicalRetail: string;
     marketComparisonLowestRetail: string;
@@ -251,6 +255,13 @@ export interface Dictionary {
     marketComparisonConfidenceHigh: string;
     marketComparisonConfidenceMedium: string;
     marketComparisonConfidenceLow: string;
+    /** Flag shown when the lowest VERIFIED retail price beats the current Shopee price (task: "If lowest verified retailer < Shopee: flag 'Cheaper elsewhere'"). */
+    marketComparisonCheaperElsewhere: string;
+    marketComparisonCheaperElsewhereDetail: (price: string) => string;
+    /** "Compared as of {date}" — the deal's `marketVerifiedAt` freshness (NEVER `deals.last_evaluated_at`), so a savings claim is never shown as if it were current with no way to tell how old it actually is (task: "Do not calculate 'You save' against a stale comparison"). */
+    marketComparisonVerifiedAsOf: (date: string) => string;
+    /** Shown instead of a date when no reliable market-verification timestamp exists at all (a legacy deal with neither the explicit marker nor any observation date) — a truthful non-dated note, never a fabricated "Compared as of" date. */
+    marketComparisonBasedOnStoredObservations: string;
     marketComparisonSourcesHeading: string;
     marketComparisonSourceMerchant: string;
     marketComparisonSourcePrice: string;

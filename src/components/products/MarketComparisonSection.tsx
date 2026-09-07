@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
+
 import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import type { Locale } from "@/i18n/config";
-import { formatPrice, formatShortDate } from "@/lib/format";
+import { formatDateTime, formatPrice, formatShortDate } from "@/lib/format";
 import type { PublicMarketBenchmark, PublicProductListing } from "@/lib/products/types";
 
 interface MarketComparisonSectionProps {
@@ -20,6 +22,21 @@ function Stat({ label, value }: StatProps) {
     <div>
       <p className="text-xs text-ink-500">{label}</p>
       <p className="font-semibold text-ink-900 tabular-nums">{value}</p>
+    </div>
+  );
+}
+
+interface StatGroupProps {
+  heading: string;
+  children: ReactNode;
+}
+
+/** One labelled sub-group of Stats — task: "Separate: Shopee current price / Shopee seller-original price / Typical Malaysia retail / Lowest verified retail" is enforced structurally, not just by distinct labels. */
+function StatGroup({ heading, children }: StatGroupProps) {
+  return (
+    <div>
+      <p className="text-[11px] font-semibold tracking-wide text-ink-400 uppercase">{heading}</p>
+      <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">{children}</dl>
     </div>
   );
 }
@@ -56,10 +73,13 @@ function confidenceLabel(confidence: string, d: Dictionary["productDetail"]): st
  * this evidence, not a Shopee-specific component — it just happens that
  * only Shopee-manual deals populate it today (task: "must be generic").
  *
- * `listing.originalPrice` (Shopee's own seller-listed "Original Price") is
- * shown as a clearly separate stat from `marketComparisonTypicalRetail`
- * (the independently-sourced Malaysia retail median) — the two are never
- * merged into one figure or label.
+ * The four prices are kept STRUCTURALLY separate, not merely distinctly
+ * labelled — Shopee's own current/seller-original prices sit in one
+ * sub-group, the independently-sourced Malaysia retail figures (typical/
+ * lowest/official RRP) in another. `listing.originalPrice` (Shopee's own
+ * seller-listed "Original Price") is never merged into `medianRetailPrice`
+ * (the independently-sourced Malaysia retail median) — the two are always
+ * rendered as separate Stats, in separate groups.
  */
 export function MarketComparisonSection({ listing, dictionary, locale }: MarketComparisonSectionProps) {
   const benchmark: PublicMarketBenchmark | null = listing.activeDeal?.marketBenchmark ?? null;
@@ -69,6 +89,7 @@ export function MarketComparisonSection({ listing, dictionary, locale }: MarketC
   }
 
   const d = dictionary.productDetail;
+  const cheaperElsewhere = benchmark.lowestRetailPrice !== null && benchmark.lowestRetailPrice < listing.currentPrice;
 
   return (
     <div className="mt-8 rounded-xl border border-line bg-surface p-5">
@@ -80,33 +101,66 @@ export function MarketComparisonSection({ listing, dictionary, locale }: MarketC
       </div>
       <p className="mt-1 text-xs text-ink-500">{d.marketComparisonSubheading}</p>
 
-      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-        <Stat label={d.marketComparisonShopeePrice} value={formatPrice(listing.currentPrice)} />
+      {/* Task: "If lowest verified retailer < Shopee: flag 'Cheaper elsewhere'" — a real, verified-lower price, never Shopee's own claimed discount. */}
+      {cheaperElsewhere ? (
+        <p className="mt-3 rounded-lg bg-warn-50 p-3 text-sm font-semibold text-warn-700">
+          {d.marketComparisonCheaperElsewhere} — {d.marketComparisonCheaperElsewhereDetail(formatPrice(benchmark.lowestRetailPrice as number))}
+        </p>
+      ) : null}
 
-        {benchmark.medianRetailPrice !== null ? (
-          <Stat label={d.marketComparisonTypicalRetail} value={formatPrice(benchmark.medianRetailPrice)} />
-        ) : null}
+      <div className="mt-4 space-y-4">
+        <StatGroup heading={d.marketComparisonOnShopeeGroup}>
+          <Stat label={d.marketComparisonShopeePrice} value={formatPrice(listing.currentPrice)} />
 
-        {benchmark.lowestRetailPrice !== null ? (
-          <Stat label={d.marketComparisonLowestRetail} value={formatPrice(benchmark.lowestRetailPrice)} />
-        ) : null}
+          {/* Shopee's OWN seller-claimed figure — kept in the Shopee group, never merged with the independently-sourced retail group below. */}
+          {listing.originalPrice !== null ? (
+            <Stat label={d.marketComparisonSellerOriginalPrice} value={formatPrice(listing.originalPrice)} />
+          ) : null}
+        </StatGroup>
 
-        {/* Never fabricated — shown only when the stored evidence genuinely found an official RRP. */}
-        {benchmark.officialRrp !== null ? (
-          <Stat label={d.marketComparisonOfficialRrp} value={formatPrice(benchmark.officialRrp)} />
-        ) : null}
+        {benchmark.medianRetailPrice !== null || benchmark.lowestRetailPrice !== null || benchmark.officialRrp !== null ? (
+          <StatGroup heading={d.marketComparisonRetailGroup}>
+            {benchmark.medianRetailPrice !== null ? (
+              <Stat label={d.marketComparisonTypicalRetail} value={formatPrice(benchmark.medianRetailPrice)} />
+            ) : null}
 
-        {/* Shopee's OWN seller-claimed figure — kept visually and semantically distinct from marketComparisonTypicalRetail above. */}
-        {listing.originalPrice !== null ? (
-          <Stat label={d.marketComparisonSellerOriginalPrice} value={formatPrice(listing.originalPrice)} />
+            {benchmark.lowestRetailPrice !== null ? (
+              <Stat label={d.marketComparisonLowestRetail} value={formatPrice(benchmark.lowestRetailPrice)} />
+            ) : null}
+
+            {/* Never fabricated — shown only when the stored evidence genuinely found an official RRP. */}
+            {benchmark.officialRrp !== null ? (
+              <Stat label={d.marketComparisonOfficialRrp} value={formatPrice(benchmark.officialRrp)} />
+            ) : null}
+          </StatGroup>
         ) : null}
-      </dl>
+      </div>
 
       {benchmark.realSavings !== null && benchmark.realDiscountPercent !== null ? (
-        <p className="mt-4 rounded-lg bg-save-50 p-3 text-sm font-semibold text-save-700">
-          {d.marketComparisonRealSavings} {formatPrice(benchmark.realSavings)} ({benchmark.realDiscountPercent.toFixed(0)}%{" "}
-          {d.marketComparisonOffTypicalRetail})
-        </p>
+        <div className="mt-4 rounded-lg bg-save-50 p-3 text-sm">
+          <p className="font-semibold text-save-700">
+            {d.marketComparisonRealSavings} {formatPrice(benchmark.realSavings)} ({benchmark.realDiscountPercent.toFixed(0)}%{" "}
+            {d.marketComparisonOffTypicalRetail})
+          </p>
+          {/*
+            Task: "Do not calculate 'You save' against a stale comparison" —
+            the savings claim above always carries its own freshness
+            context, never presented as if it were permanently current.
+            `marketVerifiedAt` is the ONLY timestamp used here — NEVER
+            `deals.last_evaluated_at` (a cheap Shopee price recheck can
+            touch that while skipping the market benchmark entirely, which
+            would falsely claim a fresher comparison than actually exists).
+            When no reliable market-verification date exists at all (a
+            legacy deal with neither the explicit marker nor any observation
+            timestamp), a truthful non-dated note is shown instead — never a
+            fabricated date.
+          */}
+          <p className="mt-1 text-xs text-save-700/70">
+            {listing.activeDeal?.marketVerifiedAt
+              ? d.marketComparisonVerifiedAsOf(formatDateTime(listing.activeDeal.marketVerifiedAt, locale))
+              : d.marketComparisonBasedOnStoredObservations}
+          </p>
+        </div>
       ) : null}
 
       {benchmark.observations.length > 0 ? (

@@ -35,6 +35,7 @@ function razerMarketBenchmarkReason(overrides: Record<string, unknown> = {}) {
       ],
     },
     aiJudge: { verdict: "STRONG_DEAL", score: 85, reason: "Strong real discount vs Malaysia retail.", judgedAt: "2026-09-03T00:00:00.000Z" },
+    marketBenchmarkVerifiedAt: "2026-09-04T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -206,5 +207,81 @@ describe("mapProduct — end-to-end market benchmark wiring", () => {
     );
 
     expect(product.listings[0].activeDeal!.marketBenchmark).toBeNull();
+  });
+
+  it("K: exposes marketEvidenceType from the stored reason — MALAYSIA_RETAIL_BENCHMARK for the Razer fixture", () => {
+    const product = mapProduct(buildRow(razerMarketBenchmarkReason()));
+
+    expect(product.listings[0].activeDeal!.marketEvidenceType).toBe("MALAYSIA_RETAIL_BENCHMARK");
+  });
+
+  it("L: exposes marketEvidenceType RETAILER_REFERENCE when that's what the deal actually qualified on", () => {
+    const product = mapProduct(buildRow(razerMarketBenchmarkReason({ marketEvidenceType: "RETAILER_REFERENCE" })));
+
+    expect(product.listings[0].activeDeal!.marketEvidenceType).toBe("RETAILER_REFERENCE");
+  });
+
+  it("M: marketEvidenceType is null for a non-Shopee/automated deal's differently-shaped reason", () => {
+    const product = mapProduct(
+      buildRow({ algorithmVersion: 1, components: { priceDrop: 10, savings: 5, rating: 0, reviews: 0 } })
+    );
+
+    expect(product.listings[0].activeDeal!.marketEvidenceType).toBeNull();
+  });
+
+  // Production semantic fix: "Separate SHOPEE/DEAL LAST EVALUATED from
+  // MARKET BENCHMARK LAST VERIFIED. The public Malaysia comparison must use
+  // ONLY the second one."
+  describe("marketVerifiedAt — never deals.last_evaluated_at (task section 7 B/E/F)", () => {
+    it("B: uses reason.marketBenchmarkVerifiedAt, never last_evaluated_at/updated_at", () => {
+      const product = mapProduct(buildRow(razerMarketBenchmarkReason()));
+
+      expect(product.listings[0].activeDeal!.marketVerifiedAt).toBe("2026-09-04T00:00:00.000Z");
+      // Distinct from aiJudge.judgedAt (2026-09-03) and detected_at (2026-09-03) —
+      // proves this is genuinely reading the dedicated marker, not a proxy.
+      expect(product.listings[0].activeDeal!.marketVerifiedAt).not.toBe("2026-09-03T00:00:00.000Z");
+    });
+
+    it("E: a legacy deal with marketBenchmark evidence but no explicit marketBenchmarkVerifiedAt derives a truthful date from the stored observations' observedAt values", () => {
+      const legacyReason = razerMarketBenchmarkReason({ marketBenchmarkVerifiedAt: undefined });
+
+      delete (legacyReason as Record<string, unknown>).marketBenchmarkVerifiedAt;
+
+      const product = mapProduct(buildRow(legacyReason));
+
+      // Observations are 2026-09-01 and 2026-09-02 — the MOST RECENT one wins.
+      expect(product.listings[0].activeDeal!.marketVerifiedAt).toBe("2026-09-02T00:00:00.000Z");
+    });
+
+    it("F: neither marketBenchmarkVerifiedAt nor any observation timestamp exists -> null, never a fabricated date", () => {
+      const reasonWithNoDates = razerMarketBenchmarkReason({
+        marketBenchmarkVerifiedAt: undefined,
+        marketBenchmark: {
+          officialRrp: null,
+          officialRrpUrl: null,
+          medianRetailPrice: 519,
+          lowestRetailPrice: 363,
+          retailerCount: 2,
+          confidence: "MEDIUM",
+          observations: [
+            { merchantName: "Razer Official Store", price: 519, url: "https://razer.com/my/product", observedAt: null, identityConfidence: "HIGH" },
+          ],
+        },
+      });
+
+      delete (reasonWithNoDates as Record<string, unknown>).marketBenchmarkVerifiedAt;
+
+      const product = mapProduct(buildRow(reasonWithNoDates));
+
+      expect(product.listings[0].activeDeal!.marketVerifiedAt).toBeNull();
+    });
+
+    it("marketVerifiedAt is null for a deal with no marketBenchmark at all (non-Shopee/automated deal)", () => {
+      const product = mapProduct(
+        buildRow({ algorithmVersion: 1, components: { priceDrop: 10, savings: 5, rating: 0, reviews: 0 } })
+      );
+
+      expect(product.listings[0].activeDeal!.marketVerifiedAt).toBeNull();
+    });
   });
 });

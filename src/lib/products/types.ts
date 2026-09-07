@@ -56,6 +56,32 @@ export interface PublicProductActiveDeal {
   detectedAt: string;
   /** Null whenever no usable Malaysia retail benchmark evidence is stored for this deal — most deals (non-Shopee, or Shopee deals predating this evidence) will have this null. */
   marketBenchmark: PublicMarketBenchmark | null;
+  /**
+   * Which evidence `referencePrice`/`savingsAmount`/`discountPercent` were
+   * actually computed against (`deals.reason.marketEvidenceType`) —
+   * "MALAYSIA_RETAIL_BENCHMARK" means `referencePrice` IS the independent
+   * Malaysia retail median, never a price-history fact about this Shopee
+   * listing itself; "RETAILER_REFERENCE" means it's Shopee's own
+   * seller-declared original price. Null for a deal predating this field
+   * (defaults to the legacy RETAILER_REFERENCE-shaped display). Product
+   * pages must NEVER label a MALAYSIA_RETAIL_BENCHMARK-derived
+   * `referencePrice` as "before this price" — that phrasing claims price
+   * history, not a cross-retailer comparison.
+   */
+  marketEvidenceType: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | null;
+  /**
+   * When the MARKET BENCHMARK (not the Shopee deal/price in general) was
+   * last genuinely verified — `deals.reason.marketBenchmarkVerifiedAt`, or
+   * (for a legacy deal predating that marker) the most recent stored
+   * observation's `observedAt`. Deliberately NEVER `deals.last_evaluated_at`
+   * or `deals.updated_at` — both can be touched by a cheap Shopee price
+   * recheck that skips the market benchmark entirely, which would make the
+   * public page falsely claim a fresher comparison than actually exists
+   * (production semantic fix: "Separate SHOPEE/DEAL LAST EVALUATED from
+   * MARKET BENCHMARK LAST VERIFIED"). Null when neither source exists —
+   * the product page must show no fabricated date in that case.
+   */
+  marketVerifiedAt: string | null;
 }
 
 /** One marketplace listing for a canonical product. Only currently active listings are ever included — see getPublicProductBySlug. */

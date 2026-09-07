@@ -33,13 +33,14 @@ function revalidateIfPublicSurfaceChanged(outcome: ShopeeRecheckActionState): vo
   }
 
   // Every successful outcome (UNCHANGED included) touches last_evaluated_at
-  // at minimum, and a REANALYZED one can also have expired or published a
-  // deal — revalidate both surfaces this page's own server-rendered data
-  // and /admin/deals could now disagree with, same conservative posture as
+  // at minimum, and a REANALYZED/MARKET_REFRESHED one can also have
+  // expired/published a deal or refreshed its stored market comparison —
+  // revalidate both surfaces this page's own server-rendered data and
+  // /admin/deals could now disagree with, same conservative posture as
   // actions.ts (never a narrower guess at exactly what changed).
   revalidatePath("/admin/sources/shopee");
 
-  if (outcome.outcome.outcome === "REANALYZED") {
+  if (outcome.outcome.outcome === "REANALYZED" || outcome.outcome.outcome === "MARKET_REFRESHED") {
     revalidatePath("/admin/deals");
   }
 }

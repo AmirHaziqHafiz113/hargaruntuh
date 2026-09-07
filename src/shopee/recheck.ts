@@ -23,7 +23,7 @@ import "server-only";
 import { loadMarketplaceIds } from "@/ingestion/repository";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
-import { touchShopeeDealVerifiedAt } from "./deal-write";
+import { touchShopeeDealVerifiedAt, touchShopeeMarketRefreshAttempt } from "./deal-write";
 import {
   resolveShopeeManualFacts,
   runShopeeDealPipeline,
@@ -40,6 +40,83 @@ export const RECHECK_DUE_AFTER_MS = 3 * 60 * 60 * 1000;
 export const RECHECK_OVERDUE_AFTER_MS = 6 * 60 * 60 * 1000;
 /** Per-alarm batch cap (task section 11). */
 export const MAX_RECHECKS_PER_ALARM = 5;
+
+/**
+ * How long a deal's underlying MARKET BENCHMARK evidence is trusted before
+ * it must be refreshed, INDEPENDENT of whether the Shopee price itself has
+ * changed (production requirement: "Active Shopee deals must periodically
+ * refresh the MARKET benchmark too, even if the Shopee price itself has not
+ * changed"). Deliberately much longer than RECHECK_DUE_AFTER_MS — Malaysian
+ * retail prices move far less often than a single Shopee listing's own
+ * price, so a 24h cadence is already generous, not wasteful. Every active
+ * deal already gets a recheckShopeeDeal call at least every
+ * RECHECK_DUE_AFTER_MS (3h) via the existing due-selection
+ * (listDueActiveShopeeDeals / summarizeShopeeDealFreshness), so THIS
+ * threshold — checked inside recheckShopeeDeal itself, not as a separate
+ * due-query — is always given a chance to fire well within a bounded
+ * margin of actually going stale; no changes to the due-selection queries
+ * were needed for this.
+ */
+export const MARKET_REFRESH_DUE_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Reads the CADENCE-CONTROL timestamp out of a deal's `reason` JSONB —
+ * whichever is MORE RECENT of `reason.marketBenchmarkRefreshAttemptedAt`
+ * (stamped by touchShopeeMarketRefreshAttempt, whether or not that attempt
+ * actually found/accepted anything new) and `reason.marketBenchmarkVerifiedAt`
+ * (stamped by upsertManualShopeeDeal, ONLY on a genuine successful
+ * recomputation). Used exclusively to decide whether ANOTHER refresh
+ * attempt is due yet (isMarketRefreshDue below) — this is deliberately NOT
+ * the value the PUBLIC product page may ever show; see
+ * extractMarketBenchmarkVerifiedAt (public-product.ts), which reads
+ * `marketBenchmarkVerifiedAt` alone, never the attempt marker (production
+ * semantic fix: "Separate SHOPEE/DEAL LAST EVALUATED from MARKET BENCHMARK
+ * LAST VERIFIED... never show attemptedAt publicly as 'Compared as of'").
+ *
+ * Never throws; a malformed/absent reason simply yields `null` (treated as
+ * "always due" by isMarketRefreshDue below — never assumed fresh from a
+ * shape surprise).
+ */
+export function extractMarketCheckedAt(reason: unknown): string | null {
+  if (typeof reason !== "object" || reason === null) {
+    return null;
+  }
+
+  const record = reason as Record<string, unknown>;
+  const attemptedAt = typeof record.marketBenchmarkRefreshAttemptedAt === "string" ? record.marketBenchmarkRefreshAttemptedAt : null;
+  const verifiedAt = typeof record.marketBenchmarkVerifiedAt === "string" ? record.marketBenchmarkVerifiedAt : null;
+
+  const candidates = [attemptedAt, verifiedAt].filter((value): value is string => value !== null);
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  return candidates.reduce((latest, current) => (new Date(current).getTime() > new Date(latest).getTime() ? current : latest));
+}
+
+/** Pure — never null-safe-defaults to "not due"; an unknown/absent market-checked-at timestamp is always treated as due (never silently skipped from a shape surprise). */
+export function isMarketRefreshDue(marketCheckedAt: string | null, now: Date = new Date()): boolean {
+  if (marketCheckedAt === null) {
+    return true;
+  }
+
+  return now.getTime() - new Date(marketCheckedAt).getTime() >= MARKET_REFRESH_DUE_AFTER_MS;
+}
+
+/** Real default for `recheckShopeeDeal`'s `fetchMarketCheckedAt` dependency — a single cheap by-PK read, overridable for tests. */
+async function loadMarketCheckedAt(dealId: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.from("deals").select("reason").eq("id", dealId).maybeSingle();
+
+  if (error || !data) {
+    // Fails toward "due" (see isMarketRefreshDue's own doc) — a transient
+    // read error must never silently suppress a genuinely-needed market
+    // refresh.
+    return null;
+  }
+
+  return extractMarketCheckedAt((data as { reason: unknown }).reason);
+}
 
 export type ShopeeDealFreshness = "FRESH" | "DUE" | "OVERDUE";
 
@@ -227,10 +304,19 @@ export async function summarizeShopeeDealFreshness(now: Date = new Date()): Prom
 export type ShopeeDealRecheckOutcome =
   /** Fresh facts could not be obtained at all (invalid/not-Shopee/resolution failure/needs browser data) — the deal is left untouched; nothing is expired from a mere fetch failure. */
   | { outcome: "UNRESOLVED"; resolved: Exclude<ResolveShopeeManualFactsResult, { status: "ok" }> }
-  /** Price and availability both unchanged — freshness stamped, existing engine never invoked. */
+  /** Price and availability both unchanged, AND the market benchmark is still within its refresh window — freshness stamped, existing engine never invoked. */
   | { outcome: "UNCHANGED" }
-  /** Something changed (or the item is out of stock) — the existing pipeline ran and decided the outcome (publish/keep-active/expire), same as any fresh analysis. */
+  /** The Shopee price/availability were unchanged, but the market benchmark had gone stale (task: "periodically refresh the MARKET benchmark too, even if the Shopee price itself has not changed") — the existing pipeline ran purely to refresh market evidence, and decided the outcome (publish/keep-active/expire) exactly as any fresh analysis would. */
+  | { outcome: "MARKET_REFRESHED"; result: AnalyzeShopeeLinkResult }
+  /** The Shopee price/availability changed — the existing pipeline ran and decided the outcome (publish/keep-active/expire), same as any fresh analysis. */
   | { outcome: "REANALYZED"; result: AnalyzeShopeeLinkResult };
+
+export interface RecheckShopeeDealOptions extends ShopeeDealPipelineOptions {
+  /** Overridable for tests. Defaults to a real by-PK read of deals.reason. */
+  fetchMarketCheckedAt?: (dealId: string) => Promise<string | null>;
+  /** Overridable for tests — the "now" used to judge market-benchmark staleness. */
+  now?: Date;
+}
 
 /**
  * The recheck decision for one due deal, given already-resolved fresh
@@ -247,8 +333,11 @@ export type ShopeeDealRecheckOutcome =
 export async function recheckShopeeDeal(
   deal: Pick<DueShopeeDeal, "dealId" | "currentPrice">,
   resolved: ResolveShopeeManualFactsResult,
-  options: ShopeeDealPipelineOptions = {}
+  options: RecheckShopeeDealOptions = {}
 ): Promise<ShopeeDealRecheckOutcome> {
+  const fetchMarketCheckedAt = options.fetchMarketCheckedAt ?? loadMarketCheckedAt;
+  const now = options.now ?? new Date();
+
   if (resolved.status !== "ok") {
     return { outcome: "UNRESOLVED", resolved };
   }
@@ -258,9 +347,25 @@ export async function recheckShopeeDeal(
   const stillInStock = facts.availability === "in_stock";
 
   if (priceUnchanged && stillInStock) {
-    await touchShopeeDealVerifiedAt(deal.dealId);
+    const marketCheckedAt = await fetchMarketCheckedAt(deal.dealId);
 
-    return { outcome: "UNCHANGED" };
+    if (!isMarketRefreshDue(marketCheckedAt, now)) {
+      await touchShopeeDealVerifiedAt(deal.dealId);
+
+      return { outcome: "UNCHANGED" };
+    }
+
+    // The Shopee price itself hasn't moved, but the market comparison has
+    // gone stale — stamp the attempt BEFORE running the pipeline so the
+    // marker survives even an ALREADY_EXISTS short-circuit inside
+    // analyze.ts (which never itself writes `reason`), settling this deal
+    // back into the normal ~MARKET_REFRESH_DUE_AFTER_MS cadence rather than
+    // re-triggering on every subsequent price check.
+    await touchShopeeMarketRefreshAttempt(deal.dealId);
+
+    const marketRefreshResult = await runShopeeDealPipeline(facts, options);
+
+    return { outcome: "MARKET_REFRESHED", result: marketRefreshResult };
   }
 
   const result = await runShopeeDealPipeline(facts, options);

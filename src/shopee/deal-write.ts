@@ -221,6 +221,57 @@ export async function touchShopeeDealVerifiedAt(dealId: string): Promise<void> {
   }
 }
 
+/**
+ * Merges a `marketBenchmarkRefreshAttemptedAt` timestamp into the deal's
+ * EXISTING `reason` — nothing else in `reason`, `status`, `score`, or any
+ * factual price column is touched. Distinct from both
+ * `touchShopeeDealVerifiedAt` above (which never touches `reason` at all)
+ * and `upsertManualShopeeDeal` (which fully REBUILDS `reason` from a
+ * genuine pipeline result, also refreshing `reason.marketBenchmarkVerifiedAt`
+ * — see that field's own doc for why it, not this one, is the ONLY
+ * timestamp the public product page is allowed to read).
+ *
+ * -----------------------------------------------------------------------------
+ * attemptedAt vs verifiedAt (production semantic fix)
+ * -----------------------------------------------------------------------------
+ * This marker records "a market-benchmark refresh was ATTEMPTED just now" —
+ * true whether or not it actually found/accepted anything new. It exists
+ * purely for internal retry/cadence control (src/shopee/recheck.ts reads it
+ * back to decide whether ANOTHER attempt is due yet, so a Tavily/network
+ * failure doesn't cause an attempt to be retried on every subsequent 3h
+ * price check — see recheck.ts's own doc). It must NEVER be shown to the
+ * public as "Compared as of" — that claim requires `marketBenchmarkVerifiedAt`,
+ * which only advances on an ACTUAL successful benchmark recomputation
+ * (upsertManualShopeeDeal, when `input.marketBenchmark` is genuinely
+ * present). `src/shopee/recheck.ts` calls this function BEFORE re-running
+ * the pipeline for a market-only refresh, so the attempt is recorded even
+ * if the pipeline's own result is ALREADY_EXISTS (a short-circuit that
+ * never itself writes `reason`) or the refresh fails outright.
+ */
+export async function touchShopeeMarketRefreshAttempt(dealId: string): Promise<void> {
+  const now = new Date().toISOString();
+
+  const { data: existing, error: readError } = await supabaseAdmin.from("deals").select("reason").eq("id", dealId).maybeSingle();
+
+  if (readError) {
+    fail("shopee market refresh marker read failed", readError);
+  }
+
+  const existingReason =
+    existing && typeof (existing as { reason: unknown }).reason === "object" && (existing as { reason: unknown }).reason !== null
+      ? ((existing as { reason: Record<string, unknown> }).reason)
+      : {};
+
+  const { error } = await supabaseAdmin
+    .from("deals")
+    .update({ reason: { ...existingReason, marketBenchmarkRefreshAttemptedAt: now }, last_evaluated_at: now, updated_at: now })
+    .eq("id", dealId);
+
+  if (error) {
+    fail("shopee market refresh marker write failed", error);
+  }
+}
+
 export interface UpsertManualShopeeDealResult {
   dealId: string;
   alreadyExisted: boolean;
@@ -243,6 +294,30 @@ export async function upsertManualShopeeDeal(
 ): Promise<UpsertManualShopeeDealResult> {
   const now = new Date().toISOString();
 
+  // `reason` is rebuilt from scratch below (not merged) — so a call that
+  // happens to lack fresh market evidence THIS time (e.g. Tavily/network
+  // failed, and the deal fell back to evaluating against Shopee's own
+  // RETAILER_REFERENCE price instead) must not silently ERASE a
+  // previously-recorded `marketBenchmarkVerifiedAt` from an earlier,
+  // genuinely successful benchmark (task section 5: "Tavily/network fails
+  // -> marketBenchmarkVerifiedAt remains unchanged"). Only fetched in
+  // exactly that narrow case — an update to an existing deal with no fresh
+  // marketBenchmark this call — never on a fresh insert (nothing to
+  // preserve) or when fresh evidence WAS found (about to be overwritten
+  // with `now` anyway).
+  let preservedMarketBenchmarkVerifiedAt: string | null = null;
+
+  if (existing && !input.marketBenchmark) {
+    const { data: existingRow } = await supabaseAdmin.from("deals").select("reason").eq("id", existing.id).maybeSingle();
+    const existingReason =
+      existingRow && typeof (existingRow as { reason: unknown }).reason === "object" && (existingRow as { reason: unknown }).reason !== null
+        ? (existingRow as { reason: Record<string, unknown> }).reason
+        : null;
+    const value = existingReason?.marketBenchmarkVerifiedAt;
+
+    preservedMarketBenchmarkVerifiedAt = typeof value === "string" ? value : null;
+  }
+
   const reason = {
     algorithmVersion: DEAL_ALGORITHM_VERSION,
     previousPrice: input.referencePrice,
@@ -258,7 +333,22 @@ export async function upsertManualShopeeDeal(
     ...(input.sellerProductDiscount != null ? { sellerProductDiscount: input.sellerProductDiscount } : {}),
     ...(input.voucherPrice != null ? { voucherPrice: input.voucherPrice } : {}),
     ...(input.voucherSavings != null ? { voucherSavings: input.voucherSavings } : {}),
-    ...(input.marketBenchmark ? { marketBenchmark: input.marketBenchmark } : {}),
+    // `marketBenchmarkVerifiedAt` is the ONLY timestamp the public product
+    // page may ever show as "Compared as of" (production semantic fix:
+    // "Separate SHOPEE/DEAL LAST EVALUATED from MARKET BENCHMARK LAST
+    // VERIFIED"). It advances to `now` if and only if a market benchmark
+    // was ACTUALLY, successfully recomputed from current/recent accepted
+    // retail evidence THIS call; otherwise it carries forward whatever was
+    // already stored (see preservedMarketBenchmarkVerifiedAt above), never
+    // simply dropped. Never set by touchShopeeDealVerifiedAt (cheap
+    // freshness touch) or touchShopeeMarketRefreshAttempt (attempt marker,
+    // see that function's own attemptedAt-vs-verifiedAt doc) — both of
+    // those must never advance this field.
+    ...(input.marketBenchmark
+      ? { marketBenchmark: input.marketBenchmark, marketBenchmarkVerifiedAt: now }
+      : preservedMarketBenchmarkVerifiedAt
+        ? { marketBenchmarkVerifiedAt: preservedMarketBenchmarkVerifiedAt }
+        : {}),
     ...(input.comparison ? { comparison: input.comparison } : {}),
     aiJudge: { verdict: input.aiVerdict, score: input.aiScore, reason: input.aiReason, judgedAt: now },
   };
