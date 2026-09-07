@@ -32,6 +32,16 @@ import {
 const STORAGE_KEY = "cheapskitShopeeCaptures";
 const LOG_PREFIX = "[cheapskit-shopee-capture]";
 
+/** First 8 chars only — enough to correlate log lines for one capture without logging anything sensitive (never the affiliate URL). */
+function shortId(id) {
+  return typeof id === "string" && id.length > 0 ? id.slice(0, 8) : "unknown";
+}
+
+/** Bounded, safe production diagnostics (task Part 10). */
+function logStage(captureId, stage, extra = "") {
+  console.log(LOG_PREFIX, `session=${shortId(captureId)} stage=${stage}${extra ? " " + extra : ""}`);
+}
+
 async function readSessions(key = STORAGE_KEY) {
   const stored = await chrome.storage.session.get(key);
 
@@ -94,6 +104,7 @@ export async function handleCaptureStart(message, sender, sendResponse) {
   // below for the matching tab CLOSE, which never existed before this.
   const tab = await chrome.tabs.create({ url: affiliateUrl, active: false });
   console.log(LOG_PREFIX, "shopee_tab_created", "tabId=" + tab.id);
+  logStage(captureId, "TAB_CREATED", "tabId=" + tab.id);
 
   sessions = attachShopeeTabId(await readSessions(), captureId, tab.id);
   await writeSessions(sessions);
@@ -133,14 +144,25 @@ export async function handleCaptureQuery(_message, sender, sendResponse) {
  * e.g. the admin closed it manually) so a close failure never blocks
  * delivering the capture result or responding to the caller. Never called
  * with a null/undefined id (both call sites below check first).
+ *
+ * ONLY ever called from handleCaptureResult (a genuinely terminal
+ * CAPTURE_RESULT — see that function's own doc for why every result
+ * reaching it is now safe to close on) and handleCaptureAbort (the
+ * authoritative deadline has elapsed — task Part 8's "FINAL TIMEOUT/ABORT"
+ * allowed-close condition). Never called for a merely PENDING/in-progress
+ * capture — decideCaptureTick (capture-session.js) is what stopped
+ * reporting DOM_NOT_READY/CAPTURE_INCOMPLETE as premature terminal results
+ * in the first place, so there is no third call site that could close a
+ * tab too early.
  */
-async function closeShopeeTab(shopeeTabId) {
+async function closeShopeeTab(captureId, shopeeTabId) {
   if (typeof shopeeTabId !== "number") {
     return;
   }
 
   try {
     await chrome.tabs.remove(shopeeTabId);
+    logStage(captureId, "TAB_CLOSED", "tabId=" + shopeeTabId);
   } catch {
     // Already closed, or never fully opened — nothing further to do.
   }
@@ -165,10 +187,15 @@ export async function handleCaptureResult(message, _sender, sendResponse) {
 
   await writeSessions(removeSession(sessions, captureId));
 
-  // Every terminal result — success, rejection, or any other status the
-  // content script reports — closes the Shopee tab. Sequential queue
-  // processing (task Part A section 5) must never accumulate open tabs.
-  await closeShopeeTab(session.shopeeTabId);
+  // Every CAPTURE_RESULT that reaches this handler is, by construction,
+  // genuinely terminal: decideCaptureTick (capture-session.js) only ever
+  // sends one once a real success, a deterministic rejection (identity
+  // mismatch / unsupported page), a confirmed login/security wall, or the
+  // authoritative CAPTURE_OPERATION_TIMEOUT_MS deadline is reached — never
+  // for a merely-not-ready-yet or ambiguous-but-still-retryable read (task
+  // Part 8). So closing the tab here unconditionally is correct, not
+  // premature. Sequential queue processing must never accumulate open tabs.
+  await closeShopeeTab(captureId, session.shopeeTabId);
 
   try {
     await chrome.tabs.sendMessage(session.adminTabId, { type: "CAPTURE_RESULT", captureId, status, facts });
@@ -204,7 +231,7 @@ export async function handleCaptureAbort(message, _sender, sendResponse) {
   }
 
   await writeSessions(removeSession(sessions, captureId));
-  await closeShopeeTab(session.shopeeTabId);
+  await closeShopeeTab(captureId, session.shopeeTabId);
 
   sendResponse({ ok: true });
 }
@@ -237,12 +264,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 /**
- * Diagnostic only (task section 4's `shopee_tab_updated status=...`
- * breadcrumb) — never used for capture logic itself (the content script's
- * own polling, timed from session.createdAt, is what actually decides
- * readiness). Lets a developer see in the service worker console whether
- * the Shopee tab is navigating/redirecting at all, independent of whether
- * the content script ever reports back.
+ * Diagnostic only (task Part 10's NAVIGATION_STARTED/NAVIGATION_COMPLETE
+ * stages) — never used for capture logic itself (the content script's own
+ * polling, timed from session.createdAt, is what actually decides
+ * readiness; a background tab reaching Chrome's "complete" status does not
+ * by itself mean Shopee's own client-side hydration has finished). Lets a
+ * developer see in the service worker console whether — and how many times
+ * — the Shopee tab is navigating/redirecting, independent of whether the
+ * content script ever reports back.
  */
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (!changeInfo.status) {
@@ -250,10 +279,14 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   }
 
   const sessions = await readSessions();
+  const found = findSessionByShopeeTabId(sessions, tabId);
 
-  if (findSessionByShopeeTabId(sessions, tabId)) {
-    console.log(LOG_PREFIX, "shopee_tab_updated", "status=" + changeInfo.status);
+  if (!found) {
+    return;
   }
+
+  console.log(LOG_PREFIX, "shopee_tab_updated", "status=" + changeInfo.status);
+  logStage(found.captureId, changeInfo.status === "complete" ? "NAVIGATION_COMPLETE" : "NAVIGATION_STARTED", "tabId=" + tabId);
 });
 
 /**

@@ -76,8 +76,29 @@ import { dispatchHoverReveal, findPriceBreakdownTrigger } from "./price-breakdow
 /** Grace period to let a Shopee SPA settle its own client-side route before concluding the page isn't a product page at all. Part of, not additional to, the overall poll budget. */
 export const UNSUPPORTED_PAGE_GRACE_MS = 1500;
 
-/** Default overall capture budget — "wait a short bounded period... maximum ~10 seconds" (task section 4). Every breakdown-reveal wait below stays strictly inside this same clock. */
-export const DEFAULT_CAPTURE_BUDGET_MS = 10_000;
+/**
+ * THE authoritative overall capture deadline (bulk-queue production fix,
+ * task Part 7: "one authoritative bounded capture deadline"). Every
+ * breakdown-reveal wait, and the CAPTURE_INCOMPLETE retry loop below, stays
+ * strictly inside this same clock — nothing here ever waits longer.
+ *
+ * Raised from the original 10s: that budget was tuned against a FOREGROUND
+ * tab (opened and watched directly by the admin), which loads promptly. A
+ * background bulk-queue tab (`active: false`) can be measurably slower to
+ * hydrate — Chrome deprioritizes an inactive tab's rendering/network work —
+ * so the same 10s window was closing out capture (as CAPTURE_INCOMPLETE)
+ * before a background tab had genuinely finished loading. 45s gives a
+ * throttled background tab real room while still being a bounded, finite
+ * deadline — never an unbounded wait.
+ *
+ * The admin's own RESULT_TIMEOUT_MS backstop (useShopeeCapture.ts) is kept
+ * deliberately LARGER than this value with a safety margin, so it never
+ * races ahead of — and sends CAPTURE_ABORT while — this extension-side
+ * deadline is still legitimately running (task Part 7: "do not have
+ * competing timers"). This constant is the one both sides are tuned around;
+ * keep them in sync if either changes.
+ */
+export const CAPTURE_OPERATION_TIMEOUT_MS = 45_000;
 
 /** Bounded wait for the Price Breakdown popup to materialize after a hover reveal attempt (task Part 2 section 5: "poll every ~100-200ms, maximum ~2 seconds"). */
 export const DEFAULT_BREAKDOWN_REVEAL_WAIT_MS = 2000;
@@ -100,6 +121,33 @@ export function hasActiveCaptureSession(session) {
   return hasKnownIdentity || isDiscoverIdentity;
 }
 
+/**
+ * Deterministic, conservative Shopee login/verification-wall detection
+ * (task Part 6: "only return LOGIN_REQUIRED when there is actual
+ * deterministic evidence... do not infer login requirement from generic
+ * incomplete extraction"). A URL-path check only — never inferred from a
+ * missing/ambiguous DOM read, which is exactly the over-aggressive
+ * behaviour this fix corrects (see CAPTURE_INCOMPLETE handling below).
+ *
+ * Deliberately narrow: an unrecognised blocking page still falls through to
+ * CAPTURE_INCOMPLETE/CAPTURE_TIMEOUT (retried, then a transient queue
+ * failure) rather than being guessed as a login wall. Extend this list only
+ * once a genuinely new Shopee login/security URL pattern is confirmed from
+ * production diagnostics (task Part 10's stage log is what would surface
+ * that).
+ */
+const LOGIN_WALL_PATH_PATTERNS = [/^\/buyer\/login\b/i, /^\/verify\//i];
+
+export function isShopeeLoginPage(locationHref) {
+  try {
+    const { pathname } = new URL(locationHref);
+
+    return LOGIN_WALL_PATH_PATTERNS.some((pattern) => pattern.test(pathname));
+  } catch {
+    return false;
+  }
+}
+
 function buildFacts(extractionFacts, identity, locationHref, priceBreakdownFacts) {
   return {
     ...extractionFacts,
@@ -119,11 +167,18 @@ export function decideCaptureTick({
   locationHref,
   doc,
   elapsedMs,
-  budgetMs = DEFAULT_CAPTURE_BUDGET_MS,
+  budgetMs = CAPTURE_OPERATION_TIMEOUT_MS,
   breakdownRevealAttempted = false,
   breakdownRevealAttemptedAtMs = null,
   breakdownWaitBudgetMs = DEFAULT_BREAKDOWN_REVEAL_WAIT_MS,
 }) {
+  // Checked FIRST, before identity/extraction — a login/verification wall
+  // can appear at any point in an affiliate redirect chain, on a URL shape
+  // that would otherwise just look like "not a product page yet."
+  if (isShopeeLoginPage(locationHref)) {
+    return { status: "CAPTURE_LOGIN_REQUIRED" };
+  }
+
   const identity = extractShopeeIdentityFromUrl(locationHref);
   // DISCOVER_IDENTITY_CAPTURE: nothing was known ahead of time, so there is
   // nothing to mismatch against — the first identity the browser's own
@@ -144,8 +199,20 @@ export function decideCaptureTick({
 
   const extraction = extractShopeeProductFacts(doc);
 
+  // Production bug fix (task Part 6): this used to terminate IMMEDIATELY —
+  // on the very first tick, often well under a second in — the moment
+  // extraction saw enough of the DOM to attempt a read but couldn't yet
+  // resolve one confident price (e.g. a variant selector Shopee's own JS
+  // hasn't finished auto-selecting a default for). That condition is
+  // exactly the kind of thing that resolves itself as hydration finishes —
+  // especially likely on a background, deprioritized tab — so it is now
+  // treated the SAME as "not ready at all" below: keep polling, and only
+  // report CAPTURE_INCOMPLETE once the authoritative deadline is reached
+  // with the ambiguity still unresolved. Never inferred as LOGIN_REQUIRED —
+  // see isShopeeLoginPage's own doc for why that needs separate, genuine
+  // evidence.
   if (extraction.ready && extraction.incomplete) {
-    return { status: "CAPTURE_INCOMPLETE", reason: extraction.reason };
+    return elapsedMs >= budgetMs ? { status: "CAPTURE_INCOMPLETE", reason: extraction.reason } : { status: "pending" };
   }
 
   if (extraction.ready) {

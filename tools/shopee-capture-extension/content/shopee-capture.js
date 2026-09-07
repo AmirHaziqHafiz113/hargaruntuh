@@ -32,6 +32,21 @@ function log(...args) {
   console.log(LOG_PREFIX, ...args);
 }
 
+/** First 8 chars only — enough to correlate log lines for one capture without logging anything sensitive. */
+function shortId(id) {
+  return typeof id === "string" && id.length > 0 ? id.slice(0, 8) : "unknown";
+}
+
+/**
+ * Bounded, safe production diagnostics (task Part 10) — a session id
+ * (shortened) and a named stage, NEVER the affiliate URL, page HTML,
+ * cookies, or any account data. `extra` is for small, safe scalars only
+ * (attempt numbers, outcome/status names).
+ */
+function logStage(session, stage, extra = "") {
+  log(`session=${shortId(session.captureId)} stage=${stage}${extra ? " " + extra : ""}`);
+}
+
 function sendMessage(message) {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage(message, (response) => {
@@ -84,7 +99,7 @@ function logBreakdownDiagnostic(tag) {
 async function main() {
   log("content_script_loaded");
 
-  const { findActiveSessionWithRetry, startCaptureLoop, runCaptureTick, DEFAULT_CAPTURE_BUDGET_MS } = await loadModules();
+  const { findActiveSessionWithRetry, startCaptureLoop, runCaptureTick, CAPTURE_OPERATION_TIMEOUT_MS } = await loadModules();
 
   log("session_lookup_start");
 
@@ -97,8 +112,10 @@ async function main() {
   }
 
   log("session_found");
+  logStage(session, "CONTENT_SCRIPT_READY");
 
   let pollAttempt = 0;
+  let lastLoggedStage = null;
   // Owned here, across ticks — decideCaptureTick stays pure, and threads
   // these straight through so it never re-attempts a hover on a later tick
   // (task section 9: "one bounded reveal attempt").
@@ -115,6 +132,7 @@ async function main() {
       if (pollAttempt === 1) {
         log("identity_check");
         log("poll_start");
+        logStage(session, "CAPTURE_STARTED", "attempt=" + pollAttempt);
       }
 
       const decision = runCaptureTick(
@@ -123,7 +141,7 @@ async function main() {
           locationHref: window.location.href,
           doc: document,
           elapsedMs,
-          budgetMs: DEFAULT_CAPTURE_BUDGET_MS,
+          budgetMs: CAPTURE_OPERATION_TIMEOUT_MS,
           breakdownRevealAttempted,
           breakdownRevealAttemptedAtMs,
         }
@@ -138,6 +156,17 @@ async function main() {
         logBreakdownDiagnostic(decision.breakdownDiagnostic);
       }
 
+      // "Retrying" (task Part 10's CAPTURE_INCOMPLETE_RETRY stage) is only
+      // ever true of a genuinely PENDING tick — by the time decideCaptureTick
+      // returns a terminal CAPTURE_INCOMPLETE, the deadline has already been
+      // reached and no further retry happens (see capture-session.js's own
+      // doc on this fix). Logged at most once per distinct extraction
+      // outcome, not every single 400ms tick, to keep this bounded.
+      if (decision && decision.status === "pending" && lastLoggedStage !== "CAPTURE_INCOMPLETE_RETRY") {
+        lastLoggedStage = "CAPTURE_INCOMPLETE_RETRY";
+        logStage(session, "CAPTURE_INCOMPLETE_RETRY", "attempt=" + pollAttempt);
+      }
+
       return decision;
     },
     onTerminal: (decision) => {
@@ -145,6 +174,7 @@ async function main() {
         log("capture_success");
         // Lifecycle state only — no page text, no HTML, no account info.
         log("availability_result=" + decision.facts.availability);
+        logStage(session, "CAPTURE_SUCCESS", "attempt=" + pollAttempt);
         chrome.runtime.sendMessage({ type: "CAPTURE_RESULT", captureId: session.captureId, status: "ok", facts: decision.facts });
 
         return;
@@ -152,10 +182,16 @@ async function main() {
 
       if (decision.status === "CAPTURE_INCOMPLETE") {
         log("capture_incomplete");
+        logStage(session, "TIMEOUT", "outcome=CAPTURE_INCOMPLETE attempt=" + pollAttempt);
       } else if (decision.status === "CAPTURE_TIMEOUT") {
         log("capture_timeout");
+        logStage(session, "TIMEOUT", "outcome=CAPTURE_TIMEOUT attempt=" + pollAttempt);
+      } else if (decision.status === "CAPTURE_LOGIN_REQUIRED") {
+        log("capture_login_required");
+        logStage(session, "LOGIN_REQUIRED", "attempt=" + pollAttempt);
       } else {
         log("capture_" + decision.status.toLowerCase());
+        logStage(session, decision.status, "attempt=" + pollAttempt);
       }
 
       chrome.runtime.sendMessage({ type: "CAPTURE_RESULT", captureId: session.captureId, status: decision.status });

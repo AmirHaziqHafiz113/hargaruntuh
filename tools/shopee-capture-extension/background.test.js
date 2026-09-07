@@ -104,6 +104,19 @@ describe("handleCaptureStart", () => {
     expect(stored.adminTabId).toBe(1);
   });
 
+  it("task11-B: a freshly-opened tab that hasn't reported a result yet is never closed", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    // No CAPTURE_RESULT/CAPTURE_ABORT has arrived — only handleCaptureResult
+    // and handleCaptureAbort ever call chrome.tabs.remove (production bug
+    // fix, task Part 8), and neither has been invoked.
+    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
+  });
+
   it("never includes the affiliate URL in the stored session", async () => {
     await handleCaptureStart(
       { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/super-secret-token" },
@@ -112,6 +125,23 @@ describe("handleCaptureStart", () => {
     );
 
     expect(JSON.stringify(sessionStorage)).not.toContain("super-secret-token");
+  });
+
+  it("task Part 10: diagnostic stage logs never contain the affiliate URL either", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/super-secret-token" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const loggedText = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(loggedText).not.toContain("super-secret-token");
+    expect(loggedText).toContain("TAB_CREATED");
+
+    logSpy.mockRestore();
   });
 
   it("rejects a malformed message without opening a tab", async () => {

@@ -28,8 +28,23 @@ const EXTENSION_MESSAGE_SOURCE = "cheapskit-extension";
 
 /** How long to wait for content/admin-bridge.js to ack — proves the extension is installed and enabled on this page. */
 const ACK_TIMEOUT_MS = 1800;
-/** Backstop only — the extension's own poll budget (~10s, src/capture-session.js) always resolves well before this. */
-const RESULT_TIMEOUT_MS = 20_000;
+/**
+ * Backstop only — never the authoritative deadline. The extension's OWN
+ * poll budget, `CAPTURE_OPERATION_TIMEOUT_MS` in
+ * tools/shopee-capture-extension/src/capture-session.js, is 45_000ms and is
+ * what actually decides when a capture gives up; this value is kept
+ * deliberately LARGER, with a real margin for message-passing/relay
+ * overhead, so this timer never fires — and never sends CAPTURE_ABORT —
+ * while the extension is still legitimately working within its own bound
+ * (production bug fix, task Part 7: "do not have competing timers"). If
+ * that extension-side constant ever changes, update this one to match
+ * (keep the margin). Exported so a test can assert the margin actually
+ * holds (see useShopeeCapture.test.ts) — the two constants live in
+ * genuinely separate projects (extension vs. this Next.js app) with no
+ * shared import possible, so keeping them in sync is a convention this
+ * test enforces on this side.
+ */
+export const RESULT_TIMEOUT_MS = 52_000;
 
 export interface CapturedShopeePriceBreakdown {
   originalPrice?: unknown;
@@ -61,6 +76,14 @@ export const CAPTURE_FAILURE_REASONS = [
   "CAPTURE_INCOMPLETE",
   "CAPTURE_IDENTITY_MISMATCH",
   "CAPTURE_UNSUPPORTED_PAGE",
+  /**
+   * Deterministic evidence of a Shopee login/verification wall
+   * (isShopeeLoginPage, capture-session.js) — never inferred from a
+   * generic incomplete/ambiguous extraction. See useShopeeQueue.ts's
+   * classifyCaptureFailure for why this is the ONLY capture failure reason
+   * that maps to the queue's actionable LOGIN_REQUIRED status.
+   */
+  "CAPTURE_LOGIN_REQUIRED",
 ] as const;
 export type ShopeeCaptureFailureReason = (typeof CAPTURE_FAILURE_REASONS)[number];
 

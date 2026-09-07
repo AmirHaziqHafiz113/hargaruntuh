@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_CAPTURE_BUDGET_MS, UNSUPPORTED_PAGE_GRACE_MS, decideCaptureTick, hasActiveCaptureSession, runCaptureTick } from "./capture-session";
+import {
+  CAPTURE_OPERATION_TIMEOUT_MS,
+  UNSUPPORTED_PAGE_GRACE_MS,
+  decideCaptureTick,
+  hasActiveCaptureSession,
+  isShopeeLoginPage,
+  runCaptureTick,
+} from "./capture-session";
 
 function parse(html) {
   return new DOMParser().parseFromString(`<html><body>${html}</body></html>`, "text/html");
@@ -11,6 +18,12 @@ const PRODUCT_DOC = parse(`
   <h1>Haier 20KG Washer</h1>
   <del>RM150</del>
   <div class="price-current">RM100</div>
+`);
+
+const AMBIGUOUS_DOC = parse(`
+  <h1>Multi Variant</h1>
+  <div class="variant-a"><div class="price-current">RM80</div></div>
+  <div class="variant-b"><div class="price-current">RM120</div></div>
 `);
 
 const SESSION = { captureId: "cap-1", shopId: "1782513713", itemId: "42534045317" };
@@ -117,27 +130,103 @@ describe("decideCaptureTick", () => {
       expected: { shopId: "1782513713", itemId: "42534045317" },
       locationHref: "https://shopee.com.my/opaanlp/1782513713/42534045317",
       doc: parse(`<div class="spinner">Loading</div>`),
-      elapsedMs: DEFAULT_CAPTURE_BUDGET_MS,
+      elapsedMs: CAPTURE_OPERATION_TIMEOUT_MS,
     });
 
     expect(result).toEqual({ status: "CAPTURE_TIMEOUT" });
   });
 
-  it("reports CAPTURE_INCOMPLETE immediately for an ambiguous multi-variant price, without waiting out the budget", () => {
-    const ambiguousDoc = parse(`
-      <h1>Multi Variant</h1>
-      <div class="variant-a"><div class="price-current">RM80</div></div>
-      <div class="variant-b"><div class="price-current">RM120</div></div>
-    `);
+  // Production bug fix (task Part 6/11 D/F): background-tab bulk-queue
+  // capture was closing/failing because THIS exact condition used to
+  // terminate on the very first tick, well before a throttled background
+  // tab had finished hydrating — a Shopee-selected default variant price
+  // often only resolves the ambiguity a little later.
+  it("D: an ambiguous multi-variant price does NOT terminate early — it stays pending (retryable) while the deadline remains", () => {
+    const result = decideCaptureTick({
+      expected: { shopId: "1782513713", itemId: "42534045317" },
+      locationHref: "https://shopee.com.my/opaanlp/1782513713/42534045317",
+      doc: AMBIGUOUS_DOC,
+      elapsedMs: 300,
+    });
+
+    expect(result).toEqual({ status: "pending" });
+  });
+
+  it("D: still pending well into the capture window, as long as the deadline hasn't been reached", () => {
+    const result = decideCaptureTick({
+      expected: { shopId: "1782513713", itemId: "42534045317" },
+      locationHref: "https://shopee.com.my/opaanlp/1782513713/42534045317",
+      doc: AMBIGUOUS_DOC,
+      elapsedMs: CAPTURE_OPERATION_TIMEOUT_MS - 1,
+    });
+
+    expect(result).toEqual({ status: "pending" });
+  });
+
+  it("F: reports CAPTURE_INCOMPLETE only once the authoritative deadline is reached with the ambiguity still unresolved", () => {
+    const result = decideCaptureTick({
+      expected: { shopId: "1782513713", itemId: "42534045317" },
+      locationHref: "https://shopee.com.my/opaanlp/1782513713/42534045317",
+      doc: AMBIGUOUS_DOC,
+      elapsedMs: CAPTURE_OPERATION_TIMEOUT_MS,
+    });
+
+    expect(result.status).toBe("CAPTURE_INCOMPLETE");
+  });
+
+  it("E: resolves to a real success once a later tick shows the ambiguity gone (e.g. Shopee's own JS settled on a default variant)", () => {
+    const resolvedDoc = PRODUCT_DOC;
 
     const result = decideCaptureTick({
       expected: { shopId: "1782513713", itemId: "42534045317" },
       locationHref: "https://shopee.com.my/opaanlp/1782513713/42534045317",
-      doc: ambiguousDoc,
+      doc: resolvedDoc,
+      elapsedMs: 3000,
+    });
+
+    expect(result.status).toBe("ok");
+  });
+});
+
+describe("isShopeeLoginPage", () => {
+  it("G: recognises Shopee's own login path as deterministic evidence", () => {
+    expect(isShopeeLoginPage("https://shopee.com.my/buyer/login?next=%2F")).toBe(true);
+  });
+
+  it("G: recognises a verification/security-challenge path", () => {
+    expect(isShopeeLoginPage("https://shopee.com.my/verify/abc123")).toBe(true);
+  });
+
+  it("never flags an ordinary product page", () => {
+    expect(isShopeeLoginPage("https://shopee.com.my/opaanlp/1782513713/42534045317")).toBe(false);
+  });
+
+  it("never throws on a malformed URL — fails safe to false", () => {
+    expect(isShopeeLoginPage("not a url")).toBe(false);
+  });
+});
+
+describe("decideCaptureTick — login wall detection (task Part 6/11 G)", () => {
+  it("G: a confirmed login page reports CAPTURE_LOGIN_REQUIRED immediately, never waits out the budget", () => {
+    const result = decideCaptureTick({
+      expected: { shopId: "1782513713", itemId: "42534045317" },
+      locationHref: "https://shopee.com.my/buyer/login?next=%2Fproduct%2F1782513713%2F42534045317",
+      doc: parse(`<div>Please log in</div>`),
+      elapsedMs: 100,
+    });
+
+    expect(result).toEqual({ status: "CAPTURE_LOGIN_REQUIRED" });
+  });
+
+  it("never infers CAPTURE_LOGIN_REQUIRED from a merely ambiguous/incomplete extraction on an ordinary product URL", () => {
+    const result = decideCaptureTick({
+      expected: { shopId: "1782513713", itemId: "42534045317" },
+      locationHref: "https://shopee.com.my/opaanlp/1782513713/42534045317",
+      doc: AMBIGUOUS_DOC,
       elapsedMs: 300,
     });
 
-    expect(result.status).toBe("CAPTURE_INCOMPLETE");
+    expect(result.status).not.toBe("CAPTURE_LOGIN_REQUIRED");
   });
 });
 

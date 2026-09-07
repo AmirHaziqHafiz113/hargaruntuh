@@ -191,23 +191,42 @@ export function classifyAnalysisResult(result: AnalyzeShopeeLinkResult): ResultC
 }
 
 /**
- * Browser-capture failures mapped onto the same queue vocabulary. Shopee
- * shows no CAPTCHA/login signal this extension can currently detect (task
- * section 9: "if Shopee presents login/security... stop and return an
- * actionable state") — CAPTURE_INCOMPLETE (the page didn't yield a
- * confident read) is the closest available signal to "something blocked
- * automatic reading; a human needs to look," so it maps to LOGIN_REQUIRED
- * rather than a doomed silent retry. CAPTURE_EXTENSION_NOT_FOUND is a
- * separate, unambiguous problem (the extension itself isn't installed/
- * enabled) and is reported as FAILED with its own clear message instead.
+ * Browser-capture failures mapped onto the same queue vocabulary.
+ *
+ * Production bug fix (task Part 6): CAPTURE_INCOMPLETE used to be mapped
+ * straight to LOGIN_REQUIRED, on the theory that it was the closest
+ * available "something blocked reading" signal. That was too aggressive —
+ * the extension's own capture-session.js now already retries an
+ * ambiguous/not-yet-ready read for the FULL capture deadline
+ * (CAPTURE_OPERATION_TIMEOUT_MS) before ever reporting CAPTURE_INCOMPLETE
+ * at all, so by the time it reaches here it genuinely means "ran out of
+ * time still ambiguous" — the same class of outcome as CAPTURE_TIMEOUT,
+ * not evidence of a login wall. It is now TRANSIENT (retryable), exactly
+ * like CAPTURE_TIMEOUT.
+ *
+ * LOGIN_REQUIRED is reported ONLY for CAPTURE_LOGIN_REQUIRED — real,
+ * deterministic evidence of a Shopee login/verification wall
+ * (isShopeeLoginPage, capture-session.js), never inferred from a merely
+ * incomplete extraction (task: "do not infer login requirement from
+ * generic incomplete extraction").
+ *
+ * CAPTURE_EXTENSION_NOT_FOUND is a separate, unambiguous problem (the
+ * extension itself isn't installed/enabled) and is reported as FAILED with
+ * its own clear message instead.
  */
 export function classifyCaptureFailure(reason: ShopeeCaptureFailureReason): ResultClassification {
-  if (reason === "CAPTURE_TIMEOUT") {
-    return { status: "TRANSIENT", error: "Capture timed out waiting for the Shopee page to load." };
+  if (reason === "CAPTURE_TIMEOUT" || reason === "CAPTURE_INCOMPLETE") {
+    return {
+      status: "TRANSIENT",
+      error:
+        reason === "CAPTURE_TIMEOUT"
+          ? "Capture timed out waiting for the Shopee page to load."
+          : "Could not confidently read this product's price within the capture deadline.",
+    };
   }
 
-  if (reason === "CAPTURE_INCOMPLETE") {
-    return { status: "LOGIN_REQUIRED", error: "Could not confidently read this product on Shopee — it may need manual attention (login/CAPTCHA/blocked)." };
+  if (reason === "CAPTURE_LOGIN_REQUIRED") {
+    return { status: "LOGIN_REQUIRED", error: "Shopee showed a login/verification page — sign in manually, then retry this item." };
   }
 
   if (reason === "CAPTURE_EXTENSION_NOT_FOUND") {

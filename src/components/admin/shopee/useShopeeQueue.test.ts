@@ -113,6 +113,14 @@ describe("selectNextQueueItem", () => {
     expect(next?.id).toBe("2");
   });
 
+  it("J: a successfully PUBLISHED first item does not block the second item's turn", () => {
+    const items = [item({ id: "1", status: "PUBLISHED" }), item({ id: "2", status: "PENDING" })];
+
+    const next = selectNextQueueItem(items, false);
+
+    expect(next?.id).toBe("2");
+  });
+
   it("K: paused -> no next item is ever selected, even if PENDING items exist", () => {
     const items = [item({ id: "1", status: "PENDING" })];
 
@@ -220,8 +228,12 @@ describe("classifyCaptureFailure", () => {
     expect(classifyCaptureFailure("CAPTURE_TIMEOUT").status).toBe("TRANSIENT");
   });
 
-  it("CAPTURE_INCOMPLETE is LOGIN_REQUIRED — an actionable state, never bypassed/retried silently", () => {
-    expect(classifyCaptureFailure("CAPTURE_INCOMPLETE").status).toBe("LOGIN_REQUIRED");
+  it("production bug fix (task Part 6): CAPTURE_INCOMPLETE is now TRANSIENT, not LOGIN_REQUIRED — the extension already retries it for the full capture deadline before ever reporting it", () => {
+    expect(classifyCaptureFailure("CAPTURE_INCOMPLETE").status).toBe("TRANSIENT");
+  });
+
+  it("G: CAPTURE_LOGIN_REQUIRED (real, deterministic evidence of a login wall) maps to the actionable LOGIN_REQUIRED state", () => {
+    expect(classifyCaptureFailure("CAPTURE_LOGIN_REQUIRED").status).toBe("LOGIN_REQUIRED");
   });
 
   it("CAPTURE_EXTENSION_NOT_FOUND is a distinct, non-retryable FAILED", () => {

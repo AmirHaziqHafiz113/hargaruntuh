@@ -39,9 +39,10 @@ const NOT_A_DEAL_MESSAGES: Record<Extract<AnalyzeShopeeLinkResult, { status: "NO
 const CAPTURE_FAILURE_MESSAGES: Record<ShopeeCaptureFailureReason, string> = {
   CAPTURE_EXTENSION_NOT_FOUND: "Cheapskit Shopee Capture extension is not installed or enabled.",
   CAPTURE_TIMEOUT: "Capture timed out waiting for the Shopee page to load.",
-  CAPTURE_INCOMPLETE: "Could not confidently read this product's price on that page — try again once it's fully loaded.",
+  CAPTURE_INCOMPLETE: "Could not confidently read this product's price within the capture deadline — try again once the page is fully loaded.",
   CAPTURE_IDENTITY_MISMATCH: "The Shopee tab didn't stay on the same product — re-open the link and try again.",
   CAPTURE_UNSUPPORTED_PAGE: "That doesn't look like a Shopee product page.",
+  CAPTURE_LOGIN_REQUIRED: "Shopee showed a login/verification page — sign in manually in that tab, then try again.",
 };
 
 /** Best-effort numeric coercion for DISPLAY-ONLY previews of untrusted extension-captured values — never used for anything that reaches the server. */
