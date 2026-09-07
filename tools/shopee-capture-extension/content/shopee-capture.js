@@ -27,6 +27,7 @@
  */
 
 const LOG_PREFIX = "[cheapskit-shopee-capture]";
+const TRANSITION_LOG_PREFIX = "[shopee-worker-transition]";
 
 function log(...args) {
   console.log(LOG_PREFIX, ...args);
@@ -62,6 +63,17 @@ function logVisibilityDiagnostic(session, label) {
     "VISIBILITY_DIAGNOSTIC",
     `label=${label} visibilityState=${document.visibilityState} hidden=${document.hidden} hasFocus=${document.hasFocus()} urlPath=${window.location.pathname}`
   );
+}
+
+/**
+ * Cross-item worker-tab transition diagnostics (production bug: alternating
+ * CAPTURE_IDENTITY_MISMATCH on a reused worker tab) — same field vocabulary
+ * as background.js's own logTransition (toItem/nextSession here, since this
+ * is logged from the CURRENT session's own content-script instance, which
+ * has no visibility into whatever item/session preceded it on this tab).
+ */
+function logTransitionStage(session, stage) {
+  console.log(TRANSITION_LOG_PREFIX, `stage=${stage} toItem=${shortId(session.queueItemId)} nextSession=${shortId(session.captureId)}`);
 }
 
 function sendMessage(message) {
@@ -130,6 +142,7 @@ async function main() {
 
   log("session_found");
   logStage(session, "CONTENT_SCRIPT_READY");
+  logTransitionStage(session, "READY");
   logVisibilityDiagnostic(session, "ready");
 
   let pollAttempt = 0;
@@ -139,6 +152,14 @@ async function main() {
   // (task section 9: "one bounded reveal attempt").
   let breakdownRevealAttempted = false;
   let breakdownRevealAttemptedAtMs = null;
+  // Cross-item worker-tab race fix (production bug: alternating
+  // CAPTURE_IDENTITY_MISMATCH on a reused worker tab) — owned here, across
+  // ticks, exactly like the breakdown-reveal state above: a FRESH `main()`
+  // execution (this variable's own declaration) runs for every new
+  // navigation, so this can never leak from one queue item's page into the
+  // next (see capture-session.js's IDENTITY_MISMATCH_SETTLE_MS doc).
+  let identityMismatchFirstSeenAtMs = null;
+  let mismatchRetryLogged = false;
 
   startCaptureLoop({
     session,
@@ -162,8 +183,21 @@ async function main() {
           budgetMs: CAPTURE_OPERATION_TIMEOUT_MS,
           breakdownRevealAttempted,
           breakdownRevealAttemptedAtMs,
+          identityMismatchFirstSeenAtMs,
         }
       );
+
+      if (decision && decision.status === "pending" && decision.identityMismatchFirstSeenAtMs !== undefined) {
+        identityMismatchFirstSeenAtMs = decision.identityMismatchFirstSeenAtMs;
+
+        // Logged once per content-script instance, not every 400ms tick —
+        // same bounded-logging posture as CAPTURE_INCOMPLETE_RETRY below.
+        if (!mismatchRetryLogged) {
+          mismatchRetryLogged = true;
+          logStage(session, "IDENTITY_MISMATCH_RETRY", "attempt=" + pollAttempt);
+          logTransitionStage(session, "IDENTITY_MISMATCH_RETRY");
+        }
+      }
 
       if (decision && decision.status === "pending" && decision.breakdownRevealAttempted) {
         breakdownRevealAttempted = true;
@@ -195,6 +229,7 @@ async function main() {
         // Lifecycle state only — no page text, no HTML, no account info.
         log("availability_result=" + decision.facts.availability);
         logStage(session, "CAPTURE_SUCCESS", "attempt=" + pollAttempt);
+        logTransitionStage(session, "CAPTURE_SUCCESS");
         chrome.runtime.sendMessage({ type: "CAPTURE_RESULT", captureId: session.captureId, status: "ok", facts: decision.facts });
 
         return;

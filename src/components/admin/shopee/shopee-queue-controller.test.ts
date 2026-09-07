@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createShopeeQueueController,
+  MAX_ITEM_RETRIES,
   MAX_QUEUE_ITEMS,
   type ShopeeQueueControllerDeps,
 } from "./shopee-queue-controller";
+import type { ShopeeCaptureBridge } from "./shopee-queue-controller";
 import type { ShopeeCaptureState } from "./useShopeeCapture";
 
 function strongDealResult(overrides: Record<string, unknown> = {}) {
@@ -41,6 +43,132 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+function needsCaptureResult(overrides: Record<string, unknown> = {}) {
+  return { status: "result" as const, result: { status: "NEEDS_PRODUCT_DATA" as const, shopId: "1", itemId: "1", ...overrides } };
+}
+
+/**
+ * A capture bridge whose `startCapture` mock drives `state` through a
+ * caller-supplied sequence of outcomes, one per call — simulating the
+ * extension resolving (or not) across successive automatic retries. Each
+ * call resets to "idle" first (a fresh session/tab per retry, exactly what
+ * getOrCreateWorkerTab's real re-navigation does) before transitioning to
+ * that attempt's outcome shortly after, mirroring the real async
+ * postMessage round trip.
+ */
+function makeSequencedCaptureBridge(outcomes: ShopeeCaptureState[]): ShopeeCaptureBridge & { startCapture: ReturnType<typeof vi.fn> } {
+  let attempt = 0;
+  const bridge = {
+    state: IDLE_CAPTURE_STATE,
+    startCapture: vi.fn(),
+  };
+
+  bridge.startCapture.mockImplementation(() => {
+    const outcome = outcomes[Math.min(attempt, outcomes.length - 1)];
+
+    attempt += 1;
+    bridge.state = IDLE_CAPTURE_STATE;
+    setTimeout(() => {
+      bridge.state = outcome;
+    }, 20);
+  });
+
+  return bridge;
+}
+
+describe("createShopeeQueueController — automatic retry for transient browser-capture failures (task section 6/7/10 F/G/H)", () => {
+  it("G/H: CAPTURE_IDENTITY_MISMATCH auto-retries up to MAX_ITEM_RETRIES times with no user action, then becomes FAILED with manual Retry available", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue(needsCaptureResult());
+    const deps = makeDeps({ analyzeLink });
+    const controller = createShopeeQueueController(deps);
+    const bridge = makeSequencedCaptureBridge([
+      { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" },
+      { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" },
+      { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" },
+    ]);
+
+    controller.setCaptureBridge(bridge);
+
+    await controller.processLinks("https://s.shopee.com.my/a");
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    const state = controller.getState();
+
+    expect(state.items[0].status).toBe("FAILED");
+    // 1 initial attempt + MAX_ITEM_RETRIES automatic retries — never more.
+    expect(analyzeLink).toHaveBeenCalledTimes(MAX_ITEM_RETRIES + 1);
+    expect(bridge.startCapture).toHaveBeenCalledTimes(MAX_ITEM_RETRIES + 1);
+    expect(state.items[0].retryCount).toBe(MAX_ITEM_RETRIES + 1);
+  });
+
+  it("D/F: recovers automatically on an automatic retry (e.g. the extension's own settle window resolved on attempt 2) — PUBLISHED, no manual Retry needed", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue(needsCaptureResult());
+    const deps = makeDeps({ analyzeLink });
+    const controller = createShopeeQueueController(deps);
+    const bridge = makeSequencedCaptureBridge([
+      { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" },
+      { phase: "captured", facts: { shopId: "1", itemId: "1", title: "Razer Barracuda X", currentPrice: 274.88 } as never },
+    ]);
+
+    controller.setCaptureBridge(bridge);
+
+    await controller.processLinks("https://s.shopee.com.my/a");
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    const state = controller.getState();
+
+    expect(state.items[0].status).toBe("PUBLISHED");
+    expect(analyzeLink).toHaveBeenCalledTimes(2);
+    expect(bridge.startCapture).toHaveBeenCalledTimes(2);
+  });
+
+  it("F: 3 valid links, where item 2 needs exactly one automatic retry — all 3 complete automatically in sequence, no manual action anywhere", async () => {
+    const analyzeLink = vi.fn().mockImplementation((affiliateUrl: string) =>
+      Promise.resolve(needsCaptureResult({ shopId: affiliateUrl, itemId: affiliateUrl }))
+    );
+    const analyzeCaptured = vi.fn().mockImplementation((affiliateUrl: string) => Promise.resolve(strongDealResult({ facts: { shopId: affiliateUrl, itemId: affiliateUrl, title: affiliateUrl, currentPrice: 100 } })));
+    const deps = makeDeps({ analyzeLink, analyzeCaptured });
+    const controller = createShopeeQueueController(deps);
+
+    let callIndex = 0;
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((affiliateUrl: string) => {
+        const thisCall = callIndex;
+
+        callIndex += 1;
+        bridge.state = IDLE_CAPTURE_STATE;
+
+        // Only the SECOND link (item 2) gets a transient mismatch on its
+        // first attempt (thisCall index 1) — every other attempt succeeds
+        // immediately.
+        const outcome =
+          thisCall === 1
+            ? { phase: "failed" as const, reason: "CAPTURE_IDENTITY_MISMATCH" as const }
+            : { phase: "captured" as const, facts: { shopId: affiliateUrl, itemId: affiliateUrl, title: affiliateUrl, currentPrice: 100 } as never };
+
+        setTimeout(() => {
+          bridge.state = outcome;
+        }, 20);
+      }),
+    };
+
+    controller.setCaptureBridge(bridge);
+
+    const links = ["https://s.shopee.com.my/link0", "https://s.shopee.com.my/link1", "https://s.shopee.com.my/link2"];
+
+    await controller.processLinks(links.join("\n"));
+    await waitFor(() => controller.getState().processing === false, 8000);
+
+    const state = controller.getState();
+
+    expect(state.items).toHaveLength(3);
+    expect(state.items.every((item) => item.status === "PUBLISHED")).toBe(true);
+    // 4 total capture attempts: item1 (1) + item2 (1 failed + 1 retry) + item3 (1).
+    expect(bridge.startCapture).toHaveBeenCalledTimes(4);
+  });
+});
 
 describe("createShopeeQueueController — production bug regression (task section 1/12)", () => {
   it("the queue driver starts automatically: processing becomes true and the analyzer is called exactly once, immediately — never left as pending=1/processing=0", async () => {

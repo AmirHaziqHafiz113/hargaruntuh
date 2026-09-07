@@ -33,6 +33,7 @@ import {
 const STORAGE_KEY = "cheapskitShopeeCaptures";
 const WORKER_STORAGE_KEY = "cheapskitShopeeWorker";
 const LOG_PREFIX = "[cheapskit-shopee-capture]";
+const TRANSITION_LOG_PREFIX = "[shopee-worker-transition]";
 
 /** First 8 chars only — enough to correlate log lines for one capture without logging anything sensitive (never the affiliate URL). */
 function shortId(id) {
@@ -42,6 +43,26 @@ function shortId(id) {
 /** Bounded, safe production diagnostics (task Part 10). */
 function logStage(captureId, stage, extra = "") {
   console.log(LOG_PREFIX, `session=${shortId(captureId)} stage=${stage}${extra ? " " + extra : ""}`);
+}
+
+/**
+ * Cross-item worker-tab transition diagnostics (production bug: alternating
+ * CAPTURE_IDENTITY_MISMATCH on a reused worker tab). `fromItem`/`toItem` are
+ * the QUEUE's own item ids (shopee-queue-controller.ts, e.g.
+ * "queue-item-3") — never Shopee's shopId/itemId and never the affiliate
+ * URL/query params. `previousSession`/`nextSession` are capture-session ids,
+ * shortened the same way every other log line in this file already is.
+ */
+function logTransition({ fromItem, toItem, previousSession, nextSession, stage }) {
+  const parts = [
+    `stage=${stage}`,
+    fromItem !== undefined ? `fromItem=${shortId(fromItem)}` : null,
+    toItem !== undefined ? `toItem=${shortId(toItem)}` : null,
+    previousSession !== undefined ? `previousSession=${shortId(previousSession)}` : null,
+    nextSession !== undefined ? `nextSession=${shortId(nextSession)}` : null,
+  ].filter((part) => part !== null);
+
+  console.log(TRANSITION_LOG_PREFIX, parts.join(" "));
 }
 
 async function readSessions(key = STORAGE_KEY) {
@@ -141,15 +162,25 @@ async function restoreAdminFocus(adminWindowId) {
  * creating a fresh one otherwise. Never creates a second worker window
  * while one is already alive.
  */
-async function getOrCreateWorkerTab(affiliateUrl, adminTabId) {
+async function getOrCreateWorkerTab(affiliateUrl, adminTabId, queueItemId = null) {
   const existing = await readWorkerState();
 
   if (existing && (await windowExists(existing.workerWindowId))) {
     await chrome.tabs.update(existing.workerTabId, { url: affiliateUrl });
     await restoreAdminFocus(existing.adminWindowId);
     logStage(null, "WORKER_WINDOW_REUSED", "windowId=" + existing.workerWindowId);
+    // fromItem is whichever queue item last navigated THIS tab — its own
+    // capture session is already retired by now (handleCaptureResult/Abort
+    // run to completion before the queue controller starts the next item),
+    // but the worker state itself persists across the whole batch so the
+    // transition can still be logged.
+    logTransition({ fromItem: existing.lastQueueItemId ?? null, toItem: queueItemId, stage: "NAVIGATION_STARTED" });
 
-    return existing;
+    const updated = { ...existing, lastQueueItemId: queueItemId };
+
+    await writeWorkerState(updated);
+
+    return updated;
   }
 
   const adminTab = await chrome.tabs.get(adminTabId);
@@ -160,8 +191,9 @@ async function getOrCreateWorkerTab(affiliateUrl, adminTabId) {
 
   await restoreAdminFocus(adminWindowId);
   logStage(null, "WORKER_WINDOW_CREATED", "windowId=" + createdWindow.id);
+  logTransition({ fromItem: null, toItem: queueItemId, stage: "NAVIGATION_STARTED" });
 
-  const workerState = { workerWindowId: createdWindow.id, workerTabId, adminWindowId, adminTabId };
+  const workerState = { workerWindowId: createdWindow.id, workerTabId, adminWindowId, adminTabId, lastQueueItemId: queueItemId };
 
   await writeWorkerState(workerState);
 
@@ -198,7 +230,7 @@ function isValidCaptureIdentity(shopId, itemId) {
 }
 
 export async function handleCaptureStart(message, sender, sendResponse) {
-  const { captureId, shopId, itemId, affiliateUrl } = message;
+  const { captureId, shopId, itemId, affiliateUrl, queueItemId } = message;
 
   console.log(LOG_PREFIX, "capture_request_received");
 
@@ -222,11 +254,14 @@ export async function handleCaptureStart(message, sender, sendResponse) {
   // completed, and find nothing. `shopeeTabId` starts null here precisely
   // because we don't have it yet; it is attached in a SECOND write right
   // after chrome.tabs.create() resolves, below.
+  const normalizedQueueItemId = typeof queueItemId === "string" && queueItemId.length > 0 ? queueItemId : null;
+
   let sessions = pruneStaleSessions(await readSessions());
 
-  sessions[captureId] = buildSession({ shopId: shopId ?? null, itemId: itemId ?? null, adminTabId });
+  sessions[captureId] = buildSession({ shopId: shopId ?? null, itemId: itemId ?? null, adminTabId, queueItemId: normalizedQueueItemId });
   await writeSessions(sessions);
   console.log(LOG_PREFIX, "session_saved");
+  logTransition({ toItem: normalizedQueueItemId, nextSession: captureId, stage: "NEW_SESSION_CREATED" });
 
   // Dedicated worker WINDOW, reused across the whole batch — never a
   // background TAB inside the admin's own window (see getOrCreateWorkerTab's
@@ -234,7 +269,7 @@ export async function handleCaptureStart(message, sender, sendResponse) {
   // working after a manual click). The worker window itself never steals OS
   // focus from the admin; the Shopee tab is simply the (only, active) tab
   // inside its own separate window.
-  const worker = await getOrCreateWorkerTab(affiliateUrl, adminTabId);
+  const worker = await getOrCreateWorkerTab(affiliateUrl, adminTabId, normalizedQueueItemId);
 
   console.log(LOG_PREFIX, "shopee_tab_ready", "tabId=" + worker.workerTabId);
   logStage(captureId, "TAB_CREATED", "tabId=" + worker.workerTabId);
@@ -269,6 +304,7 @@ export async function handleCaptureQuery(_message, sender, sendResponse) {
     shopId: found.session.shopId,
     itemId: found.session.itemId,
     createdAt: found.session.createdAt,
+    queueItemId: found.session.queueItemId ?? null,
   });
 }
 
@@ -281,15 +317,23 @@ export async function handleCaptureResult(message, _sender, sendResponse) {
   const session = sessions[captureId];
 
   if (!session) {
-    // Already delivered (or expired) — a duplicate report from a second
-    // content-script instance (e.g. a stray tick racing the terminal one)
-    // is a safe no-op, never a second delivery to the admin tab.
+    // Cross-item worker-tab race fix (task section 3: "a CAPTURE_RESULT
+    // from an old session must NEVER affect a newer queue item"). By
+    // construction, `sessions` is keyed by captureId — a fresh
+    // crypto.randomUUID() per item (useShopeeCapture.ts) — so a result
+    // arriving for an already-retired captureId can NEVER match a newer
+    // item's session, no matter how late it arrives or how the worker tab
+    // was reused in the meantime. Already delivered (or expired) — a
+    // duplicate/stale report is a safe no-op, never a second delivery to
+    // the admin tab, and never fails whatever item is CURRENTLY active.
+    logTransition({ previousSession: captureId, stage: "STALE_RESULT_IGNORED" });
     sendResponse({ ok: false, reason: "No matching capture session (already completed or expired)." });
 
     return;
   }
 
   await writeSessions(removeSession(sessions, captureId));
+  logTransition({ fromItem: session.queueItemId ?? null, previousSession: captureId, stage: "SESSION_RETIRED" });
 
   // The worker tab is NEVER closed here — it is REUSED for the next queue
   // item (see getOrCreateWorkerTab) and only ever closed by
@@ -326,12 +370,14 @@ export async function handleCaptureAbort(message, _sender, sendResponse) {
   const session = sessions[captureId];
 
   if (!session) {
+    logTransition({ previousSession: captureId, stage: "STALE_RESULT_IGNORED" });
     sendResponse({ ok: true });
 
     return;
   }
 
   await writeSessions(removeSession(sessions, captureId));
+  logTransition({ fromItem: session.queueItemId ?? null, previousSession: captureId, stage: "SESSION_RETIRED" });
 
   // Same non-close rule as handleCaptureResult above — a per-item abort
   // (deadline elapsed for THIS item) never closes the worker window; the

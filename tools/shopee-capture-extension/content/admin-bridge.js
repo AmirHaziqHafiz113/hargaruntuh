@@ -68,7 +68,7 @@ window.addEventListener("message", (event) => {
   }
 
   if (data.type === "CHEAPSKIT_SHOPEE_CAPTURE_START") {
-    const { captureId, shopId, itemId, affiliateUrl } = data;
+    const { captureId, shopId, itemId, affiliateUrl, queueItemId } = data;
 
     log("capture_request_received");
 
@@ -78,7 +78,7 @@ window.addEventListener("message", (event) => {
     // long opening the Shopee tab itself takes.
     postToPage({ type: "CHEAPSKIT_SHOPEE_CAPTURE_ACK", captureId });
 
-    chrome.runtime.sendMessage({ type: "CAPTURE_START", captureId, shopId, itemId, affiliateUrl }, (response) => {
+    chrome.runtime.sendMessage({ type: "CAPTURE_START", captureId, shopId, itemId, affiliateUrl, queueItemId }, (response) => {
       if (chrome.runtime.lastError || !response || !response.ok) {
         postToPage({ type: "CHEAPSKIT_SHOPEE_CAPTURE_RESULT", captureId, status: "CAPTURE_EXTENSION_NOT_FOUND" });
       }

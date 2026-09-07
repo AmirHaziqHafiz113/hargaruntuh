@@ -277,7 +277,7 @@ export function useShopeeCapture() {
      * from wherever Shopee's own browser/SPA flow settles. Non-null values
      * are the existing VERIFIED_IDENTITY_CAPTURE behaviour, unchanged.
      */
-    (affiliateUrl: string, shopId: string | null, itemId: string | null) => {
+    (affiliateUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => {
       clearTimers();
 
       const captureId = crypto.randomUUID();
@@ -286,7 +286,19 @@ export function useShopeeCapture() {
       setState({ phase: "waiting" });
 
       window.postMessage(
-        { source: PAGE_MESSAGE_SOURCE, type: "CHEAPSKIT_SHOPEE_CAPTURE_START", captureId, shopId, itemId, affiliateUrl },
+        {
+          source: PAGE_MESSAGE_SOURCE,
+          type: "CHEAPSKIT_SHOPEE_CAPTURE_START",
+          captureId,
+          shopId,
+          itemId,
+          affiliateUrl,
+          // Cross-item worker-tab race fix — the QUEUE's own item id (never
+          // Shopee's shopId/itemId), threaded through purely for background.js's
+          // transition diagnostics (see its own logTransition doc). Undefined
+          // for the single-link "Analyse Deal" form, which has no queue item.
+          queueItemId,
+        },
         window.location.origin
       );
 

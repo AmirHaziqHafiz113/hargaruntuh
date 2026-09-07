@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CAPTURE_OPERATION_TIMEOUT_MS,
+  IDENTITY_MISMATCH_SETTLE_MS,
   UNSUPPORTED_PAGE_GRACE_MS,
   decideCaptureTick,
   hasActiveCaptureSession,
@@ -70,7 +71,13 @@ describe("decideCaptureTick", () => {
     });
   });
 
-  it("L: a shopId mismatch reports CAPTURE_IDENTITY_MISMATCH", () => {
+  // Cross-item worker-tab race fix (production bug: alternating
+  // CAPTURE_IDENTITY_MISMATCH on the reused worker tab, always fixed by a
+  // manual Retry) — a mismatch is no longer instantly terminal on tick one;
+  // see IDENTITY_MISMATCH_SETTLE_MS's own doc for the full root-cause
+  // explanation. Tests L/M below now assert the bounded-retry shape;
+  // terminal-after-settling is covered separately further down.
+  it("L: a shopId mismatch on the very first tick is retryable (pending), not instantly terminal", () => {
     const result = decideCaptureTick({
       expected: { shopId: "1782513713", itemId: "42534045317" },
       locationHref: "https://shopee.com.my/opaanlp/000000/42534045317",
@@ -78,10 +85,10 @@ describe("decideCaptureTick", () => {
       elapsedMs: 500,
     });
 
-    expect(result).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH" });
+    expect(result).toEqual({ status: "pending", identityMismatchFirstSeenAtMs: 500, mismatchDiagnostic: "IDENTITY_MISMATCH_RETRY" });
   });
 
-  it("M: an itemId mismatch reports CAPTURE_IDENTITY_MISMATCH", () => {
+  it("M: an itemId mismatch on the very first tick is retryable (pending), not instantly terminal", () => {
     const result = decideCaptureTick({
       expected: { shopId: "1782513713", itemId: "42534045317" },
       locationHref: "https://shopee.com.my/opaanlp/1782513713/999999",
@@ -89,7 +96,7 @@ describe("decideCaptureTick", () => {
       elapsedMs: 500,
     });
 
-    expect(result).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH" });
+    expect(result).toEqual({ status: "pending", identityMismatchFirstSeenAtMs: 500, mismatchDiagnostic: "IDENTITY_MISMATCH_RETRY" });
   });
 
   it("reports pending while the page has not yet shown any identifiable product URL, within the grace period", () => {
@@ -188,6 +195,79 @@ describe("decideCaptureTick", () => {
   });
 });
 
+describe("decideCaptureTick — cross-item worker-tab race fix (task section 5/10)", () => {
+  const EXPECTED = { shopId: "1782513713", itemId: "42534045317" };
+  const WRONG_PRODUCT_HREF = "https://shopee.com.my/opaanlp/000000/999999";
+  const CORRECT_PRODUCT_HREF = "https://shopee.com.my/opaanlp/1782513713/42534045317";
+
+  it("C: item 2's first capture still sees item 1's (wrong) identity — treated as transient, stays pending, tab remains open (no terminal status)", () => {
+    const result = decideCaptureTick({ expected: EXPECTED, locationHref: WRONG_PRODUCT_HREF, doc: PRODUCT_DOC, elapsedMs: 400 });
+
+    expect(result.status).toBe("pending");
+    expect(result.identityMismatchFirstSeenAtMs).toBe(400);
+  });
+
+  it("D: item 2 later resolves to the correct identity — succeeds automatically, no manual Retry needed", () => {
+    const tick1 = decideCaptureTick({ expected: EXPECTED, locationHref: WRONG_PRODUCT_HREF, doc: PRODUCT_DOC, elapsedMs: 400 });
+
+    expect(tick1.status).toBe("pending");
+
+    // Shopee's own redirect/hydration settles onto the correct product a
+    // few ticks later — the SAME session, no new capture/session needed.
+    const tick2 = decideCaptureTick({
+      expected: EXPECTED,
+      locationHref: CORRECT_PRODUCT_HREF,
+      doc: PRODUCT_DOC,
+      elapsedMs: 1200,
+      identityMismatchFirstSeenAtMs: tick1.identityMismatchFirstSeenAtMs,
+    });
+
+    expect(tick2.status).toBe("ok");
+    expect(tick2.facts).toMatchObject({ shopId: "1782513713", itemId: "42534045317" });
+  });
+
+  it("E: a stable, final page that genuinely has the wrong product eventually becomes terminal IDENTITY_MISMATCH once the settle window elapses", () => {
+    const tick1 = decideCaptureTick({ expected: EXPECTED, locationHref: WRONG_PRODUCT_HREF, doc: PRODUCT_DOC, elapsedMs: 0 });
+
+    expect(tick1.status).toBe("pending");
+
+    const stillWithinSettle = decideCaptureTick({
+      expected: EXPECTED,
+      locationHref: WRONG_PRODUCT_HREF,
+      doc: PRODUCT_DOC,
+      elapsedMs: IDENTITY_MISMATCH_SETTLE_MS - 1,
+      identityMismatchFirstSeenAtMs: tick1.identityMismatchFirstSeenAtMs,
+    });
+
+    expect(stillWithinSettle.status).toBe("pending");
+
+    const settledOut = decideCaptureTick({
+      expected: EXPECTED,
+      locationHref: WRONG_PRODUCT_HREF,
+      doc: PRODUCT_DOC,
+      elapsedMs: IDENTITY_MISMATCH_SETTLE_MS,
+      identityMismatchFirstSeenAtMs: tick1.identityMismatchFirstSeenAtMs,
+    });
+
+    expect(settledOut).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH" });
+  });
+
+  it("never weakens genuine identity protection: a mismatch that started right at the full capture budget is still immediately terminal", () => {
+    const result = decideCaptureTick({
+      expected: EXPECTED,
+      locationHref: WRONG_PRODUCT_HREF,
+      doc: PRODUCT_DOC,
+      elapsedMs: CAPTURE_OPERATION_TIMEOUT_MS,
+    });
+
+    expect(result).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH" });
+  });
+
+  it("the settle window is strictly shorter than the full capture budget — a genuinely wrong product still fails fast, not after the full 45s", () => {
+    expect(IDENTITY_MISMATCH_SETTLE_MS).toBeLessThan(CAPTURE_OPERATION_TIMEOUT_MS);
+  });
+});
+
 describe("isShopeeLoginPage", () => {
   it("G: recognises Shopee's own login path as deterministic evidence", () => {
     expect(isShopeeLoginPage("https://shopee.com.my/buyer/login?next=%2F")).toBe(true);
@@ -280,7 +360,7 @@ describe("decideCaptureTick — DISCOVER_IDENTITY_CAPTURE (expected shopId/itemI
     expect(result).toEqual({ status: "pending" });
   });
 
-  it("L: a normal VERIFIED_IDENTITY_CAPTURE session is completely unaffected by discover-mode support", () => {
+  it("L: a normal VERIFIED_IDENTITY_CAPTURE session is completely unaffected by discover-mode support (still bounded-retryable, not instantly terminal)", () => {
     const result = decideCaptureTick({
       expected: { shopId: "1782513713", itemId: "42534045317" },
       locationHref: "https://shopee.com.my/opaanlp/000000/42534045317",
@@ -288,7 +368,8 @@ describe("decideCaptureTick — DISCOVER_IDENTITY_CAPTURE (expected shopId/itemI
       elapsedMs: 500,
     });
 
-    expect(result).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH" });
+    expect(result.status).toBe("pending");
+    expect(result.mismatchDiagnostic).toBe("IDENTITY_MISMATCH_RETRY");
   });
 });
 

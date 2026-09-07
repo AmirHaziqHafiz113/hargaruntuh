@@ -18,8 +18,8 @@ export const SESSION_MAX_AGE_MS = 2 * 60 * 1000;
  * tab's content script could query for an active session before storage
  * had anything to find.
  */
-export function buildSession({ shopId, itemId, adminTabId, now = Date.now() }) {
-  return { shopId, itemId, adminTabId, shopeeTabId: null, createdAt: now };
+export function buildSession({ shopId, itemId, adminTabId, queueItemId = null, now = Date.now() }) {
+  return { shopId, itemId, adminTabId, queueItemId, shopeeTabId: null, createdAt: now };
 }
 
 /** Attaches the now-known Shopee tab id to an existing session — a no-op (returns `sessions` unchanged) if the session no longer exists (already completed/expired). */

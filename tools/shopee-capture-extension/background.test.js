@@ -384,6 +384,101 @@ describe("handleCaptureResult", () => {
   });
 });
 
+describe("cross-item worker-tab race fix — strict session boundaries (task section 2/3/10)", () => {
+  it("A: item 1's session is fully retired (removed from storage) before item 2's CAPTURE_START is even processed", async () => {
+    // Item 1: start, then terminal result — session removed synchronously
+    // within handleCaptureResult, before the queue's own controller could
+    // ever call CAPTURE_START for item 2 (a later, separate async chain).
+    chromeMock.windows.create.mockResolvedValueOnce({ id: 5001, tabs: [{ id: 777 }] });
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "queue-1" }, makeSender(1), vi.fn());
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), vi.fn());
+
+    expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
+
+    // Item 2 starts — a brand new captureId, reusing the same worker tab.
+    await handleCaptureStart({ captureId: "cap2", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b", queueItemId: "queue-2" }, makeSender(1), vi.fn());
+
+    expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("cap2");
+    expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
+  });
+
+  it("B: a stale CAPTURE_RESULT for item 1's already-retired captureId, arriving AFTER item 2's session exists, is ignored and never affects item 2", async () => {
+    chromeMock.windows.create.mockResolvedValueOnce({ id: 5001, tabs: [{ id: 777 }] });
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "queue-1" }, makeSender(1), vi.fn());
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), vi.fn());
+
+    await handleCaptureStart({ captureId: "cap2", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b", queueItemId: "queue-2" }, makeSender(1), vi.fn());
+
+    chromeMock.tabs.sendMessage.mockClear();
+
+    // A late, stray CAPTURE_RESULT for item 1's captureId arrives (e.g. a
+    // straggling content-script instance) — must be a safe no-op.
+    const staleResponse = vi.fn();
+
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: { title: "Wrong stale product" } }, makeSender(777), staleResponse);
+
+    expect(staleResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+    // Item 2's session is completely untouched.
+    expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("cap2");
+    // Nothing was delivered to the admin tab for the stale result.
+    expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("logs a STALE_RESULT_IGNORED transition line for a late/orphaned result, never a SESSION_RETIRED one", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureResult({ captureId: "never-existed", status: "ok", facts: {} }, makeSender(777), vi.fn());
+
+    const transitionLines = logSpy.mock.calls.filter((call) => call[0] === "[shopee-worker-transition]").map((call) => call[1]);
+
+    expect(transitionLines.some((line) => line.includes("stage=STALE_RESULT_IGNORED"))).toBe(true);
+    logSpy.mockRestore();
+  });
+
+  it("logs SESSION_RETIRED (not STALE_RESULT_IGNORED) for a genuine, still-active session being cleaned up", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "queue-1" }, makeSender(1), vi.fn());
+    logSpy.mockClear();
+
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
+
+    const transitionLines = logSpy.mock.calls.filter((call) => call[0] === "[shopee-worker-transition]").map((call) => call[1]);
+
+    expect(transitionLines.some((line) => line.includes("stage=SESSION_RETIRED"))).toBe(true);
+    logSpy.mockRestore();
+  });
+
+  it("logs NEW_SESSION_CREATED and NAVIGATION_STARTED with the queue item id when starting a capture", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "queue-item-42" }, makeSender(1), vi.fn());
+
+    const transitionLines = logSpy.mock.calls.filter((call) => call[0] === "[shopee-worker-transition]").map((call) => call[1]);
+
+    expect(transitionLines.some((line) => line.includes("stage=NEW_SESSION_CREATED") && line.includes("toItem=queue-it"))).toBe(true);
+    expect(transitionLines.some((line) => line.includes("stage=NAVIGATION_STARTED") && line.includes("toItem=queue-it"))).toBe(true);
+    logSpy.mockRestore();
+  });
+
+  it("never logs the affiliate URL or Shopee shopId/itemId in any transition line", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "super-secret-shop", itemId: "super-secret-item", affiliateUrl: "https://s.shopee.com.my/super-secret-token", queueItemId: "queue-item-42" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const loggedText = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(loggedText).not.toContain("super-secret-token");
+    expect(loggedText).not.toContain("super-secret-shop");
+    expect(loggedText).not.toContain("super-secret-item");
+    logSpy.mockRestore();
+  });
+});
+
 describe("handleCaptureAbort", () => {
   async function startSession(captureId, shopeeTabId, adminTabId) {
     chromeMock.windows.create.mockResolvedValueOnce({ id: 5001, tabs: [{ id: shopeeTabId }] });

@@ -11,9 +11,17 @@ describe("findActiveSessionWithRetry", () => {
 
     const result = await findActiveSessionWithRetry({ sendMessage, sleep: vi.fn().mockResolvedValue(undefined) });
 
-    expect(result).toEqual({ captureId: "cap1", shopId: "123", itemId: "456", createdAt: 1000 });
+    expect(result).toEqual({ captureId: "cap1", shopId: "123", itemId: "456", createdAt: 1000, queueItemId: null });
     expect(sendMessage).toHaveBeenCalledTimes(2);
     expect(sendMessage).toHaveBeenCalledWith({ type: "CAPTURE_QUERY" });
+  });
+
+  it("passes queueItemId through when background.js's response includes one (cross-item transition diagnostics)", async () => {
+    const sendMessage = vi.fn().mockResolvedValueOnce({ active: true, captureId: "cap1", shopId: "123", itemId: "456", createdAt: 1000, queueItemId: "queue-item-2" });
+
+    const result = await findActiveSessionWithRetry({ sendMessage, sleep: vi.fn().mockResolvedValue(undefined) });
+
+    expect(result.queueItemId).toBe("queue-item-2");
   });
 
   it("E: returns null (do nothing further) when there is no active session after exhausting retries", async () => {

@@ -192,23 +192,36 @@ export function classifyAnalysisResult(result: AnalyzeShopeeLinkResult): ResultC
 
 /**
  * Browser-capture failures mapped onto the same queue vocabulary.
- * CAPTURE_INCOMPLETE/CAPTURE_TIMEOUT are TRANSIENT (retried as a whole new
- * item, up to MAX_ITEM_RETRIES) — the extension's own capture-session.js
- * already retries an ambiguous/not-yet-ready read for the FULL capture
- * deadline before ever reporting either, so by the time either reaches
- * here it genuinely means "ran out of time," not evidence of a login wall.
+ * CAPTURE_INCOMPLETE/CAPTURE_TIMEOUT/CAPTURE_IDENTITY_MISMATCH are all
+ * TRANSIENT (retried automatically, as a whole new item/session, up to
+ * MAX_ITEM_RETRIES — task section 6: "the user should not have to click
+ * Retry") — the extension's own capture-session.js already retries an
+ * ambiguous/not-yet-ready read (CAPTURE_INCOMPLETE) for the full capture
+ * deadline, AND now retries a transient identity mismatch within a bounded
+ * settle window (see IDENTITY_MISMATCH_SETTLE_MS, capture-session.js) before
+ * ever reporting a terminal status at all. By the time any of the three
+ * reaches HERE, the extension has already exhausted its own in-session
+ * retry — this is the SECOND, coarser layer of resilience: a whole-item
+ * automatic retry (fresh session, fresh navigation via getOrCreateWorkerTab)
+ * bounded at MAX_ITEM_RETRIES, never infinite, never silently publishing a
+ * wrong product — a genuinely wrong link still ends up FAILED (task section
+ * 6: "manual Retry should remain only for a final FAILED item after
+ * automatic retries are exhausted").
+ *
  * LOGIN_REQUIRED is reported ONLY for CAPTURE_LOGIN_REQUIRED — real,
  * deterministic evidence of a Shopee login/verification wall
  * (isShopeeLoginPage, capture-session.js).
  */
 export function classifyCaptureFailure(reason: ShopeeCaptureFailureReason): ResultClassification {
-  if (reason === "CAPTURE_TIMEOUT" || reason === "CAPTURE_INCOMPLETE") {
+  if (reason === "CAPTURE_TIMEOUT" || reason === "CAPTURE_INCOMPLETE" || reason === "CAPTURE_IDENTITY_MISMATCH") {
     return {
       status: "TRANSIENT",
       error:
         reason === "CAPTURE_TIMEOUT"
           ? "Capture timed out waiting for the Shopee page to load."
-          : "Could not confidently read this product's price within the capture deadline.",
+          : reason === "CAPTURE_INCOMPLETE"
+            ? "Could not confidently read this product's price within the capture deadline."
+            : "The captured page didn't settle on the expected product in time.",
     };
   }
 
@@ -220,7 +233,7 @@ export function classifyCaptureFailure(reason: ShopeeCaptureFailureReason): Resu
     return { status: "FAILED", error: "Cheapskit Shopee Capture extension is not installed or enabled." };
   }
 
-  return { status: "FAILED", error: reason === "CAPTURE_IDENTITY_MISMATCH" ? "The captured page did not match this product." : "That doesn't look like a Shopee product page." };
+  return { status: "FAILED", error: "That doesn't look like a Shopee product page." };
 }
 
 export function needsBrowserCapture(result: AnalyzeShopeeLinkResult): result is Extract<AnalyzeShopeeLinkResult, { status: "NEEDS_PRODUCT_DATA" | "BROWSER_RESOLUTION_REQUIRED" }> {
@@ -272,7 +285,7 @@ const INITIAL_STATE: ShopeeQueueState = { items: [], paused: false, processing: 
  */
 export interface ShopeeCaptureBridge {
   state: ShopeeCaptureState;
-  startCapture: (affiliateUrl: string, shopId: string | null, itemId: string | null) => void;
+  startCapture: (affiliateUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => void;
 }
 
 export interface ShopeeQueueControllerDeps {
@@ -357,7 +370,7 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
 
       updateItem(item.id, { status: "CAPTURING", shopId: identity.shopId, itemId: identity.itemId });
 
-      const captured = await runBrowserCapture(() => captureBridge, item.affiliateUrl, identity.shopId ?? null, identity.itemId ?? null);
+      const captured = await runBrowserCapture(() => captureBridge, item.affiliateUrl, identity.shopId ?? null, identity.itemId ?? null, item.id);
 
       if (captured.status === "captured") {
         updateItem(item.id, { status: "ANALYZING" });
@@ -540,9 +553,10 @@ async function runBrowserCapture(
   getBridge: () => ShopeeCaptureBridge | null,
   affiliateUrl: string,
   shopId: string | null,
-  itemId: string | null
+  itemId: string | null,
+  queueItemId: string
 ): Promise<BrowserCaptureOutcome> {
-  getBridge()?.startCapture(affiliateUrl, shopId, itemId);
+  getBridge()?.startCapture(affiliateUrl, shopId, itemId, queueItemId);
 
   return new Promise((resolve) => {
     const check = () => {

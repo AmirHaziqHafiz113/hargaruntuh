@@ -49,7 +49,13 @@ export async function findActiveSessionWithRetry({
     const response = await sendMessage({ type: "CAPTURE_QUERY" });
 
     if (response && response.active) {
-      return { captureId: response.captureId, shopId: response.shopId, itemId: response.itemId, createdAt: response.createdAt };
+      return {
+        captureId: response.captureId,
+        shopId: response.shopId,
+        itemId: response.itemId,
+        createdAt: response.createdAt,
+        queueItemId: response.queueItemId ?? null,
+      };
     }
 
     if (attempt < attempts - 1) {

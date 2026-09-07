@@ -6,7 +6,13 @@ describe("buildSession", () => {
   it("A: is created with shopeeTabId null — BEFORE any tab exists, so it can be saved to storage before chrome.tabs.create() is ever called", () => {
     const session = buildSession({ shopId: "123", itemId: "456", adminTabId: 7, now: 1000 });
 
-    expect(session).toEqual({ shopId: "123", itemId: "456", adminTabId: 7, shopeeTabId: null, createdAt: 1000 });
+    expect(session).toEqual({ shopId: "123", itemId: "456", adminTabId: 7, queueItemId: null, shopeeTabId: null, createdAt: 1000 });
+  });
+
+  it("stores queueItemId when the caller supplies one (used only for transition diagnostics — never for capture logic)", () => {
+    const session = buildSession({ shopId: "123", itemId: "456", adminTabId: 7, queueItemId: "queue-item-9", now: 1000 });
+
+    expect(session.queueItemId).toBe("queue-item-9");
   });
 });
 

@@ -104,6 +104,40 @@ export const CAPTURE_OPERATION_TIMEOUT_MS = 45_000;
 export const DEFAULT_BREAKDOWN_REVEAL_WAIT_MS = 2000;
 
 /**
+ * Cross-item worker-tab race fix (production bug: "second item alternates
+ * between succeeding and failing with CAPTURE_IDENTITY_MISMATCH; retry
+ * always fixes it").
+ *
+ * Root cause: `decideCaptureTick`'s identity-mismatch check used to be the
+ * ONLY terminal branch in this whole function with no deadline gate at
+ * all — it failed the capture on the very first tick the moment
+ * `extractShopeeIdentityFromUrl(locationHref)` returned ANY non-null
+ * identity that didn't match `expected`. The bulk queue REUSES one worker
+ * tab across every item (`chrome.tabs.update(workerTabId, {url})`,
+ * background.js) — navigating it straight from the PREVIOUS item's already-
+ * hydrated product page to the NEXT item's affiliate short link. During the
+ * brief window right after that navigation starts — an intermediate
+ * redirect hop, or Shopee's own client-side router still settling — the tab
+ * can transiently present identity signals that don't yet match the NEW
+ * item's expected identity, even though the affiliate link is completely
+ * valid and resolves correctly a moment later (exactly why a manual Retry —
+ * which just re-runs the same navigation — always fixed it: the race
+ * doesn't always lose).
+ *
+ * The fix mirrors the EXACT pattern already used for CAPTURE_INCOMPLETE/
+ * CAPTURE_TIMEOUT below: a mismatch is no longer instantly terminal. It
+ * stays `pending` (retried on the next poll tick, same session, same
+ * capture) until it has been CONSISTENTLY observed for
+ * IDENTITY_MISMATCH_SETTLE_MS — a short, bounded sub-window, deliberately
+ * much smaller than the full CAPTURE_OPERATION_TIMEOUT_MS budget so a
+ * genuinely wrong product (a real affiliate-link/resolution bug) still
+ * fails fast rather than waiting out the whole 45s. Genuine identity
+ * protection is never weakened: a mismatch that never resolves still
+ * becomes terminal, just not on tick one.
+ */
+export const IDENTITY_MISMATCH_SETTLE_MS = 5000;
+
+/**
  * True only for a well-formed, non-expired active session — the single
  * gate `runCaptureTick` checks before doing anything else at all. Accepts
  * EITHER known-identity sessions (both shopId/itemId non-empty strings —
@@ -171,6 +205,8 @@ export function decideCaptureTick({
   breakdownRevealAttempted = false,
   breakdownRevealAttemptedAtMs = null,
   breakdownWaitBudgetMs = DEFAULT_BREAKDOWN_REVEAL_WAIT_MS,
+  identityMismatchFirstSeenAtMs = null,
+  identityMismatchSettleMs = IDENTITY_MISMATCH_SETTLE_MS,
 }) {
   // Checked FIRST, before identity/extraction — a login/verification wall
   // can appear at any point in an affiliate redirect chain, on a URL shape
@@ -186,10 +222,21 @@ export function decideCaptureTick({
   // "Two capture modes" doc above).
   const isDiscoverIdentityCapture = expected.shopId === null && expected.itemId === null;
 
-  // Section 5: "This is critical" — checked BEFORE any extraction attempt,
-  // and as soon as identity is knowable at all, never waiting out the full
-  // budget on a page that has already proven itself to be the wrong product.
+  // Section 5: identity protection is never skipped, but — cross-item
+  // worker-tab race fix — it is no longer instantly terminal either. See
+  // IDENTITY_MISMATCH_SETTLE_MS's own doc above for why: a reused worker
+  // tab can transiently show stale/transitional identity signals right
+  // after being navigated to a new item. Bounded-retry within THIS same
+  // capture session/tab until either the mismatch resolves (falls through
+  // to normal extraction below) or the settle window/full budget elapses.
   if (identity && !isDiscoverIdentityCapture && (identity.shopId !== expected.shopId || identity.itemId !== expected.itemId)) {
+    const firstSeenAtMs = identityMismatchFirstSeenAtMs ?? elapsedMs;
+    const settledOut = elapsedMs - firstSeenAtMs >= identityMismatchSettleMs || elapsedMs >= budgetMs;
+
+    if (!settledOut) {
+      return { status: "pending", identityMismatchFirstSeenAtMs: firstSeenAtMs, mismatchDiagnostic: "IDENTITY_MISMATCH_RETRY" };
+    }
+
     return { status: "CAPTURE_IDENTITY_MISMATCH" };
   }
 
@@ -302,5 +349,6 @@ export function runCaptureTick(session, context) {
     breakdownRevealAttempted: context.breakdownRevealAttempted,
     breakdownRevealAttemptedAtMs: context.breakdownRevealAttemptedAtMs,
     breakdownWaitBudgetMs: context.breakdownWaitBudgetMs,
+    identityMismatchFirstSeenAtMs: context.identityMismatchFirstSeenAtMs,
   });
 }
