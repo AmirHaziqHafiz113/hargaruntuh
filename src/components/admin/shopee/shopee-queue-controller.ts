@@ -280,6 +280,13 @@ export interface ShopeeQueueControllerDeps {
   analyzeCaptured: (affiliateUrl: string, facts: CapturedShopeeFacts) => Promise<ShopeeIntakeActionState>;
   /** Extension readiness handshake (production bug fix, task section 2) — resolved BEFORE any queue item is created. */
   checkExtensionReady: () => Promise<boolean>;
+  /**
+   * Tells the extension to close its dedicated capture worker window — called
+   * once when the batch genuinely completes (no items left pending) or is
+   * explicitly reset, never per-item. Optional so existing tests that don't
+   * care about the worker window's lifecycle need no changes.
+   */
+  notifyQueueComplete?: () => void;
 }
 
 export interface ShopeeQueueController {
@@ -426,6 +433,17 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
     } finally {
       running = false;
       setState({ processing: false });
+
+      // Nothing left to do right now (genuinely done, or paused with an
+      // empty pending list either way means idle) — close the dedicated
+      // worker window rather than leaving it open indefinitely. A resumed
+      // batch (resume() -> runLoop()) simply opens a fresh one on its next
+      // item via getOrCreateWorkerTab.
+      const stillHasPending = state.items.some((item) => item.status === "PENDING");
+
+      if (!stillHasPending) {
+        deps.notifyQueueComplete?.();
+      }
     }
   }
 
@@ -482,6 +500,7 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
 
   function reset(): void {
     state = INITIAL_STATE;
+    deps.notifyQueueComplete?.();
 
     for (const listener of listeners) {
       listener();

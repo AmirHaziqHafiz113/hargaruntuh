@@ -21,9 +21,13 @@
  */
 
 import { supabase } from "@/lib/supabase";
+import type { MarketBenchmarkResult } from "@/shopee/market/benchmark";
+import { computeShopeeVsMarketComparison } from "@/shopee/market/comparison";
 
 import { toSitemapProductEntries, type SitemapProductEntry } from "./sitemap";
 import type {
+  PublicMarketBenchmark,
+  PublicMarketBenchmarkObservation,
   PublicPriceHistoryResult,
   PublicProduct,
   PublicProductActiveDeal,
@@ -84,7 +88,7 @@ export const PRODUCT_SELECT = `
     stock_status,
     marketplace:marketplaces!inner ( name, slug ),
     merchant:merchants ( name ),
-    deals ( id, score, current_price, reference_price, savings_amount, discount_percent, detected_at )
+    deals ( id, score, current_price, reference_price, savings_amount, discount_percent, detected_at, reason )
   )
 `;
 
@@ -96,6 +100,8 @@ interface RawDealRow {
   savings_amount: number | string | null;
   discount_percent: number | string | null;
   detected_at: string;
+  /** Opaque JSONB — see deals.reason's own doc (src/shopee/deal-write.ts). Only Shopee-manual deals ever carry a `marketBenchmark`; every other deal's reason simply won't parse into one (see parseMarketBenchmark below), which is expected, not an error. */
+  reason: unknown;
 }
 
 interface RawListingRow {
@@ -126,7 +132,121 @@ export interface RawProductRow {
   listings: RawListingRow[] | null;
 }
 
-function mapDeal(deal: RawDealRow): PublicProductActiveDeal {
+interface RawMarketBenchmarkObservation {
+  merchantName?: unknown;
+  price?: unknown;
+  url?: unknown;
+  observedAt?: unknown;
+  identityConfidence?: unknown;
+}
+
+function parseObservation(raw: unknown): PublicMarketBenchmarkObservation | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+
+  const observation = raw as RawMarketBenchmarkObservation;
+  const price = toNullableNumber(observation.price);
+
+  // A source URL is required upstream too (computeMarketBenchmark's own
+  // "no URL = cannot be used" rule) — an observation missing one here is
+  // malformed data, not a legitimate zero-evidence state; dropped rather
+  // than shown with a broken/missing "View source" link.
+  if (typeof observation.merchantName !== "string" || price === null || typeof observation.url !== "string" || observation.url.trim().length === 0) {
+    return null;
+  }
+
+  return {
+    merchantName: observation.merchantName,
+    price,
+    url: observation.url,
+    observedAt: typeof observation.observedAt === "string" ? observation.observedAt : null,
+    identityConfidence: typeof observation.identityConfidence === "string" ? observation.identityConfidence : "UNKNOWN",
+  };
+}
+
+/**
+ * Defensively parses `deals.reason.marketBenchmark` (see deal-write.ts's own
+ * doc for the exact shape a Shopee-manual deal writes) into a public view
+ * model — returning null for anything else: a non-Shopee deal's `reason`
+ * (a completely different shape), an older Shopee deal predating this
+ * evidence, or any malformed/partial JSONB. Never throws, never fabricates
+ * a field that isn't genuinely present — this is READING already-stored
+ * evidence, never a live re-computation of it.
+ *
+ * `realSavings`/`realDiscountPercent` (vs `medianRetailPrice`) and the
+ * vsRrp/vsLowestRetail figures are derived here via
+ * computeShopeeVsMarketComparison — the SAME canonical arithmetic
+ * src/shopee/analyze.ts already uses, reused verbatim rather than
+ * reimplemented, using only already-stored benchmark figures plus the
+ * listing's own already-selected current/original price (never a live
+ * lookup).
+ */
+export function parseMarketBenchmark(
+  reason: unknown,
+  currentPrice: number,
+  originalPrice: number | null
+): PublicMarketBenchmark | null {
+  if (typeof reason !== "object" || reason === null) {
+    return null;
+  }
+
+  const raw = (reason as { marketBenchmark?: unknown }).marketBenchmark;
+
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+
+  const benchmark = raw as Record<string, unknown>;
+  const observationsRaw = Array.isArray(benchmark.observations) ? benchmark.observations : [];
+  const observations = observationsRaw
+    .map(parseObservation)
+    .filter((observation): observation is PublicMarketBenchmarkObservation => observation !== null);
+
+  const officialRrp = toNullableNumber(benchmark.officialRrp);
+  const medianRetailPrice = toNullableNumber(benchmark.medianRetailPrice);
+  const lowestRetailPrice = toNullableNumber(benchmark.lowestRetailPrice);
+  const officialRrpUrl = typeof benchmark.officialRrpUrl === "string" ? benchmark.officialRrpUrl : null;
+  const confidence = typeof benchmark.confidence === "string" ? benchmark.confidence : "LOW";
+  const retailerCount = typeof benchmark.retailerCount === "number" ? benchmark.retailerCount : observations.length;
+
+  // No usable evidence at all — never render an empty comparison (task:
+  // "must NOT render an empty comparison table when no evidence exists").
+  if (observations.length === 0 && officialRrp === null && medianRetailPrice === null) {
+    return null;
+  }
+
+  const benchmarkForComparison: MarketBenchmarkResult = {
+    status: "ok",
+    officialRrp,
+    officialRrpUrl,
+    medianRetailPrice,
+    lowestRetailPrice,
+    retailerCount,
+    confidence: confidence as MarketBenchmarkResult["confidence"],
+    observations: [],
+  };
+
+  const comparison = computeShopeeVsMarketComparison({ sellerOriginalPrice: originalPrice, shopeePrice: currentPrice }, benchmarkForComparison);
+
+  return {
+    officialRrp,
+    officialRrpUrl,
+    medianRetailPrice,
+    lowestRetailPrice,
+    retailerCount,
+    confidence,
+    observations,
+    realSavings: comparison.realSavings,
+    realDiscountPercent: comparison.realDiscountPercent,
+    vsRrpSavings: comparison.vsRrpSavings,
+    vsRrpDiscountPercent: comparison.vsRrpDiscountPercent,
+    vsLowestRetailSavings: comparison.vsLowestRetailSavings,
+    vsLowestRetailDiscountPercent: comparison.vsLowestRetailDiscountPercent,
+  };
+}
+
+function mapDeal(deal: RawDealRow, currentPrice: number, originalPrice: number | null): PublicProductActiveDeal {
   return {
     dealId: deal.id,
     // Defensive fallback only: the deal engine always populates these
@@ -136,6 +256,7 @@ function mapDeal(deal: RawDealRow): PublicProductActiveDeal {
     discountPercent: toNumber(deal.discount_percent ?? 0),
     score: toNumber(deal.score),
     detectedAt: deal.detected_at,
+    marketBenchmark: parseMarketBenchmark(deal.reason, currentPrice, originalPrice),
   };
 }
 
@@ -155,8 +276,10 @@ function mapListing(listing: RawListingRow): PublicProductListing | null {
     return null;
   }
 
+  const currentPrice = toNumber(listing.current_price);
+  const originalPrice = toNullableNumber(listing.original_price);
   const activeDeal =
-    listing.deals && listing.deals.length > 0 ? mapDeal(listing.deals[0]) : null;
+    listing.deals && listing.deals.length > 0 ? mapDeal(listing.deals[0], currentPrice, originalPrice) : null;
 
   return {
     listingId: listing.id,
@@ -165,8 +288,8 @@ function mapListing(listing: RawListingRow): PublicProductListing | null {
     merchantName: listing.merchant?.name ?? null,
     externalVariantId: listing.external_variant_id,
     title: listing.title,
-    currentPrice: toNumber(listing.current_price),
-    originalPrice: toNullableNumber(listing.original_price),
+    currentPrice,
+    originalPrice,
     currency: listing.currency,
     imageUrl: listing.image_url,
     rating: toNullableNumber(listing.rating),

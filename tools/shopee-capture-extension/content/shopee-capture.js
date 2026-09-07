@@ -47,6 +47,23 @@ function logStage(session, stage, extra = "") {
   log(`session=${shortId(session.captureId)} stage=${stage}${extra ? " " + extra : ""}`);
 }
 
+/**
+ * Diagnostics-only (task: "if the fallback still fails, add diagnostics —
+ * do not bypass Shopee protections, do not add anti-bot workarounds"). Logs
+ * only lifecycle/rendering signals never used to make any capture decision
+ * — `decideCaptureTick` (capture-session.js) is the sole source of truth
+ * for readiness/terminal status. Never the page's HTML, cookies, or any
+ * account data; `stage` is the Shopee URL's PATH ONLY (no query string —
+ * affiliate tracking params never touch a log line).
+ */
+function logVisibilityDiagnostic(session, label) {
+  logStage(
+    session,
+    "VISIBILITY_DIAGNOSTIC",
+    `label=${label} visibilityState=${document.visibilityState} hidden=${document.hidden} hasFocus=${document.hasFocus()} urlPath=${window.location.pathname}`
+  );
+}
+
 function sendMessage(message) {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage(message, (response) => {
@@ -113,6 +130,7 @@ async function main() {
 
   log("session_found");
   logStage(session, "CONTENT_SCRIPT_READY");
+  logVisibilityDiagnostic(session, "ready");
 
   let pollAttempt = 0;
   let lastLoggedStage = null;
@@ -170,6 +188,8 @@ async function main() {
       return decision;
     },
     onTerminal: (decision) => {
+      logVisibilityDiagnostic(session, "terminal_" + decision.status.toLowerCase());
+
       if (decision.status === "ok") {
         log("capture_success");
         // Lifecycle state only — no page text, no HTML, no account info.

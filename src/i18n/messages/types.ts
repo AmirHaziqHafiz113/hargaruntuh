@@ -231,6 +231,31 @@ export interface Dictionary {
     priceChartSummary: (lowPrice: string, highPrice: string, currentPrice: string) => string;
     /** Shown instead of a chart when only one price has ever been recorded. */
     priceChartSingleObservation: string;
+    /**
+     * Malaysia Price Comparison section (rendered only when a listing's
+     * active deal carries stored `marketBenchmark` evidence — see
+     * MarketComparisonSection.tsx). Visually distinct from the Price
+     * History section above it.
+     */
+    marketComparisonHeading: string;
+    marketComparisonSubheading: string;
+    marketComparisonShopeePrice: string;
+    marketComparisonTypicalRetail: string;
+    marketComparisonLowestRetail: string;
+    marketComparisonOfficialRrp: string;
+    /** Shopee's OWN seller-listed "original price" — deliberately labelled distinctly from marketComparisonTypicalRetail, never conflated with it. */
+    marketComparisonSellerOriginalPrice: string;
+    marketComparisonRealSavings: string;
+    marketComparisonOffTypicalRetail: string;
+    marketComparisonConfidenceLabel: string;
+    marketComparisonConfidenceHigh: string;
+    marketComparisonConfidenceMedium: string;
+    marketComparisonConfidenceLow: string;
+    marketComparisonSourcesHeading: string;
+    marketComparisonSourceMerchant: string;
+    marketComparisonSourcePrice: string;
+    marketComparisonSourceObserved: string;
+    marketComparisonViewSource: string;
   };
 
   categoryPage: {

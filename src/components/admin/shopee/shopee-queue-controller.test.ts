@@ -172,6 +172,55 @@ describe("createShopeeQueueController — extension handshake (task section 2/13
   });
 });
 
+describe("createShopeeQueueController — worker window lifecycle (task Issue 1)", () => {
+  it("calls notifyQueueComplete exactly once when the whole batch genuinely finishes", async () => {
+    const notifyQueueComplete = vi.fn();
+    const deps = makeDeps({ notifyQueueComplete });
+    const controller = createShopeeQueueController(deps);
+
+    controller.setCaptureBridge({ state: IDLE_CAPTURE_STATE, startCapture: vi.fn() });
+
+    await controller.processLinks("https://s.shopee.com.my/a\nhttps://s.shopee.com.my/b");
+    await waitFor(() => controller.getState().processing === false);
+
+    expect(notifyQueueComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT call notifyQueueComplete when paused with items still pending — the worker window must stay open for resume()", async () => {
+    let resolveFirst: (value: unknown) => void = () => {};
+    const analyzeLink = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValue(strongDealResult());
+    const notifyQueueComplete = vi.fn();
+    const deps = makeDeps({ analyzeLink, notifyQueueComplete });
+    const controller = createShopeeQueueController(deps);
+
+    controller.setCaptureBridge({ state: IDLE_CAPTURE_STATE, startCapture: vi.fn() });
+
+    const runPromise = controller.processLinks("https://s.shopee.com.my/a\nhttps://s.shopee.com.my/b");
+
+    await waitFor(() => controller.getState().items.length === 2);
+    controller.pause();
+    resolveFirst(strongDealResult());
+    await runPromise;
+    await waitFor(() => controller.getState().processing === false);
+
+    expect(notifyQueueComplete).not.toHaveBeenCalled();
+    expect(controller.getState().items[1].status).toBe("PENDING");
+  });
+
+  it("reset() also signals the worker window to close", () => {
+    const notifyQueueComplete = vi.fn();
+    const deps = makeDeps({ notifyQueueComplete });
+    const controller = createShopeeQueueController(deps);
+
+    controller.reset();
+
+    expect(notifyQueueComplete).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("createShopeeQueueController — input behavior (task section 10)", () => {
   it("blank input never creates items or checks the extension", async () => {
     const deps = makeDeps();

@@ -8,6 +8,44 @@
 
 import type { RawPriceObservation } from "@/pricing/types";
 
+/** One retailer's observed price, from the Malaysia retail benchmark evidence already stored in `deals.reason.marketBenchmark` (Shopee-manual deals only). */
+export interface PublicMarketBenchmarkObservation {
+  merchantName: string;
+  price: number;
+  url: string;
+  /** Null when the stored observation didn't carry one — never fabricated. */
+  observedAt: string | null;
+  identityConfidence: string;
+}
+
+/**
+ * Malaysia retail-price comparison evidence for one listing's active deal —
+ * parsed defensively from the already-stored `deals.reason.marketBenchmark`/
+ * `.comparison` JSONB (see parseMarketBenchmark, public-product.ts). Never
+ * fetched live, never a new schema column. Null on the containing
+ * `PublicProductActiveDeal` whenever this evidence is absent or malformed —
+ * the product page must fall back to its existing behavior in that case,
+ * never render an empty comparison.
+ */
+export interface PublicMarketBenchmark {
+  /** Official Malaysia RRP, when independently found — render "Official Malaysia RRP" ONLY when this is non-null, never fabricated. */
+  officialRrp: number | null;
+  officialRrpUrl: string | null;
+  /** The "Typical Malaysia Retail Price" — never to be conflated with Shopee's own seller-listed "Original Price" (listing.originalPrice, a completely different, seller-claimed figure). */
+  medianRetailPrice: number | null;
+  lowestRetailPrice: number | null;
+  retailerCount: number;
+  confidence: string;
+  observations: PublicMarketBenchmarkObservation[];
+  /** vs medianRetailPrice — the primary "real savings"/"real discount %" metric, reusing src/shopee/market/comparison.ts's own canonical arithmetic (never reimplemented on this page). */
+  realSavings: number | null;
+  realDiscountPercent: number | null;
+  vsRrpSavings: number | null;
+  vsRrpDiscountPercent: number | null;
+  vsLowestRetailSavings: number | null;
+  vsLowestRetailDiscountPercent: number | null;
+}
+
 /** A listing's currently active deal, if it has one. Figures are taken as-is from the deal engine — never recalculated here. */
 export interface PublicProductActiveDeal {
   dealId: string;
@@ -16,6 +54,8 @@ export interface PublicProductActiveDeal {
   discountPercent: number;
   score: number;
   detectedAt: string;
+  /** Null whenever no usable Malaysia retail benchmark evidence is stored for this deal — most deals (non-Shopee, or Shopee deals predating this evidence) will have this null. */
+  marketBenchmark: PublicMarketBenchmark | null;
 }
 
 /** One marketplace listing for a canonical product. Only currently active listings are ever included — see getPublicProductBySlug. */

@@ -30,6 +30,7 @@ import {
 
 import {
   checkShopeeExtensionReady,
+  notifyShopeeQueueComplete,
   useShopeeCapture,
 } from "./useShopeeCapture";
 import {
@@ -76,6 +77,7 @@ export function useShopeeQueue(): UseShopeeQueueResult {
       analyzeLink: analyzeShopeeLinkForQueueAction,
       analyzeCaptured: analyzeCapturedShopeeLinkAction,
       checkExtensionReady: checkShopeeExtensionReady,
+      notifyQueueComplete: notifyShopeeQueueComplete,
     })
   );
 

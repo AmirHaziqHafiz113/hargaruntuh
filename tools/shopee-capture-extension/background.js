@@ -9,8 +9,9 @@
  * and are deleted the moment a result is delivered.
  *
  * Holds the affiliate URL only for the single moment it takes to call
- * chrome.tabs.create() with it — never stored, never logged, never
- * included in any console output anywhere in this file.
+ * chrome.windows.create()/chrome.tabs.update() with it — never stored,
+ * never logged, never included in any console output anywhere in this
+ * file.
  *
  * Declared as an ES module in manifest.json (`"background": {"service_worker":
  * "background.js", "type": "module"}`) — a real, documented MV3 capability
@@ -30,6 +31,7 @@ import {
 } from "./src/session-store.js";
 
 const STORAGE_KEY = "cheapskitShopeeCaptures";
+const WORKER_STORAGE_KEY = "cheapskitShopeeWorker";
 const LOG_PREFIX = "[cheapskit-shopee-capture]";
 
 /** First 8 chars only — enough to correlate log lines for one capture without logging anything sensitive (never the affiliate URL). */
@@ -50,6 +52,134 @@ async function readSessions(key = STORAGE_KEY) {
 
 async function writeSessions(sessions, key = STORAGE_KEY) {
   await chrome.storage.session.set({ [key]: sessions });
+}
+
+/**
+ * -----------------------------------------------------------------------------
+ * Dedicated capture WORKER WINDOW (production bug fix — replaces the
+ * previous per-item `chrome.tabs.create({active: false})` background tab)
+ * -----------------------------------------------------------------------------
+ * Root cause of "capture only works if the admin manually clicks the Shopee
+ * tab": a background tab (`active: false`) inside the admin's own window is
+ * a non-active tab, so Chrome's Page Visibility API reports it as
+ * `document.visibilityState === "hidden"` for as long as it stays
+ * backgrounded — completely independent of the 45s capture budget. Shopee's
+ * own client-side rendering (like most modern SPAs) throttles/defers work
+ * on a hidden page, so the DOM the content script was polling frequently
+ * never finished hydrating, even well within budget. Manually clicking the
+ * tab made it the active tab, which flips visibilityState to "visible" and
+ * lets Shopee render normally — that manual click was standing in for what
+ * this file now does automatically.
+ *
+ * The fix keeps the SAME non-goal (never steal OS focus from the admin's
+ * Cheapskit window) but changes HOW: instead of a background TAB inside the
+ * admin's window, one dedicated, unfocused WINDOW is created
+ * (`chrome.windows.create({focused: false})`) and the Shopee tab is the
+ * (only, therefore ACTIVE) tab INSIDE that separate window. Page Visibility
+ * only cares about active-tab-ness within a tab's own window, not whether
+ * that window itself has OS focus — so the Shopee tab now reports
+ * `visibilityState: "visible"` while the admin's Cheapskit window keeps
+ * real OS focus throughout.
+ *
+ * ONE worker window is created per bulk-queue run and REUSED for every item
+ * in that batch via `chrome.tabs.update(workerTabId, {url})` — never
+ * recreated per item (task: "reuse one worker window/tab"). It is closed
+ * only by handleCaptureQueueComplete (queue finished/cancelled) or the
+ * defensive chrome.tabs.onRemoved/chrome.windows.onRemoved listeners below
+ * — never by a single item's own result/abort (task: "one failed product
+ * should not close the worker window").
+ */
+
+async function readWorkerState() {
+  const stored = await chrome.storage.session.get(WORKER_STORAGE_KEY);
+
+  return stored[WORKER_STORAGE_KEY] ?? null;
+}
+
+async function writeWorkerState(workerState) {
+  await chrome.storage.session.set({ [WORKER_STORAGE_KEY]: workerState });
+}
+
+async function clearWorkerState() {
+  await chrome.storage.session.set({ [WORKER_STORAGE_KEY]: null });
+}
+
+async function windowExists(windowId) {
+  if (typeof windowId !== "number") {
+    return false;
+  }
+
+  try {
+    await chrome.windows.get(windowId);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Restores OS focus to the admin's Cheapskit window — called defensively
+ * after every worker-window create/reuse, in case Chrome or the OS window
+ * manager ever focuses the worker window despite `focused: false` (task:
+ * "if Chrome ever steals focus, restore it"). A harmless no-op call when
+ * focus was never actually stolen.
+ */
+async function restoreAdminFocus(adminWindowId) {
+  try {
+    await chrome.windows.update(adminWindowId, { focused: true });
+  } catch {
+    // The admin window may have been closed — nothing further to do here;
+    // chrome.tabs.onRemoved (below) is what handles that case.
+  }
+}
+
+/**
+ * Returns `{ workerWindowId, workerTabId, adminWindowId }` for the ONE
+ * worker window covering this whole batch — reusing an existing one
+ * (navigating its single tab to `affiliateUrl`) if it's still open, or
+ * creating a fresh one otherwise. Never creates a second worker window
+ * while one is already alive.
+ */
+async function getOrCreateWorkerTab(affiliateUrl, adminTabId) {
+  const existing = await readWorkerState();
+
+  if (existing && (await windowExists(existing.workerWindowId))) {
+    await chrome.tabs.update(existing.workerTabId, { url: affiliateUrl });
+    await restoreAdminFocus(existing.adminWindowId);
+    logStage(null, "WORKER_WINDOW_REUSED", "windowId=" + existing.workerWindowId);
+
+    return existing;
+  }
+
+  const adminTab = await chrome.tabs.get(adminTabId);
+  const adminWindowId = adminTab.windowId;
+
+  const createdWindow = await chrome.windows.create({ url: affiliateUrl, focused: false, type: "normal" });
+  const workerTabId = createdWindow.tabs && createdWindow.tabs[0] ? createdWindow.tabs[0].id : null;
+
+  await restoreAdminFocus(adminWindowId);
+  logStage(null, "WORKER_WINDOW_CREATED", "windowId=" + createdWindow.id);
+
+  const workerState = { workerWindowId: createdWindow.id, workerTabId, adminWindowId, adminTabId };
+
+  await writeWorkerState(workerState);
+
+  return workerState;
+}
+
+/** Best-effort — a manual close by the admin, or a race with cleanup, is never an error. */
+async function closeWorkerWindow(workerWindowId) {
+  if (typeof workerWindowId !== "number") {
+    return;
+  }
+
+  try {
+    await chrome.windows.remove(workerWindowId);
+    logStage(null, "WORKER_WINDOW_CLOSED", "windowId=" + workerWindowId);
+  } catch {
+    // Already closed — nothing further to do.
+  }
 }
 
 /**
@@ -98,15 +228,18 @@ export async function handleCaptureStart(message, sender, sendResponse) {
   await writeSessions(sessions);
   console.log(LOG_PREFIX, "session_saved");
 
-  // `active: false` — queue/bulk processing (and any capture in general)
-  // must never steal focus from the admin's own tab; the admin stays on
-  // Cheapskit the whole time. See handleCaptureResult/handleCaptureAbort
-  // below for the matching tab CLOSE, which never existed before this.
-  const tab = await chrome.tabs.create({ url: affiliateUrl, active: false });
-  console.log(LOG_PREFIX, "shopee_tab_created", "tabId=" + tab.id);
-  logStage(captureId, "TAB_CREATED", "tabId=" + tab.id);
+  // Dedicated worker WINDOW, reused across the whole batch — never a
+  // background TAB inside the admin's own window (see getOrCreateWorkerTab's
+  // own doc for why: that's the confirmed root cause of captures only
+  // working after a manual click). The worker window itself never steals OS
+  // focus from the admin; the Shopee tab is simply the (only, active) tab
+  // inside its own separate window.
+  const worker = await getOrCreateWorkerTab(affiliateUrl, adminTabId);
 
-  sessions = attachShopeeTabId(await readSessions(), captureId, tab.id);
+  console.log(LOG_PREFIX, "shopee_tab_ready", "tabId=" + worker.workerTabId);
+  logStage(captureId, "TAB_CREATED", "tabId=" + worker.workerTabId);
+
+  sessions = attachShopeeTabId(await readSessions(), captureId, worker.workerTabId);
   await writeSessions(sessions);
 
   sendResponse({ ok: true });
@@ -139,35 +272,6 @@ export async function handleCaptureQuery(_message, sender, sendResponse) {
   });
 }
 
-/**
- * Best-effort tab close — swallows any error (the tab may already be gone,
- * e.g. the admin closed it manually) so a close failure never blocks
- * delivering the capture result or responding to the caller. Never called
- * with a null/undefined id (both call sites below check first).
- *
- * ONLY ever called from handleCaptureResult (a genuinely terminal
- * CAPTURE_RESULT — see that function's own doc for why every result
- * reaching it is now safe to close on) and handleCaptureAbort (the
- * authoritative deadline has elapsed — task Part 8's "FINAL TIMEOUT/ABORT"
- * allowed-close condition). Never called for a merely PENDING/in-progress
- * capture — decideCaptureTick (capture-session.js) is what stopped
- * reporting DOM_NOT_READY/CAPTURE_INCOMPLETE as premature terminal results
- * in the first place, so there is no third call site that could close a
- * tab too early.
- */
-async function closeShopeeTab(captureId, shopeeTabId) {
-  if (typeof shopeeTabId !== "number") {
-    return;
-  }
-
-  try {
-    await chrome.tabs.remove(shopeeTabId);
-    logStage(captureId, "TAB_CLOSED", "tabId=" + shopeeTabId);
-  } catch {
-    // Already closed, or never fully opened — nothing further to do.
-  }
-}
-
 export async function handleCaptureResult(message, _sender, sendResponse) {
   const { captureId, status, facts } = message;
 
@@ -187,16 +291,13 @@ export async function handleCaptureResult(message, _sender, sendResponse) {
 
   await writeSessions(removeSession(sessions, captureId));
 
-  // Every CAPTURE_RESULT that reaches this handler is, by construction,
-  // genuinely terminal: decideCaptureTick (capture-session.js) only ever
-  // sends one once a real success, a deterministic rejection (identity
-  // mismatch / unsupported page), a confirmed login/security wall, or the
-  // authoritative CAPTURE_OPERATION_TIMEOUT_MS deadline is reached — never
-  // for a merely-not-ready-yet or ambiguous-but-still-retryable read (task
-  // Part 8). So closing the tab here unconditionally is correct, not
-  // premature. Sequential queue processing must never accumulate open tabs.
-  await closeShopeeTab(captureId, session.shopeeTabId);
-
+  // The worker tab is NEVER closed here — it is REUSED for the next queue
+  // item (see getOrCreateWorkerTab) and only ever closed by
+  // handleCaptureQueueComplete once the whole batch is done, or by the
+  // defensive chrome.tabs.onRemoved/chrome.windows.onRemoved listeners
+  // below. One item's terminal result — success or failure — must never
+  // close the worker window while later items remain (task: "one failed
+  // product should not close the worker window").
   try {
     await chrome.tabs.sendMessage(session.adminTabId, { type: "CAPTURE_RESULT", captureId, status, facts });
     sendResponse({ ok: true });
@@ -231,9 +332,29 @@ export async function handleCaptureAbort(message, _sender, sendResponse) {
   }
 
   await writeSessions(removeSession(sessions, captureId));
-  await closeShopeeTab(captureId, session.shopeeTabId);
 
+  // Same non-close rule as handleCaptureResult above — a per-item abort
+  // (deadline elapsed for THIS item) never closes the worker window; the
+  // next queue item simply navigates the same tab to its own URL.
   sendResponse({ ok: true });
+}
+
+/**
+ * Sent once by the admin page's queue controller when a whole batch has
+ * genuinely finished (no items left pending), was explicitly cancelled/
+ * reset, or hit a fatal queue-level error — never per-item (task: "close
+ * worker window on: queue complete, queue cancelled, fatal queue error").
+ * Idempotent: a safe no-op if no worker window exists.
+ */
+export async function handleCaptureQueueComplete(_message, _sender, sendResponse) {
+  const worker = await readWorkerState();
+
+  if (worker) {
+    await closeWorkerWindow(worker.workerWindowId);
+    await clearWorkerState();
+  }
+
+  sendResponse?.({ ok: true });
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -258,8 +379,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       handleCaptureAbort(message, sender, sendResponse);
 
       return true;
+    case "CAPTURE_QUEUE_COMPLETE":
+      handleCaptureQueueComplete(message, sender, sendResponse);
+
+      return true;
     default:
       return false;
+  }
+});
+
+/**
+ * Defensive worker-window cleanup — never the primary cleanup path (that's
+ * handleCaptureQueueComplete, above), just a safety net so a worker window
+ * never survives the admin tab it belongs to, and stale worker state never
+ * survives its own window (task: "close worker window ... admin unload if
+ * safely possible").
+ */
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const worker = await readWorkerState();
+
+  if (worker && worker.adminTabId === tabId) {
+    await closeWorkerWindow(worker.workerWindowId);
+    await clearWorkerState();
+  }
+});
+
+chrome.windows.onRemoved.addListener(async (windowId) => {
+  const worker = await readWorkerState();
+
+  if (worker && worker.workerWindowId === windowId) {
+    await clearWorkerState();
   }
 });
 

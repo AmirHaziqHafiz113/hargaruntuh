@@ -4,12 +4,14 @@ let handleCaptureStart;
 let handleCaptureQuery;
 let handleCaptureResult;
 let handleCaptureAbort;
+let handleCaptureQueueComplete;
 let handleRecheckAlarm;
 let registerRecheckAlarm;
 let chromeMock;
 let sessionStorage;
 let localStorage;
 
+/** Default: the admin tab lives in window 1; the first worker window created gets id 5001 with a single tab id 555. */
 async function loadBackground() {
   vi.resetModules();
 
@@ -35,11 +37,20 @@ async function loadBackground() {
       },
     },
     tabs: {
-      create: vi.fn(async () => ({ id: 999 })),
+      get: vi.fn(async (tabId) => ({ id: tabId, windowId: 1 })),
+      update: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
       sendMessage: vi.fn(async () => undefined),
       query: vi.fn(async () => []),
       onUpdated: { addListener: vi.fn() },
+      onRemoved: { addListener: vi.fn() },
+    },
+    windows: {
+      create: vi.fn(async () => ({ id: 5001, tabs: [{ id: 555 }] })),
+      update: vi.fn(async () => undefined),
+      remove: vi.fn(async () => undefined),
+      get: vi.fn(async () => ({ id: 5001 })),
+      onRemoved: { addListener: vi.fn() },
     },
     runtime: {
       onMessage: { addListener: vi.fn() },
@@ -56,8 +67,15 @@ async function loadBackground() {
 
   const backgroundModule = await import("./background.js");
 
-  ({ handleCaptureStart, handleCaptureQuery, handleCaptureResult, handleCaptureAbort, handleRecheckAlarm, registerRecheckAlarm } =
-    backgroundModule);
+  ({
+    handleCaptureStart,
+    handleCaptureQuery,
+    handleCaptureResult,
+    handleCaptureAbort,
+    handleCaptureQueueComplete,
+    handleRecheckAlarm,
+    registerRecheckAlarm,
+  } = backgroundModule);
 }
 
 beforeEach(async () => {
@@ -73,7 +91,7 @@ function makeSender(tabId) {
 }
 
 describe("handleCaptureStart", () => {
-  it("A: saves the session to storage BEFORE opening the Shopee tab", async () => {
+  it("A: saves the session to storage BEFORE opening the worker window", async () => {
     const sendResponse = vi.fn();
 
     await handleCaptureStart(
@@ -83,14 +101,14 @@ describe("handleCaptureStart", () => {
     );
 
     const setOrder = chromeMock.storage.session.set.mock.invocationCallOrder[0];
-    const createOrder = chromeMock.tabs.create.mock.invocationCallOrder[0];
+    const createOrder = chromeMock.windows.create.mock.invocationCallOrder[0];
 
     expect(setOrder).toBeLessThan(createOrder);
     expect(sendResponse).toHaveBeenCalledWith({ ok: true });
   });
 
-  it("B: associates the resolved Shopee tab id after chrome.tabs.create() resolves", async () => {
-    chromeMock.tabs.create.mockResolvedValueOnce({ id: 555 });
+  it("B: associates the resolved worker tab id after chrome.windows.create() resolves", async () => {
+    chromeMock.windows.create.mockResolvedValueOnce({ id: 5001, tabs: [{ id: 555 }] });
 
     await handleCaptureStart(
       { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
@@ -104,17 +122,18 @@ describe("handleCaptureStart", () => {
     expect(stored.adminTabId).toBe(1);
   });
 
-  it("task11-B: a freshly-opened tab that hasn't reported a result yet is never closed", async () => {
+  it("task11-B: a freshly-opened worker tab that hasn't reported a result yet is never closed", async () => {
     await handleCaptureStart(
       { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
       makeSender(1),
       vi.fn()
     );
 
-    // No CAPTURE_RESULT/CAPTURE_ABORT has arrived — only handleCaptureResult
-    // and handleCaptureAbort ever call chrome.tabs.remove (production bug
-    // fix, task Part 8), and neither has been invoked.
+    // No CAPTURE_RESULT/CAPTURE_ABORT/CAPTURE_QUEUE_COMPLETE has arrived —
+    // only handleCaptureQueueComplete and the defensive onRemoved listeners
+    // ever close the worker window, and none has fired.
     expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
+    expect(chromeMock.windows.remove).not.toHaveBeenCalled();
   });
 
   it("never includes the affiliate URL in the stored session", async () => {
@@ -144,12 +163,12 @@ describe("handleCaptureStart", () => {
     logSpy.mockRestore();
   });
 
-  it("rejects a malformed message without opening a tab", async () => {
+  it("rejects a malformed message without opening a worker window", async () => {
     const sendResponse = vi.fn();
 
     await handleCaptureStart({ captureId: "cap1" }, makeSender(1), sendResponse);
 
-    expect(chromeMock.tabs.create).not.toHaveBeenCalled();
+    expect(chromeMock.windows.create).not.toHaveBeenCalled();
     expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
   });
 
@@ -162,19 +181,23 @@ describe("handleCaptureStart", () => {
       sendResponse
     );
 
-    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: "https://s.shopee.com.my/9zxWtA5oTZ", active: false });
+    expect(chromeMock.windows.create).toHaveBeenCalledWith({
+      url: "https://s.shopee.com.my/9zxWtA5oTZ",
+      focused: false,
+      type: "normal",
+    });
     expect(sendResponse).toHaveBeenCalledWith({ ok: true });
     expect(sessionStorage.cheapskitShopeeCaptures.cap1).toMatchObject({ shopId: null, itemId: null });
   });
 
-  it("F: opens the Shopee tab in the background — never steals focus (task Part A section 5)", async () => {
+  it("F: opens the worker window unfocused — never steals OS focus from the admin (task Part A section 5)", async () => {
     await handleCaptureStart(
       { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
       makeSender(1),
       vi.fn()
     );
 
-    expect(chromeMock.tabs.create).toHaveBeenCalledWith(expect.objectContaining({ active: false }));
+    expect(chromeMock.windows.create).toHaveBeenCalledWith(expect.objectContaining({ focused: false }));
   });
 
   it("rejects a mixed-identity start — one of shopId/itemId present, the other missing", async () => {
@@ -186,14 +209,84 @@ describe("handleCaptureStart", () => {
       sendResponse
     );
 
-    expect(chromeMock.tabs.create).not.toHaveBeenCalled();
+    expect(chromeMock.windows.create).not.toHaveBeenCalled();
     expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  });
+});
+
+describe("handleCaptureStart — dedicated worker window (task Issue 1)", () => {
+  it("A: creates ONE dedicated, unfocused worker window (type: normal) for the first item", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
+    expect(chromeMock.windows.create).toHaveBeenCalledWith({
+      url: "https://s.shopee.com.my/abc",
+      focused: false,
+      type: "normal",
+    });
+  });
+
+  it("B: restores focus to the admin's own window right after creating the worker window", async () => {
+    chromeMock.tabs.get.mockResolvedValueOnce({ id: 1, windowId: 42 });
+
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    expect(chromeMock.windows.update).toHaveBeenCalledWith(42, { focused: true });
+  });
+
+  it("C: a second item in the same batch REUSES the existing worker tab (chrome.tabs.update) instead of creating a second window", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/first" },
+      makeSender(1),
+      vi.fn()
+    );
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
+
+    await handleCaptureStart(
+      { captureId: "cap2", shopId: "789", itemId: "012", affiliateUrl: "https://s.shopee.com.my/second" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
+    expect(chromeMock.tabs.update).toHaveBeenCalledWith(555, { url: "https://s.shopee.com.my/second" });
+    expect(sessionStorage.cheapskitShopeeCaptures.cap2.shopeeTabId).toBe(555);
+  });
+
+  it("D: if the worker window was closed externally, the next item creates a FRESH worker window rather than reusing the stale one", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/first" },
+      makeSender(1),
+      vi.fn()
+    );
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
+
+    // The stored worker window (id 5001) no longer exists.
+    chromeMock.windows.get.mockRejectedValueOnce(new Error("No window with id: 5001"));
+    chromeMock.windows.create.mockResolvedValueOnce({ id: 6002, tabs: [{ id: 666 }] });
+
+    await handleCaptureStart(
+      { captureId: "cap2", shopId: "789", itemId: "012", affiliateUrl: "https://s.shopee.com.my/second" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    expect(chromeMock.windows.create).toHaveBeenCalledTimes(2);
+    expect(sessionStorage.cheapskitShopeeCaptures.cap2.shopeeTabId).toBe(666);
   });
 });
 
 describe("handleCaptureQuery", () => {
   it("C: an intermediate redirect hop (a second query for the same tab) does not destroy the capture session — createdAt stays identical across queries", async () => {
-    chromeMock.tabs.create.mockResolvedValueOnce({ id: 777 });
+    chromeMock.windows.create.mockResolvedValueOnce({ id: 5001, tabs: [{ id: 777 }] });
 
     await handleCaptureStart({ captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" }, makeSender(1), vi.fn());
 
@@ -223,7 +316,7 @@ describe("handleCaptureQuery", () => {
 
 describe("handleCaptureResult", () => {
   async function startSession(captureId, shopeeTabId, adminTabId) {
-    chromeMock.tabs.create.mockResolvedValueOnce({ id: shopeeTabId });
+    chromeMock.windows.create.mockResolvedValueOnce({ id: 5001, tabs: [{ id: shopeeTabId }] });
     await handleCaptureStart({ captureId, shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" }, makeSender(adminTabId), vi.fn());
   }
 
@@ -272,47 +365,39 @@ describe("handleCaptureResult", () => {
     expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
   });
 
-  it("task-G: closes the Shopee tab after a successful result", async () => {
+  it("E: does NOT close the worker window/tab after a successful result — it's reused by the next queue item", async () => {
     await startSession("cap1", 777, 1);
 
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), vi.fn());
 
-    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(777);
+    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
+    expect(chromeMock.windows.remove).not.toHaveBeenCalled();
   });
 
-  it("task-H: closes the Shopee tab after a rejection/failure result too", async () => {
+  it("F: does NOT close the worker window/tab after a rejection/failure result either — task 'one failed item should not close the worker window'", async () => {
     await startSession("cap1", 777, 1);
 
     await handleCaptureResult({ captureId: "cap1", status: "CAPTURE_UNSUPPORTED_PAGE" }, makeSender(777), vi.fn());
 
-    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(777);
-  });
-
-  it("still delivers the result to the admin tab even if closing the Shopee tab fails", async () => {
-    chromeMock.tabs.remove.mockRejectedValueOnce(new Error("tab already closed"));
-    await startSession("cap1", 777, 1);
-
-    const sendResponse = vi.fn();
-    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), sendResponse);
-
-    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
-    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(1, expect.objectContaining({ type: "CAPTURE_RESULT" }));
+    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
+    expect(chromeMock.windows.remove).not.toHaveBeenCalled();
   });
 });
 
 describe("handleCaptureAbort", () => {
   async function startSession(captureId, shopeeTabId, adminTabId) {
-    chromeMock.tabs.create.mockResolvedValueOnce({ id: shopeeTabId });
+    chromeMock.windows.create.mockResolvedValueOnce({ id: 5001, tabs: [{ id: shopeeTabId }] });
     await handleCaptureStart({ captureId, shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" }, makeSender(adminTabId), vi.fn());
   }
 
-  it("task-H: closes the Shopee tab and removes the session on a page-side timeout abort", async () => {
+  it("G: removes the session on a page-side timeout abort but does NOT close the worker window — the next item just navigates the same tab", async () => {
     await startSession("cap1", 777, 1);
 
     const sendResponse = vi.fn();
     await handleCaptureAbort({ captureId: "cap1" }, makeSender(1), sendResponse);
 
-    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(777);
+    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
+    expect(chromeMock.windows.remove).not.toHaveBeenCalled();
     expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
     expect(sendResponse).toHaveBeenCalledWith({ ok: true });
   });
@@ -335,6 +420,89 @@ describe("handleCaptureAbort", () => {
     const handled = listener({ type: "CAPTURE_ABORT", captureId: "cap1" }, makeSender(1), sendResponse);
 
     expect(handled).toBe(true);
+  });
+});
+
+describe("handleCaptureQueueComplete — worker window cleanup (task Issue 1)", () => {
+  it("H: closes the worker window and clears worker state once the whole batch is done", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const sendResponse = vi.fn();
+
+    await handleCaptureQueueComplete({}, makeSender(1), sendResponse);
+
+    expect(chromeMock.windows.remove).toHaveBeenCalledWith(5001);
+    expect(sessionStorage.cheapskitShopeeWorker).toBeNull();
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it("I: is a safe no-op when no worker window exists", async () => {
+    const sendResponse = vi.fn();
+
+    await handleCaptureQueueComplete({}, makeSender(1), sendResponse);
+
+    expect(chromeMock.windows.remove).not.toHaveBeenCalled();
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it("the runtime message listener routes CAPTURE_QUEUE_COMPLETE to handleCaptureQueueComplete", () => {
+    const [[listener]] = chromeMock.runtime.onMessage.addListener.mock.calls;
+    const sendResponse = vi.fn();
+
+    const handled = listener({ type: "CAPTURE_QUEUE_COMPLETE" }, makeSender(1), sendResponse);
+
+    expect(handled).toBe(true);
+  });
+});
+
+describe("defensive worker-window cleanup listeners (task Issue 1)", () => {
+  it("J: closes the worker window when the admin tab that owns it is closed", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const [[onTabRemoved]] = chromeMock.tabs.onRemoved.addListener.mock.calls;
+
+    await onTabRemoved(1);
+
+    expect(chromeMock.windows.remove).toHaveBeenCalledWith(5001);
+    expect(sessionStorage.cheapskitShopeeWorker).toBeNull();
+  });
+
+  it("closing an unrelated tab never touches the worker window", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const [[onTabRemoved]] = chromeMock.tabs.onRemoved.addListener.mock.calls;
+
+    await onTabRemoved(999999);
+
+    expect(chromeMock.windows.remove).not.toHaveBeenCalled();
+  });
+
+  it("K: clears stale worker state when the worker window itself is closed externally (e.g. manually by the admin)", async () => {
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const [[onWindowRemoved]] = chromeMock.windows.onRemoved.addListener.mock.calls;
+
+    await onWindowRemoved(5001);
+
+    expect(sessionStorage.cheapskitShopeeWorker).toBeNull();
+    // Defensive cleanup only — never re-closes an already-closed window.
+    expect(chromeMock.windows.remove).not.toHaveBeenCalled();
   });
 });
 
@@ -409,7 +577,7 @@ describe("cart-discount capture removed (task Part 1)", () => {
 
     expect(handled).toBe(false);
     expect(sendResponse).not.toHaveBeenCalled();
-    expect(chromeMock.tabs.create).not.toHaveBeenCalled();
+    expect(chromeMock.windows.create).not.toHaveBeenCalled();
   });
 
   it("M: a normal product capture never creates a cart-capture storage session", async () => {

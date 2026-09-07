@@ -112,6 +112,18 @@ export function checkShopeeExtensionReady(): Promise<boolean> {
   });
 }
 
+/**
+ * Tells the extension's dedicated capture worker window (background.js) to
+ * close — sent once per batch, when the queue controller determines the
+ * whole run has genuinely finished, was cancelled, or reset (never
+ * per-item; see shopee-queue-controller.ts's runLoop/reset). A plain,
+ * framework-free function for the same reason checkShopeeExtensionReady is
+ * — callable directly from the controller, no React dependency.
+ */
+export function notifyShopeeQueueComplete(): void {
+  window.postMessage({ source: PAGE_MESSAGE_SOURCE, type: "CHEAPSKIT_SHOPEE_QUEUE_COMPLETE" }, window.location.origin);
+}
+
 export interface CapturedShopeePriceBreakdown {
   originalPrice?: unknown;
   productDiscount?: unknown;

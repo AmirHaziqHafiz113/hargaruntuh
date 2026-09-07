@@ -96,6 +96,18 @@ window.addEventListener("message", (event) => {
     log("capture_abort_forwarded");
 
     chrome.runtime.sendMessage({ type: "CAPTURE_ABORT", captureId });
+
+    return;
+  }
+
+  // The page's bulk queue has genuinely finished (or was cancelled/reset) —
+  // tells background.js to close the dedicated worker window now, rather
+  // than leaving it open indefinitely (task: "close worker window on queue
+  // complete/cancelled").
+  if (data.type === "CHEAPSKIT_SHOPEE_QUEUE_COMPLETE") {
+    log("queue_complete_forwarded");
+
+    chrome.runtime.sendMessage({ type: "CAPTURE_QUEUE_COMPLETE" });
   }
 });
 
