@@ -161,6 +161,38 @@ export interface UpsertManualShopeeDealInput {
   } | null;
 }
 
+/**
+ * Retires a manually-owned Shopee deal that no longer qualifies on
+ * reanalysis (task section 11: "do not leave a stale active public deal").
+ *
+ * Deliberately NOT `src/deals/repository.ts`'s `expireDeal` — that function
+ * refuses any `management_source: 'manual'` row on purpose, to stop the
+ * unrelated automated sweep (`src/deals/evaluate.ts`) from ever touching an
+ * admin-curated deal. That protection doesn't apply here: the admin
+ * re-running Shopee analysis on the same link IS the deliberate manual
+ * decision, exactly like `upsertManualShopeeDeal` above already takes over
+ * a manual row for the same reason. `score`/`reason` are left untouched,
+ * same as `expireDeal` — the row's history of why it once qualified is
+ * worth keeping.
+ */
+export async function expireManualShopeeDeal(dealId: string): Promise<void> {
+  const now = new Date().toISOString();
+
+  const { error } = await supabaseAdmin
+    .from("deals")
+    .update({
+      status: "expired",
+      expires_at: now,
+      last_evaluated_at: now,
+      updated_at: now,
+    })
+    .eq("id", dealId);
+
+  if (error) {
+    fail("manual shopee deal expiry failed", error);
+  }
+}
+
 export interface UpsertManualShopeeDealResult {
   dealId: string;
   alreadyExisted: boolean;

@@ -54,7 +54,13 @@ import { DEFAULT_VARIANT_ID, type NormalizedListing } from "@/ingestion/types";
 import { passesCheapDealFilter, type DealFilterRejectionReason } from "@/watcher/deal-filter";
 import type { DealJudge, DealJudgeInput } from "@/watcher/types";
 
-import { findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal, type UpsertManualShopeeDealInput } from "./deal-write";
+import {
+  expireManualShopeeDeal,
+  findExistingDeal,
+  loadExistingShopeeDealSnapshot,
+  upsertManualShopeeDeal,
+  type UpsertManualShopeeDealInput,
+} from "./deal-write";
 import { extractShopeeProductFacts } from "./extract-product-facts";
 import type { BoundedFetchResult } from "./http";
 import { buildShopeeMarketJudge } from "./market-deal-judge";
@@ -148,6 +154,23 @@ function buildMarketBenchmark(qualification: ShopeeMarketQualification): ShopeeD
   };
 }
 
+/**
+ * A reanalysis that no longer qualifies must not leave a previously-active
+ * manual Shopee deal stale on the public site (task section 11: "do not
+ * leave a stale active public deal" / section 16 duplicate test). Only ever
+ * touches a deal that is BOTH currently `active` AND `manual` — an
+ * already-expired/candidate/automated row is left alone.
+ */
+async function expireIfStaleActiveManualDeal(
+  dealId: string | null | undefined,
+  status: string | null | undefined,
+  managementSource: string | null | undefined
+): Promise<void> {
+  if (dealId && status === "active" && managementSource === "manual") {
+    await expireManualShopeeDeal(dealId);
+  }
+}
+
 function buildComparison(qualification: ShopeeMarketQualification): ShopeeDealComparison | null {
   if (qualification.marketEvidence.status !== "ok") {
     return null;
@@ -183,6 +206,25 @@ export async function runShopeeDealPipeline(
     { fetchMarketObservations: options.fetchMarketObservations }
   );
 
+  // Resolved BEFORE the deterministic filter (rather than only once it
+  // passes) so every outcome below — including the two early rejections
+  // right after this — can look up whether this exact listing already has
+  // a previously-active manual deal to expire (task section 11).
+  const marketplaceIds = await loadMarketplaceIds();
+  const marketplaceId = marketplaceIds.get(SHOPEE_MARKETPLACE_SLUG);
+
+  if (marketplaceId === undefined) {
+    return { status: "RESOLUTION_FAILED", reason: "The Shopee marketplace is not configured in this environment." };
+  }
+
+  // Cheap idempotency/staleness check: tells us whether this listing has
+  // ever been analysed before, and if so what its current deal looks like —
+  // reused both for the ALREADY_EXISTS short-circuit below and for expiring
+  // a stale active deal on any non-qualifying outcome (task section 11: "a
+  // reanalysed listing that no longer qualifies must not leave a stale
+  // active public deal").
+  const snapshot = await loadExistingShopeeDealSnapshot(marketplaceId, facts.itemId, DEFAULT_VARIANT_ID);
+
   const filterResult = passesCheapDealFilter({
     currentPrice,
     referencePrice: qualification.referencePrice,
@@ -190,6 +232,8 @@ export async function runShopeeDealPipeline(
   });
 
   if (!filterResult.passes) {
+    await expireIfStaleActiveManualDeal(snapshot?.dealId, snapshot?.dealStatus, snapshot?.managementSource);
+
     // Distinguish a genuine DATA GAP ("Cheapskit found no Malaysian retail
     // comparison AND Shopee showed no reference price at all") from every
     // other rejection reason. `qualification.evidenceType === null` can
@@ -220,18 +264,6 @@ export async function runShopeeDealPipeline(
   const marketBenchmark = buildMarketBenchmark(qualification);
   const comparison = buildComparison(qualification);
 
-  const marketplaceIds = await loadMarketplaceIds();
-  const marketplaceId = marketplaceIds.get(SHOPEE_MARKETPLACE_SLUG);
-
-  if (marketplaceId === undefined) {
-    return { status: "RESOLUTION_FAILED", reason: "The Shopee marketplace is not configured in this environment." };
-  }
-
-  // Cheap idempotency check: if the SAME facts already produced an active
-  // manual deal, skip re-running AI and re-writing identical rows (task
-  // item C: "Same Shopee product analysed twice -> no duplicate deal").
-  const snapshot = await loadExistingShopeeDealSnapshot(marketplaceId, facts.itemId, DEFAULT_VARIANT_ID);
-
   if (
     snapshot?.dealId &&
     snapshot.dealStatus === "active" &&
@@ -259,6 +291,10 @@ export async function runShopeeDealPipeline(
     externalMerchantId: facts.shopId,
     title: facts.title,
     merchantName: facts.shopName ?? `Shopee Shop ${facts.shopId}`,
+    // Only ever undefined via qualification's own LOW-confidence
+    // short-circuit, which never reaches this point (see market-qualify.ts)
+    // — filterResult.passes guarantees identity.brand is non-null here.
+    brand: qualification.identity.brand ?? undefined,
     currentPrice,
     // Shopee's OWN raw claimed reference price — a marketplace fact,
     // unrelated to which evidence qualified this as a deal above.
@@ -319,6 +355,8 @@ export async function runShopeeDealPipeline(
   }
 
   if (verdict.verdict === "IGNORE") {
+    await expireIfStaleActiveManualDeal(existingDeal?.id, existingDeal?.status, existingDeal?.managementSource);
+
     return {
       status: "IGNORE",
       facts,
@@ -376,6 +414,8 @@ export async function runShopeeDealPipeline(
       ...(comparison ? { comparison } : {}),
     };
   }
+
+  await expireIfStaleActiveManualDeal(existingDeal?.id, existingDeal?.status, existingDeal?.managementSource);
 
   return {
     status: "WATCH",

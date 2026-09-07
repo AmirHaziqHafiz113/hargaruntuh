@@ -114,3 +114,61 @@ describe("getPublicDealsPage — active-only filter", () => {
     expect(builder.eq).toHaveBeenCalledWith("status", "active");
   });
 });
+
+/**
+ * A realistic row for a Shopee-sourced manual deal (management_source
+ * 'manual', see src/shopee/deal-write.ts) — shaped exactly like a
+ * web-crawl deal row from this query's point of view, since both live in
+ * the same `deals` table and go through the same select. Proves task
+ * items F/G/H: this query (which /deals AND /marketplace/[slug] both call)
+ * is marketplace-agnostic, not hard-coded to Senheng/web-crawl sources.
+ */
+const SHOPEE_DEAL_ROW = {
+  id: "deal-shopee-1",
+  score: 85,
+  reference_price: 519,
+  savings_amount: 244.12,
+  discount_percent: 47,
+  detected_at: "2026-02-01T00:00:00Z",
+  is_featured: false,
+  listing: {
+    id: "listing-shopee-1",
+    title: "Razer Barracuda X",
+    image_url: "https://cf.shopee.com.my/file/razer.jpg",
+    current_price: 274.88,
+    marketplace: { name: "Shopee", slug: "shopee" },
+    merchant: { name: "Shopee Shop 123" },
+    product: {
+      id: "product-shopee-1",
+      name: "Razer Barracuda X",
+      slug: "razer-barracuda-x",
+      image_url: null,
+      category: { name: "Electronics", slug: "electronics" },
+    },
+  },
+};
+
+describe("getPublicDealsPage — marketplace filter is generic (task F/G/H)", () => {
+  it("includes an active Shopee-sourced deal with no marketplace filter applied", async () => {
+    fromSpy.mockReturnValue(chain([SHOPEE_DEAL_ROW], 1));
+
+    const result = await getPublicDealsPage({ sort: "newest", page: 1 });
+
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.deals).toHaveLength(1);
+    expect(result.deals[0]).toMatchObject({ marketplaceSlug: "shopee", dealId: "deal-shopee-1" });
+  });
+
+  it("filters on listing.marketplace.slug when marketplaceSlug='shopee' is requested — the same generic filter /marketplace/shopee uses", async () => {
+    const builder = chain([SHOPEE_DEAL_ROW], 1);
+    fromSpy.mockReturnValue(builder);
+
+    const result = await getPublicDealsPage({ sort: "newest", page: 1, marketplaceSlug: "shopee" });
+
+    expect(builder.eq).toHaveBeenCalledWith("listing.marketplace.slug", "shopee");
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.deals[0].marketplaceSlug).toBe("shopee");
+  });
+});

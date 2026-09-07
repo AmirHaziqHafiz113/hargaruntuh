@@ -5,7 +5,7 @@ const { fromSpy } = vi.hoisted(() => ({ fromSpy: vi.fn() }));
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 vi.mock("@/deals/repository", () => ({ findExistingDeal: vi.fn() }));
 
-import { loadExistingShopeeDealSnapshot, upsertManualShopeeDeal } from "./deal-write";
+import { expireManualShopeeDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal } from "./deal-write";
 
 interface Chain {
   select: (...args: unknown[]) => Chain;
@@ -181,5 +181,24 @@ describe("upsertManualShopeeDeal", () => {
 
     expect(result).toEqual({ dealId: "deal-existing", alreadyExisted: true });
     expect(updateChain.updatePayload).toMatchObject({ status: "active", management_source: "manual", score: 85 });
+  });
+});
+
+describe("expireManualShopeeDeal", () => {
+  it("sets status 'expired' and stamps expires_at on a manual deal (unlike expireDeal, which refuses manual rows)", async () => {
+    const updateChain = makeChain({ error: null });
+
+    fromSpy.mockReturnValueOnce(updateChain);
+
+    await expireManualShopeeDeal("deal-1");
+
+    expect(updateChain.updatePayload).toMatchObject({ status: "expired" });
+    expect((updateChain.updatePayload as { expires_at: string }).expires_at).toEqual(expect.any(String));
+  });
+
+  it("throws when the update fails", async () => {
+    fromSpy.mockReturnValueOnce(makeChain({ error: { message: "db down" } }));
+
+    await expect(expireManualShopeeDeal("deal-1")).rejects.toThrow("db down");
   });
 });

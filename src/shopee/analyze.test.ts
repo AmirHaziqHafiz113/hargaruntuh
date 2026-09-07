@@ -6,6 +6,7 @@ const {
   findExistingDeal,
   loadExistingShopeeDealSnapshot,
   upsertManualShopeeDeal,
+  expireManualShopeeDeal,
   buildShopeeMarketJudgeMock,
 } = vi.hoisted(() => ({
   persistNormalizedListingObservation: vi.fn(),
@@ -13,12 +14,18 @@ const {
   findExistingDeal: vi.fn(),
   loadExistingShopeeDealSnapshot: vi.fn(),
   upsertManualShopeeDeal: vi.fn(),
+  expireManualShopeeDeal: vi.fn(),
   buildShopeeMarketJudgeMock: vi.fn(),
 }));
 
 vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation }));
 vi.mock("@/ingestion/repository", () => ({ loadMarketplaceIds }));
-vi.mock("./deal-write", () => ({ findExistingDeal, loadExistingShopeeDealSnapshot, upsertManualShopeeDeal }));
+vi.mock("./deal-write", () => ({
+  findExistingDeal,
+  loadExistingShopeeDealSnapshot,
+  upsertManualShopeeDeal,
+  expireManualShopeeDeal,
+}));
 // analyze.ts's default judge (market-deal-judge.ts) transitively imports the
 // existing-data-provider, which imports the real supabaseAdmin singleton —
 // this throws at module-evaluation time without an env var these tests
@@ -286,6 +293,113 @@ describe("analyzeShopeeAffiliateLink", () => {
 
     expect(result).toMatchObject({ status: "NOT_A_DEAL", reason: "UNAVAILABLE" });
     expect(judge.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("J: reanalysing a listing whose price rose back above threshold expires the previously-active manual deal (NOT_A_DEAL branch)", async () => {
+    loadExistingShopeeDealSnapshot.mockResolvedValue({
+      listingId: LISTING_ID,
+      dealId: DEAL_ID,
+      dealStatus: "active",
+      managementSource: "manual",
+      currentPrice: 100,
+      referencePrice: 150,
+    });
+    const judge = { evaluate: vi.fn() };
+
+    // Price no longer clears the deterministic threshold (RM100 vs RM105) —
+    // NOT_A_DEAL, returned before any listing is (re)persisted.
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 105)),
+      judge,
+    });
+
+    expect(result).toMatchObject({ status: "NOT_A_DEAL" });
+    expect(expireManualShopeeDeal).toHaveBeenCalledWith(DEAL_ID);
+  });
+
+  it("J: reanalysing a listing that now has no credible market evidence expires the previously-active manual deal (MARKET_BENCHMARK_UNAVAILABLE branch)", async () => {
+    loadExistingShopeeDealSnapshot.mockResolvedValue({
+      listingId: LISTING_ID,
+      dealId: DEAL_ID,
+      dealStatus: "active",
+      managementSource: "manual",
+      currentPrice: 296.98,
+      referencePrice: 250,
+    });
+    const judge = { evaluate: vi.fn() };
+    const fetchMarketObservations = vi.fn(async () => ({ observations: [] }));
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(296.98, undefined, "REAIM Air Compressor Engin 30L 1500W")),
+      judge,
+      fetchMarketObservations,
+    });
+
+    expect(result.status).toBe("MARKET_BENCHMARK_UNAVAILABLE");
+    expect(expireManualShopeeDeal).toHaveBeenCalledWith(DEAL_ID);
+  });
+
+  it("J: reanalysing a listing that now scores below the judge's activation threshold (WATCH) expires the previously-active manual deal", async () => {
+    findExistingDeal.mockResolvedValue({ id: DEAL_ID, status: "active", startsAt: "2026-01-01T00:00:00.000Z", managementSource: "manual" });
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "WATCH", score: 40, reason: "Below the activation threshold." }) };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result.status).toBe("WATCH");
+    expect(expireManualShopeeDeal).toHaveBeenCalledWith(DEAL_ID);
+  });
+
+  it("J: reanalysing a listing the judge now says to IGNORE expires the previously-active manual deal", async () => {
+    findExistingDeal.mockResolvedValue({ id: DEAL_ID, status: "active", startsAt: "2026-01-01T00:00:00.000Z", managementSource: "manual" });
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "IGNORE", score: 20, reason: "Trivial saving." }) };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result.status).toBe("IGNORE");
+    expect(expireManualShopeeDeal).toHaveBeenCalledWith(DEAL_ID);
+  });
+
+  it("a first-time analysis that does not qualify never attempts to expire a deal (nothing to expire)", async () => {
+    // Default beforeEach state: loadExistingShopeeDealSnapshot resolves null.
+    const judge = { evaluate: vi.fn() };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 105)),
+      judge,
+    });
+
+    expect(result).toMatchObject({ status: "NOT_A_DEAL" });
+    expect(expireManualShopeeDeal).not.toHaveBeenCalled();
+  });
+
+  it("does not expire an existing AUTOMATED deal on a non-qualifying reanalysis (only manual rows are this flow's to touch)", async () => {
+    findExistingDeal.mockResolvedValue({ id: DEAL_ID, status: "active", startsAt: "2026-01-01T00:00:00.000Z", managementSource: "automated" });
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "IGNORE", score: 20, reason: "Trivial saving." }) };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)),
+      judge,
+    });
+
+    expect(result.status).toBe("IGNORE");
+    expect(expireManualShopeeDeal).not.toHaveBeenCalled();
+  });
+
+  it("preserves the parsed brand on the persisted listing so the canonical product keeps its brand", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+
+    await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150, "Haier 20KG Washer HW20-B12")),
+      judge,
+    });
+
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(expect.objectContaining({ brand: "haier" }));
   });
 });
 
