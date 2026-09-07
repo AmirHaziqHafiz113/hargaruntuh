@@ -69,6 +69,8 @@ export async function fetchAndExtractRetailProduct(params: FetchRetailProductPar
       currency: extraction.price.currency,
       availability: toAvailability(extraction.item.availability),
       capturedAt: new Date().toISOString(),
+      // outcome is never "not_product" here — that case already returned above.
+      pageConfirmation: extraction.confirmation.outcome as "confirmed_product" | "probable_product",
     },
   };
 }

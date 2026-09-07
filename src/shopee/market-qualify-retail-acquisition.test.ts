@@ -19,7 +19,16 @@ import type { RetailCandidate } from "./market/retail-types";
 const REAIM_TITLE = "REAIM Air Compressor Engin 30L 1500W Mini Silent Energy Saving Oil-free";
 
 function candidate(merchant: string, url: string, price: number, title = REAIM_TITLE): RetailCandidate {
-  return { merchant, title, url, currentPrice: price, currency: "MYR", availability: "in_stock", capturedAt: "2026-01-01T00:00:00.000Z" };
+  return {
+    merchant,
+    title,
+    url,
+    currentPrice: price,
+    currency: "MYR",
+    availability: "in_stock",
+    capturedAt: "2026-01-01T00:00:00.000Z",
+    pageConfirmation: "confirmed_product",
+  };
 }
 
 describe("Malaysia Retail Acquisition Engine — end to end via qualifyShopeeDealAgainstMarket", () => {

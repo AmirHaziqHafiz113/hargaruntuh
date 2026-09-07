@@ -18,8 +18,27 @@
  * evidence Cheapskit will show an admin or a reader.
  */
 
-/** Evidence priority, highest first. Never treat a random seller's own "original price" as nationwide Malaysian RRP — that is MARKETPLACE_REFERENCE_PRICE territory (src/shopee/validate-price-breakdown.ts), a completely separate concept from these four. */
-export const MARKET_EVIDENCE_SOURCE_TYPES = ["OFFICIAL_MY_RRP", "AUTHORIZED_RETAILER", "ESTABLISHED_RETAILER", "MARKETPLACE"] as const;
+/**
+ * Evidence priority, highest first. Never treat a random seller's own
+ * "original price" as nationwide Malaysian RRP — that is
+ * MARKETPLACE_REFERENCE_PRICE territory (src/shopee/validate-price-breakdown.ts),
+ * a completely separate concept from these five.
+ *
+ * `VERIFIED_UNKNOWN_RETAILER` is a DELIBERATELY lower-trust tier — a
+ * Brave-discovered domain that isn't already onboarded/known and isn't the
+ * queried brand's own domain, but whose page passed every deterministic
+ * verification check (see brave/unknown-retailer-verification.ts). It
+ * counts toward the retail median (benchmark.ts never excludes it from the
+ * price calculation itself) but is weighted DOWN for confidence purposes —
+ * see benchmark.ts's own doc for exactly how.
+ */
+export const MARKET_EVIDENCE_SOURCE_TYPES = [
+  "OFFICIAL_MY_RRP",
+  "AUTHORIZED_RETAILER",
+  "ESTABLISHED_RETAILER",
+  "MARKETPLACE",
+  "VERIFIED_UNKNOWN_RETAILER",
+] as const;
 export type MarketEvidenceSourceType = (typeof MARKET_EVIDENCE_SOURCE_TYPES)[number];
 
 export type MarketObservationAvailability = "in_stock" | "out_of_stock" | "unknown";

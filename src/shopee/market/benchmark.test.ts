@@ -154,4 +154,76 @@ describe("computeMarketBenchmark", () => {
 
     expect(result.officialRrpUrl).toBe("https://razer.com.my/product");
   });
+
+  describe("VERIFIED_UNKNOWN_RETAILER — trust-weighted confidence", () => {
+    // Test D: three VERIFIED_UNKNOWN_RETAILER observations -> MEDIUM, never HIGH.
+    it("D: three VERIFIED_UNKNOWN_RETAILER observations alone -> MEDIUM, never HIGH, no matter how many", () => {
+      const result = computeMarketBenchmark([
+        observation({ price: 319, sourceType: "VERIFIED_UNKNOWN_RETAILER" }),
+        observation({ price: 329, sourceType: "VERIFIED_UNKNOWN_RETAILER" }),
+        observation({ price: 339, sourceType: "VERIFIED_UNKNOWN_RETAILER" }),
+      ]);
+
+      expect(result.confidence).toBe("MEDIUM");
+      expect(result.confidence).not.toBe("HIGH");
+    });
+
+    it("even five VERIFIED_UNKNOWN_RETAILER observations alone never reach HIGH", () => {
+      const result = computeMarketBenchmark(
+        Array.from({ length: 5 }, (_, i) => observation({ price: 300 + i, sourceType: "VERIFIED_UNKNOWN_RETAILER" }))
+      );
+
+      expect(result.confidence).not.toBe("HIGH");
+    });
+
+    // Test E (task section 8): one KNOWN (-> AUTHORIZED_RETAILER at the conversion step) + one VERIFIED_UNKNOWN_RETAILER -> MEDIUM.
+    it("E: one trusted (AUTHORIZED_RETAILER) + one VERIFIED_UNKNOWN_RETAILER -> MEDIUM", () => {
+      const result = computeMarketBenchmark([
+        observation({ price: 319, sourceType: "AUTHORIZED_RETAILER" }),
+        observation({ price: 329, sourceType: "VERIFIED_UNKNOWN_RETAILER" }),
+      ]);
+
+      expect(result.confidence).toBe("MEDIUM");
+    });
+
+    // Test F: three trusted (KNOWN-derived AUTHORIZED_RETAILER) -> HIGH.
+    it("F: three trusted AUTHORIZED_RETAILER observations -> HIGH", () => {
+      const result = computeMarketBenchmark([
+        observation({ price: 319, sourceType: "AUTHORIZED_RETAILER" }),
+        observation({ price: 329, sourceType: "AUTHORIZED_RETAILER" }),
+        observation({ price: 339, sourceType: "AUTHORIZED_RETAILER" }),
+      ]);
+
+      expect(result.confidence).toBe("HIGH");
+    });
+
+    it("two trusted + two VERIFIED_UNKNOWN_RETAILER still only reaches MEDIUM (trusted count decides HIGH, not total count)", () => {
+      const result = computeMarketBenchmark([
+        observation({ price: 319, sourceType: "AUTHORIZED_RETAILER" }),
+        observation({ price: 329, sourceType: "AUTHORIZED_RETAILER" }),
+        observation({ price: 339, sourceType: "VERIFIED_UNKNOWN_RETAILER" }),
+        observation({ price: 349, sourceType: "VERIFIED_UNKNOWN_RETAILER" }),
+      ]);
+
+      expect(result.confidence).toBe("MEDIUM");
+      expect(result.confidence).not.toBe("HIGH");
+    });
+
+    it("a single VERIFIED_UNKNOWN_RETAILER observation alone is LOW, same as a single trusted one", () => {
+      const result = computeMarketBenchmark([observation({ price: 319, sourceType: "VERIFIED_UNKNOWN_RETAILER" })]);
+
+      expect(result.confidence).toBe("LOW");
+    });
+
+    it("VERIFIED_UNKNOWN_RETAILER prices still contribute to the median/lowest calculation", () => {
+      const result = computeMarketBenchmark([
+        observation({ price: 319, sourceType: "AUTHORIZED_RETAILER" }),
+        observation({ price: 329, sourceType: "VERIFIED_UNKNOWN_RETAILER" }),
+        observation({ price: 339, sourceType: "VERIFIED_UNKNOWN_RETAILER" }),
+      ]);
+
+      expect(result.medianRetailPrice).toBe(329);
+      expect(result.retailerCount).toBe(3);
+    });
+  });
 });

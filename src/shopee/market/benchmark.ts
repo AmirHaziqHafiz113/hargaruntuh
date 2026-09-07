@@ -79,22 +79,46 @@ function excludeOutliers(prices: number[]): number[] {
 }
 
 /**
- * Confidence tiers:
- *   HIGH   — official RRP + >=2 independent retailer prices, OR >=3 credible independent retailer prices.
- *   MEDIUM — 2 credible prices.
- *   LOW    — only 1 independent observation — the source is still shown, but never described as "typical Malaysia price" (task: say "Limited retail evidence" instead).
- *   INSUFFICIENT_EVIDENCE — zero observations; never fabricate a nationwide figure.
+ * Confidence tiers — TRUST-WEIGHTED (credibility-semantics follow-up):
+ * `VERIFIED_UNKNOWN_RETAILER` observations (a Brave-discovered domain that
+ * passed every deterministic verification check but isn't already known/
+ * official — see brave/unknown-retailer-verification.ts) still contribute
+ * to the median/lowest price below, but count for LESS than a trusted
+ * source (OFFICIAL_MY_RRP/AUTHORIZED_RETAILER/ESTABLISHED_RETAILER/
+ * MARKETPLACE — every EXISTING evidence type retains its prior, unchanged
+ * trust weight) when deciding confidence:
+ *
+ *   HIGH   — >=3 trusted retailer prices, OR official RRP + >=2 trusted.
+ *            Never achievable from VERIFIED_UNKNOWN_RETAILER alone, no
+ *            matter how many are gathered.
+ *   MEDIUM — >=2 trusted, OR >=1 trusted + >=1 verified-unknown, OR >=3
+ *            verified-unknown alone (volume substitutes for a single
+ *            trusted anchor, but only past a real threshold).
+ *   LOW    — exactly 1 qualifying observation total (trusted or verified-
+ *            unknown) — the source is still shown, but never described as
+ *            "typical Malaysia price" (task: say "Limited retail evidence"
+ *            instead).
+ *   INSUFFICIENT_EVIDENCE — zero observations; never fabricate a
+ *            nationwide figure.
  */
-function classifyConfidence(retailerCount: number, hasOfficialRrp: boolean): MarketConfidence {
-  if (retailerCount === 0) {
+function classifyConfidence(trustedCount: number, verifiedUnknownCount: number, hasOfficialRrp: boolean): MarketConfidence {
+  if (trustedCount + verifiedUnknownCount === 0) {
     return "INSUFFICIENT_EVIDENCE";
   }
 
-  if (retailerCount >= 3 || (hasOfficialRrp && retailerCount >= 2)) {
+  if (trustedCount >= 3 || (hasOfficialRrp && trustedCount >= 2)) {
     return "HIGH";
   }
 
-  if (retailerCount === 2) {
+  if (trustedCount >= 2) {
+    return "MEDIUM";
+  }
+
+  if (trustedCount >= 1 && verifiedUnknownCount >= 1) {
+    return "MEDIUM";
+  }
+
+  if (verifiedUnknownCount >= 3) {
     return "MEDIUM";
   }
 
@@ -148,7 +172,10 @@ export function computeMarketBenchmark(rawObservations: MarketPriceObservation[]
 
   const keptObservations = retailObservations.filter((observation) => !excludedPrices.has(observation.price));
 
-  const confidence = classifyConfidence(keptObservations.length, officialRrp !== null);
+  const verifiedUnknownCount = keptObservations.filter((observation) => observation.sourceType === "VERIFIED_UNKNOWN_RETAILER").length;
+  const trustedCount = keptObservations.length - verifiedUnknownCount;
+
+  const confidence = classifyConfidence(trustedCount, verifiedUnknownCount, officialRrp !== null);
 
   return {
     status: "ok",

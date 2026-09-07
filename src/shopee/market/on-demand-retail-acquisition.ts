@@ -79,7 +79,14 @@ export interface KnownProductPage {
   url: string;
 }
 
-async function listActiveRetailerSources(): Promise<RetailerSourceRow[]> {
+/**
+ * Exported so retail-benchmark-provider.ts can reuse the SAME "which
+ * retailers has an admin already onboarded" read for its own Brave-result
+ * credibility classification (a domain Cheapskit already vetted via
+ * Retailer Scout is AUTHORIZED_RETAILER, never merely ESTABLISHED_RETAILER)
+ * — never a second, independently-written copy of this query.
+ */
+export async function listActiveRetailerSources(): Promise<RetailerSourceRow[]> {
   try {
     const { data, error } = await supabaseAdmin
       .from("data_sources")
