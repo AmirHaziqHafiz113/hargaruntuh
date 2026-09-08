@@ -249,7 +249,7 @@ describe("decideCaptureTick — cross-item worker-tab race fix (task section 5/1
       identityMismatchFirstSeenAtMs: tick1.identityMismatchFirstSeenAtMs,
     });
 
-    expect(settledOut).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH" });
+    expect(settledOut).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH", actualShopId: "000000", actualItemId: "999999" });
   });
 
   it("never weakens genuine identity protection: a mismatch that started right at the full capture budget is still immediately terminal", () => {
@@ -260,7 +260,7 @@ describe("decideCaptureTick — cross-item worker-tab race fix (task section 5/1
       elapsedMs: CAPTURE_OPERATION_TIMEOUT_MS,
     });
 
-    expect(result).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH" });
+    expect(result).toEqual({ status: "CAPTURE_IDENTITY_MISMATCH", actualShopId: "000000", actualItemId: "999999" });
   });
 
   it("the settle window is strictly shorter than the full capture budget — a genuinely wrong product still fails fast, not after the full 45s", () => {

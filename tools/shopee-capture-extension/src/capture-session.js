@@ -237,7 +237,12 @@ export function decideCaptureTick({
       return { status: "pending", identityMismatchFirstSeenAtMs: firstSeenAtMs, mismatchDiagnostic: "IDENTITY_MISMATCH_RETRY" };
     }
 
-    return { status: "CAPTURE_IDENTITY_MISMATCH" };
+    // Diagnostic only (task section 1: "actualShopId, actualItemId") — the
+    // page's own identity was already extracted above to make this
+    // decision; reporting it back alongside the terminal status lets the
+    // caller compare expected vs. actual without changing how or when the
+    // mismatch is decided.
+    return { status: "CAPTURE_IDENTITY_MISMATCH", actualShopId: identity.shopId, actualItemId: identity.itemId };
   }
 
   if (!identity) {

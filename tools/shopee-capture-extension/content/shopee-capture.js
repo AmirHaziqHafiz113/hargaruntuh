@@ -249,7 +249,17 @@ async function main() {
         logStage(session, decision.status, "attempt=" + pollAttempt);
       }
 
-      chrome.runtime.sendMessage({ type: "CAPTURE_RESULT", captureId: session.captureId, status: decision.status });
+      chrome.runtime.sendMessage({
+        type: "CAPTURE_RESULT",
+        captureId: session.captureId,
+        status: decision.status,
+        // Diagnostic only (task section 1) — only ever populated for
+        // CAPTURE_IDENTITY_MISMATCH (see capture-session.js); undefined for
+        // every other failure status, same as the existing `facts` field
+        // above which is also only present for a successful capture.
+        actualShopId: decision.actualShopId,
+        actualItemId: decision.actualItemId,
+      });
     },
   });
 }

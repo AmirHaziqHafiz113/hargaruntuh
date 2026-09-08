@@ -18,7 +18,23 @@ function nextFreshTabId() {
   return freshTabIdCounter;
 }
 
-/** Default: the admin tab lives in window 1; the first worker window created gets id 5001 with a single (first-item) tab id 555. Subsequent chrome.tabs.create() calls return 556, 557, ... unless a test overrides them. */
+/**
+ * Default: the admin tab lives in window 1; the first worker window created
+ * gets id 5001 with a single (first-item) tab id 555. Subsequent
+ * chrome.tabs.create() calls return 556, 557, ... unless a test overrides
+ * them.
+ *
+ * Placeholder-tab pattern (task section 5): every item's terminal result/
+ * abort IMMEDIATELY swaps its own tab for a neutral `about:blank`
+ * placeholder (a fresh chrome.tabs.create call), and the NEXT item's start
+ * creates its own fresh tab and closes that placeholder. So every item
+ * transition after item 1 consumes TWO chrome.tabs.create() calls' worth of
+ * ids: one for the placeholder left behind by the previous item's
+ * completion, one for the next item's real capture tab. Concretely, with
+ * this default mock, real per-item Shopee tab ids are 555, 557, 559, 561,
+ * ... — the even ids (556, 558, 560, ...) are placeholders, never a real
+ * capture tab.
+ */
 async function loadBackground() {
   vi.resetModules();
 
@@ -46,9 +62,8 @@ async function loadBackground() {
     },
     tabs: {
       get: vi.fn(async (tabId) => ({ id: tabId, windowId: 1 })),
-      // Each fresh capture tab (task Part A: "fresh tab per item") gets a
-      // distinct, monotonically increasing id by default — mirrors real
-      // Chrome, and lets tests assert 3 different tabIds across 3 items.
+      // Each fresh tab (real capture tab OR placeholder) gets a distinct,
+      // monotonically increasing id by default — mirrors real Chrome.
       create: vi.fn(async () => ({ id: nextFreshTabId() })),
       update: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
@@ -142,8 +157,7 @@ describe("handleCaptureStart", () => {
     );
 
     // No CAPTURE_RESULT/CAPTURE_ABORT/CAPTURE_QUEUE_COMPLETE has arrived —
-    // only handleCaptureQueueComplete and the defensive onRemoved listeners
-    // ever close the worker window, and none has fired.
+    // only a terminal result/abort ever retires a tab, and none has fired.
     expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
     expect(chromeMock.windows.remove).not.toHaveBeenCalled();
   });
@@ -270,79 +284,83 @@ describe("handleCaptureStart — dedicated worker window (task Issue 1)", () => 
 
     expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
     expect(chromeMock.tabs.update).not.toHaveBeenCalled();
+    // Tab 556 was consumed by item 1's completion placeholder — item 2's
+    // own real capture tab is the NEXT fresh id, 557.
     expect(chromeMock.tabs.create).toHaveBeenCalledWith({ windowId: 5001, url: "https://s.shopee.com.my/second", active: true });
-    // A genuinely NEW tab id — never the first item's tab id 555.
-    expect(sessionStorage.cheapskitShopeeCaptures.cap2.shopeeTabId).toBe(556);
+    expect(sessionStorage.cheapskitShopeeCaptures.cap2.shopeeTabId).toBe(557);
     expect(sessionStorage.cheapskitShopeeCaptures.cap2.shopeeTabId).not.toBe(555);
   });
 
-  it("closes the PREVIOUS item's tab only AFTER the next item's fresh tab is created — never leaving the worker window with zero tabs", async () => {
+  it("never leaves the worker window with zero tabs across an item transition", async () => {
     await handleCaptureStart(
       { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/first" },
       makeSender(1),
       vi.fn()
     );
+
+    // Item 1 completes — its tab (555) is immediately swapped for a
+    // placeholder (556): a new tab is created BEFORE the old one closes.
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
 
-    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
+    const firstCreateOrder = chromeMock.tabs.create.mock.invocationCallOrder[0];
+    const firstRemoveOrder = chromeMock.tabs.remove.mock.invocationCallOrder[0];
 
+    expect(firstCreateOrder).toBeLessThan(firstRemoveOrder);
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(555);
+
+    // Item 2 starts — its own fresh tab (557) is created BEFORE the
+    // placeholder (556) is closed.
     await handleCaptureStart(
       { captureId: "cap2", shopId: "789", itemId: "012", affiliateUrl: "https://s.shopee.com.my/second" },
       makeSender(1),
       vi.fn()
     );
 
-    const createOrder = chromeMock.tabs.create.mock.invocationCallOrder[0];
-    const removeOrder = chromeMock.tabs.remove.mock.invocationCallOrder[0];
+    const secondCreateOrder = chromeMock.tabs.create.mock.invocationCallOrder[1];
+    const secondRemoveOrder = chromeMock.tabs.remove.mock.invocationCallOrder[1];
 
-    expect(createOrder).toBeLessThan(removeOrder);
-    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(555);
+    expect(secondCreateOrder).toBeLessThan(secondRemoveOrder);
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(556);
   });
 
-  it("3 items in one batch produce 3 completely distinct tabIds, all inside the ONE worker window", async () => {
+  it("3 items in one batch produce 3 completely distinct real capture tabIds, all inside the ONE worker window", async () => {
     await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
 
     await handleCaptureStart({ captureId: "cap2", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b" }, makeSender(1), vi.fn());
-    await handleCaptureResult({ captureId: "cap2", status: "ok", facts: {} }, makeSender(556), vi.fn());
+    await handleCaptureResult({ captureId: "cap2", status: "ok", facts: {} }, makeSender(557), vi.fn());
 
     await handleCaptureStart({ captureId: "cap3", shopId: "3", itemId: "3", affiliateUrl: "https://s.shopee.com.my/c" }, makeSender(1), vi.fn());
 
-    const tabIds = [
-      sessionStorage.cheapskitShopeeCaptures.cap3.shopeeTabId,
-      556,
-      555,
-    ];
+    const tabIds = [555, 557, sessionStorage.cheapskitShopeeCaptures.cap3.shopeeTabId];
 
     expect(new Set(tabIds).size).toBe(3);
+    expect(sessionStorage.cheapskitShopeeCaptures.cap3.shopeeTabId).toBe(559);
     expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
-    expect(chromeMock.tabs.create).toHaveBeenCalledTimes(2);
   });
 
   it("task section 9 (2nd regression test): item 2 times out on a fresh tab, then an automatic retry gets ANOTHER brand-new tab for the SAME affiliate URL — never reuses the timed-out tab", async () => {
     await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
 
-    // Item 2, first attempt: gets tab B (556), then times out (admin's
+    // Item 2, first attempt: gets a fresh tab (557), then times out (admin's
     // RESULT_TIMEOUT_MS backstop fires -> CAPTURE_ABORT).
     await handleCaptureStart({ captureId: "cap2-attempt1", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b" }, makeSender(1), vi.fn());
-    expect(sessionStorage.cheapskitShopeeCaptures["cap2-attempt1"].shopeeTabId).toBe(556);
+    expect(sessionStorage.cheapskitShopeeCaptures["cap2-attempt1"].shopeeTabId).toBe(557);
 
     await handleCaptureAbort({ captureId: "cap2-attempt1" }, makeSender(1), vi.fn());
 
-    // Automatic retry (task section 5/7): a brand-new captureId, same
-    // affiliate URL — must get a THIRD, brand-new tab (never tab B again).
+    // Automatic retry: a brand-new captureId, same affiliate URL — must get
+    // a brand-new tab (never tab 557 again).
     await handleCaptureStart({ captureId: "cap2-attempt2", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b" }, makeSender(1), vi.fn());
 
     const retryTabId = sessionStorage.cheapskitShopeeCaptures["cap2-attempt2"].shopeeTabId;
 
-    expect(retryTabId).toBe(557);
-    expect(retryTabId).not.toBe(556);
+    expect(retryTabId).not.toBe(557);
     expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
-    // Tab B (556) is closed once the retry's fresh tab exists.
-    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(556);
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(557);
 
-    await handleCaptureResult({ captureId: "cap2-attempt2", status: "ok", facts: {} }, makeSender(557), vi.fn());
+    await handleCaptureResult({ captureId: "cap2-attempt2", status: "ok", facts: {} }, makeSender(retryTabId), vi.fn());
 
     expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap2-attempt2");
   });
@@ -451,37 +469,45 @@ describe("handleCaptureResult", () => {
     expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
   });
 
-  it("E: does NOT close the worker window/tab after a successful result — it's reused by the next queue item", async () => {
+  it("E: does NOT close the worker WINDOW after a successful result — it's reused by the next queue item (the item's own TAB is swapped for a placeholder instead, task section 5)", async () => {
     await startSession("cap1", 777, 1);
 
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), vi.fn());
 
-    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
     expect(chromeMock.windows.remove).not.toHaveBeenCalled();
+    // The item's own tab (777) IS closed immediately (placeholder pattern)
+    // — but the worker window itself survives.
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(777);
   });
 
-  it("F: does NOT close the worker window/tab after a rejection/failure result either — task 'one failed item should not close the worker window'", async () => {
+  it("F: does NOT close the worker window after a rejection/failure result either — task 'one failed item should not close the worker window'", async () => {
     await startSession("cap1", 777, 1);
 
     await handleCaptureResult({ captureId: "cap1", status: "CAPTURE_UNSUPPORTED_PAGE" }, makeSender(777), vi.fn());
 
-    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
     expect(chromeMock.windows.remove).not.toHaveBeenCalled();
+  });
+
+  it("task section 5: a failed item's tab is replaced with a neutral about:blank placeholder, not left open and not left as a second live Shopee tab", async () => {
+    await startSession("cap1", 777, 1);
+
+    await handleCaptureResult({ captureId: "cap1", status: "CAPTURE_IDENTITY_MISMATCH" }, makeSender(777), vi.fn());
+
+    const placeholderCall = chromeMock.tabs.create.mock.calls.find((call) => call[0].url === "about:blank");
+
+    expect(placeholderCall).toBeDefined();
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(777);
   });
 });
 
 describe("cross-item worker-tab race fix — strict session boundaries (task section 2/3/10)", () => {
   it("A: item 1's session is fully retired (removed from storage) before item 2's CAPTURE_START is even processed", async () => {
-    // Item 1: start, then terminal result — session removed synchronously
-    // within handleCaptureResult, before the queue's own controller could
-    // ever call CAPTURE_START for item 2 (a later, separate async chain).
     chromeMock.windows.create.mockResolvedValueOnce({ id: 5001, tabs: [{ id: 777 }] });
     await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "queue-1" }, makeSender(1), vi.fn());
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(777), vi.fn());
 
     expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
 
-    // Item 2 starts — a brand new captureId, reusing the same worker tab.
     await handleCaptureStart({ captureId: "cap2", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b", queueItemId: "queue-2" }, makeSender(1), vi.fn());
 
     expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("cap2");
@@ -497,16 +523,12 @@ describe("cross-item worker-tab race fix — strict session boundaries (task sec
 
     chromeMock.tabs.sendMessage.mockClear();
 
-    // A late, stray CAPTURE_RESULT for item 1's captureId arrives (e.g. a
-    // straggling content-script instance) — must be a safe no-op.
     const staleResponse = vi.fn();
 
     await handleCaptureResult({ captureId: "cap1", status: "ok", facts: { title: "Wrong stale product" } }, makeSender(777), staleResponse);
 
     expect(staleResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
-    // Item 2's session is completely untouched.
     expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("cap2");
-    // Nothing was delivered to the admin tab for the stale result.
     expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -547,7 +569,7 @@ describe("cross-item worker-tab race fix — strict session boundaries (task sec
     logSpy.mockRestore();
   });
 
-  it("never logs the affiliate URL or Shopee shopId/itemId in any transition line", async () => {
+  it("never logs the affiliate URL or Shopee shopId/itemId in any TRANSITION line (the new lifecycle diagnostics are the deliberate, documented exception — see next describe block)", async () => {
     const logSpy = vi.spyOn(console, "log");
 
     await handleCaptureStart(
@@ -556,12 +578,303 @@ describe("cross-item worker-tab race fix — strict session boundaries (task sec
       vi.fn()
     );
 
+    const transitionLines = logSpy.mock.calls.filter((call) => call[0] === "[shopee-worker-transition]").map((call) => call.join(" "));
+
+    expect(transitionLines.join("\n")).not.toContain("super-secret-token");
+    expect(transitionLines.join("\n")).not.toContain("super-secret-shop");
+    expect(transitionLines.join("\n")).not.toContain("super-secret-item");
+    logSpy.mockRestore();
+  });
+
+  it("never logs the affiliate URL anywhere, in any log line (lifecycle diagnostics included)", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/super-secret-token", queueItemId: "queue-item-42" },
+      makeSender(1),
+      vi.fn()
+    );
+
     const loggedText = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
 
     expect(loggedText).not.toContain("super-secret-token");
-    expect(loggedText).not.toContain("super-secret-shop");
-    expect(loggedText).not.toContain("super-secret-item");
     logSpy.mockRestore();
+  });
+});
+
+describe("[shopee-capture-lifecycle] diagnostics (task section 1)", () => {
+  function lifecycleLines(logSpy) {
+    return logSpy.mock.calls.filter((call) => call[0] === "[shopee-capture-lifecycle]").map((call) => call[1]);
+  }
+
+  it("logs TAB_CREATED and SESSION_REGISTERED with queueIndex/queueItemId/captureAttempt/captureId/workerWindowId/captureTabId/expectedShopId/expectedItemId on capture start", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "111", itemId: "222", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "queue-item-A" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const lines = lifecycleLines(logSpy);
+    const registered = lines.find((line) => line.includes("event=SESSION_REGISTERED"));
+
+    expect(lines.some((line) => line.includes("event=TAB_CREATED"))).toBe(true);
+    expect(registered).toBeDefined();
+    expect(registered).toContain("queueIndex=0");
+    expect(registered).toContain("captureAttempt=1");
+    expect(registered).toContain("workerWindowId=5001");
+    expect(registered).toContain("captureTabId=555");
+    expect(registered).toContain("expectedShopId=111");
+    expect(registered).toContain("expectedItemId=222");
+
+    logSpy.mockRestore();
+  });
+
+  it("increments captureAttempt for the SAME queueItemId across a retry, and increments queueIndex for a genuinely new queueItemId", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "item-1" }, makeSender(1), vi.fn());
+    await handleCaptureAbort({ captureId: "cap1" }, makeSender(1), vi.fn());
+    logSpy.mockClear();
+
+    await handleCaptureStart({ captureId: "cap1-retry", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "item-1" }, makeSender(1), vi.fn());
+
+    const retryRegistered = lifecycleLines(logSpy).find((line) => line.includes("event=SESSION_REGISTERED"));
+
+    expect(retryRegistered).toContain("queueIndex=0");
+    expect(retryRegistered).toContain("captureAttempt=2");
+
+    logSpy.mockClear();
+    await handleCaptureResult({ captureId: "cap1-retry", status: "ok", facts: {} }, makeSender(sessionStorage.cheapskitShopeeCaptures["cap1-retry"].shopeeTabId), vi.fn());
+    logSpy.mockClear();
+
+    await handleCaptureStart({ captureId: "cap2", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b", queueItemId: "item-2" }, makeSender(1), vi.fn());
+
+    const item2Registered = lifecycleLines(logSpy).find((line) => line.includes("event=SESSION_REGISTERED"));
+
+    expect(item2Registered).toContain("queueIndex=1");
+    expect(item2Registered).toContain("captureAttempt=1");
+
+    logSpy.mockRestore();
+  });
+
+  it("logs CONTENT_CAPTURE_RECEIVED and SESSION_COMPLETED with expected AND actual identity on a genuine result", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart({ captureId: "cap1", shopId: "111", itemId: "222", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
+    logSpy.mockClear();
+
+    await handleCaptureResult(
+      { captureId: "cap1", status: "CAPTURE_IDENTITY_MISMATCH", actualShopId: "999", actualItemId: "888" },
+      makeSender(555),
+      vi.fn()
+    );
+
+    const lines = lifecycleLines(logSpy);
+    const received = lines.find((line) => line.includes("event=CONTENT_CAPTURE_RECEIVED"));
+
+    expect(received).toContain("expectedShopId=111");
+    expect(received).toContain("expectedItemId=222");
+    expect(received).toContain("actualShopId=999");
+    expect(received).toContain("actualItemId=888");
+    expect(lines.some((line) => line.includes("event=SESSION_COMPLETED") && line.includes("outcome=CAPTURE_IDENTITY_MISMATCH"))).toBe(true);
+    expect(lines.some((line) => line.includes("event=SESSION_RETIRED"))).toBe(true);
+
+    logSpy.mockRestore();
+  });
+
+  it("logs TAB_CLOSED whenever a tab is actually removed", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
+    logSpy.mockClear();
+
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), vi.fn());
+
+    const lines = lifecycleLines(logSpy);
+
+    expect(lines.some((line) => line.includes("event=TAB_CLOSED") && line.includes("captureTabId=555"))).toBe(true);
+
+    logSpy.mockRestore();
+  });
+
+  it("never logs the affiliate URL in any lifecycle line", async () => {
+    const logSpy = vi.spyOn(console, "log");
+
+    await handleCaptureStart(
+      { captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/super-secret-token", queueItemId: "item-1" },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const lines = lifecycleLines(logSpy).join("\n");
+
+    expect(lines).not.toContain("super-secret-token");
+    logSpy.mockRestore();
+  });
+});
+
+describe("strict tab/session ownership (task section 3) — sender.tab.id must match, not just captureId", () => {
+  it("a CAPTURE_RESULT whose sender.tab.id does NOT match the session's own shopeeTabId is ignored, even though captureId matches", async () => {
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
+
+    // Session cap1's real tab is 555 — a message claiming to be cap1 but
+    // arriving from some OTHER tab (e.g. a stray/late content-script
+    // instance) must never be trusted.
+    const sendResponse = vi.fn();
+
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: { title: "Wrong tab's product" } }, makeSender(9999), sendResponse);
+
+    expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+    expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
+    // The genuine session is untouched — still retrievable/active.
+    expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("cap1");
+  });
+
+  it("a CAPTURE_ABORT whose sender.tab.id does NOT match the session's own adminTabId is ignored", async () => {
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
+
+    const sendResponse = vi.fn();
+
+    // adminTabId for cap1 is 1 — an abort claiming captureId=cap1 but sent
+    // from some other tab must not retire it.
+    await handleCaptureAbort({ captureId: "cap1" }, makeSender(42), sendResponse);
+
+    expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+    expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("cap1");
+  });
+
+  it("a genuine CAPTURE_RESULT from the exact tab the session was attached to is accepted normally", async () => {
+    await handleCaptureStart({ captureId: "cap1", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a" }, makeSender(1), vi.fn());
+
+    const sendResponse = vi.fn();
+
+    await handleCaptureResult({ captureId: "cap1", status: "ok", facts: {} }, makeSender(555), sendResponse);
+
+    expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("production regression: the exact alternating CAPTURE_IDENTITY_MISMATCH pattern (task section 6)", () => {
+  /** Runs one item's full start -> genuine result lifecycle and returns the tab id its session was attached to. */
+  async function runItem(captureId, queueItemId, shopId, itemId) {
+    await handleCaptureStart(
+      { captureId, shopId, itemId, affiliateUrl: `https://s.shopee.com.my/${captureId}`, queueItemId },
+      makeSender(1),
+      vi.fn()
+    );
+
+    const tabId = sessionStorage.cheapskitShopeeCaptures[captureId].shopeeTabId;
+
+    // The genuine capture result, reported by the exact tab the session was
+    // attached to, with the identity ACTUALLY matching what was expected —
+    // exactly what a correctly-functioning capture looks like.
+    await handleCaptureResult(
+      { captureId, status: "ok", facts: { shopId, itemId, title: `Product ${captureId}` } },
+      makeSender(tabId),
+      vi.fn()
+    );
+
+    return tabId;
+  }
+
+  it("6 products (A-F): 6 unique captureIds, 6 unique Shopee tabIds, every expected identity matches its own capture, 0 alternating failures", async () => {
+    const products = [
+      ["capA", "queue-A", "1001", "2001"],
+      ["capB", "queue-B", "1002", "2002"],
+      ["capC", "queue-C", "1003", "2003"],
+      ["capD", "queue-D", "1004", "2004"],
+      ["capE", "queue-E", "1005", "2005"],
+      ["capF", "queue-F", "1006", "2006"],
+    ];
+
+    const sendMessageCalls = [];
+
+    chromeMock.tabs.sendMessage.mockImplementation(async (tabId, message) => {
+      sendMessageCalls.push(message);
+    });
+
+    const tabIds = [];
+
+    for (const [captureId, queueItemId, shopId, itemId] of products) {
+      tabIds.push(await runItem(captureId, queueItemId, shopId, itemId));
+    }
+
+    expect(new Set(tabIds).size).toBe(6);
+    expect(new Set(products.map(([captureId]) => captureId)).size).toBe(6);
+    expect(sendMessageCalls).toHaveLength(6);
+    expect(sendMessageCalls.every((message) => message.status === "ok")).toBe(true);
+    // None of the 6 real capture tabs collide with any placeholder tab left
+    // behind between items.
+    expect(sessionStorage.cheapskitShopeeCaptures).toEqual({});
+  });
+
+  it("10 sequential products: no odd/even difference — every single item succeeds identically", async () => {
+    const outcomes = [];
+
+    chromeMock.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      outcomes.push(message.status);
+    });
+
+    for (let index = 0; index < 10; index += 1) {
+      await runItem(`cap${index}`, `queue-${index}`, `shop-${index}`, `item-${index}`);
+    }
+
+    expect(outcomes).toEqual(new Array(10).fill("ok"));
+    // No parity-dependent grouping — every outcome is identical regardless
+    // of the item's position in the batch.
+    const evens = outcomes.filter((_status, index) => index % 2 === 0);
+    const odds = outcomes.filter((_status, index) => index % 2 === 1);
+
+    expect(evens).toEqual(new Array(evens.length).fill("ok"));
+    expect(odds).toEqual(new Array(odds.length).fill("ok"));
+  });
+
+  it("a late CAPTURE_RESULT from item A's tab, arriving while item B is already active, is ignored and never affects B", async () => {
+    await handleCaptureStart({ captureId: "capA", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "queue-A" }, makeSender(1), vi.fn());
+    const tabA = sessionStorage.cheapskitShopeeCaptures.capA.shopeeTabId;
+
+    await handleCaptureResult({ captureId: "capA", status: "ok", facts: { shopId: "1", itemId: "1" } }, makeSender(tabA), vi.fn());
+
+    await handleCaptureStart({ captureId: "capB", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b", queueItemId: "queue-B" }, makeSender(1), vi.fn());
+
+    chromeMock.tabs.sendMessage.mockClear();
+
+    // A's tab is long closed and its session long retired — a stray late
+    // message reusing tabA's id (e.g. Chrome recycling a tab id number) or
+    // capA's captureId must never be attributed to B.
+    const lateResponse = vi.fn();
+
+    await handleCaptureResult({ captureId: "capA", status: "ok", facts: { shopId: "1", itemId: "1" } }, makeSender(tabA), lateResponse);
+
+    expect(lateResponse).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+    expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("capB");
+  });
+
+  it("item A's tab cleanup, running after item B's session is already registered, never mutates or retires B's session", async () => {
+    await handleCaptureStart({ captureId: "capA", shopId: "1", itemId: "1", affiliateUrl: "https://s.shopee.com.my/a", queueItemId: "queue-A" }, makeSender(1), vi.fn());
+    const tabA = sessionStorage.cheapskitShopeeCaptures.capA.shopeeTabId;
+
+    await handleCaptureStart({ captureId: "capB", shopId: "2", itemId: "2", affiliateUrl: "https://s.shopee.com.my/b", queueItemId: "queue-B" }, makeSender(1), vi.fn());
+
+    // B now exists WHILE A has not yet been cleaned up (a delayed abort for
+    // A, simulating the useShopeeCapture.ts RESULT_TIMEOUT_MS race window).
+    expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("capA");
+    expect(sessionStorage.cheapskitShopeeCaptures).toHaveProperty("capB");
+
+    const bSessionBefore = { ...sessionStorage.cheapskitShopeeCaptures.capB };
+
+    await handleCaptureAbort({ captureId: "capA" }, makeSender(1), vi.fn());
+
+    // A is gone; B is completely unchanged — the storage lock (task section
+    // 4) guarantees A's cleanup write can never be based on a stale
+    // snapshot that predates B's registration.
+    expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("capA");
+    expect(sessionStorage.cheapskitShopeeCaptures.capB).toEqual(bSessionBefore);
+    expect(tabA).not.toBe(sessionStorage.cheapskitShopeeCaptures.capB.shopeeTabId);
   });
 });
 
@@ -571,13 +884,12 @@ describe("handleCaptureAbort", () => {
     await handleCaptureStart({ captureId, shopId: "123", itemId: "456", affiliateUrl: "https://s.shopee.com.my/abc" }, makeSender(adminTabId), vi.fn());
   }
 
-  it("G: removes the session on a page-side timeout abort but does NOT close the worker window — the next item just navigates the same tab", async () => {
+  it("G: removes the session on a page-side timeout abort but does NOT close the worker window — the next item just gets a fresh tab in the same window", async () => {
     await startSession("cap1", 777, 1);
 
     const sendResponse = vi.fn();
     await handleCaptureAbort({ captureId: "cap1" }, makeSender(1), sendResponse);
 
-    expect(chromeMock.tabs.remove).not.toHaveBeenCalled();
     expect(chromeMock.windows.remove).not.toHaveBeenCalled();
     expect(sessionStorage.cheapskitShopeeCaptures).not.toHaveProperty("cap1");
     expect(sendResponse).toHaveBeenCalledWith({ ok: true });
