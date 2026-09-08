@@ -500,7 +500,16 @@ export interface ShopeeCaptureBridge {
 
 export interface ShopeeQueueControllerDeps {
   analyzeLink: (affiliateUrl: string) => Promise<ShopeeIntakeActionState>;
-  analyzeCaptured: (affiliateUrl: string, facts: CapturedShopeeFacts) => Promise<ShopeeIntakeActionState>;
+  /**
+   * `trustedIdentity` is passed only for a file-imported item's trusted
+   * capture (see processOneItem's trustedFileIdentity branch) — when
+   * present, the server skips its own affiliate-link re-resolution entirely
+   * and verifies the capture directly against this identity instead (task:
+   * "removing affiliate shortlinks from the browser-capture path"). Absent
+   * for every other call (paste-link items), preserving the existing
+   * resolve-and-compare behaviour unchanged.
+   */
+  analyzeCaptured: (affiliateUrl: string, facts: CapturedShopeeFacts, trustedIdentity?: { shopId: string; itemId: string }) => Promise<ShopeeIntakeActionState>;
   /** Extension readiness handshake (production bug fix, task section 2) — resolved BEFORE any queue item is created. */
   checkExtensionReady: () => Promise<boolean>;
   /**
@@ -591,59 +600,37 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
 
     updateItem(item.id, { status: "RESOLVING" });
 
-    const actionState = await deps.analyzeLink(item.affiliateUrl);
-    let finalState: ShopeeIntakeActionState = actionState;
+    // File-import identity hardening — "removing affiliate shortlinks from
+    // the browser-capture path". A file-imported row whose Product Link
+    // resolved to a COMPLETE identity pair (see ShopeeQueueItem's own doc —
+    // expectedShopId/expectedItemId/sourceProductUrl are always set
+    // together, by construction, in buildImportedQueueItems) skips server-
+    // side affiliate-link (Offer Link) resolution ENTIRELY: no
+    // `deps.analyzeLink` call, no `resolveShopeeAffiliateLink` network
+    // request, no shortlink-redirect ambiguity to disagree with anything.
+    // Chrome navigates DIRECTLY to the Product Link (`captureUrl` below) —
+    // the Offer Link (`item.affiliateUrl`) is never used for navigation in
+    // this path, only preserved for storage/CTA (task sections 1/4/6). A
+    // paste-link item, or a file row lacking a usable Product Link, has no
+    // `sourceProductUrl` and falls through to the existing resolve-and-
+    // capture behaviour unchanged (task section 7's fallback) — that `else`
+    // branch below is untouched from before this fix.
+    const trustedFileIdentity =
+      item.sourceProductUrl && item.expectedShopId && item.expectedItemId
+        ? { shopId: item.expectedShopId, itemId: item.expectedItemId }
+        : null;
 
-    if (actionState.status === "result") {
-      const resolvedIdentity = extractIdentity(actionState.result);
+    let finalState: ShopeeIntakeActionState;
 
-      logFileItemEvent(item, queuePosition, "RESOLVED", { resolvedShopId: resolvedIdentity.shopId, resolvedItemId: resolvedIdentity.itemId });
+    if (trustedFileIdentity) {
+      const captureUrl = item.sourceProductUrl as string;
 
-      // Identity-authority fix: the server's OWN resolution of the Offer
-      // Link is ADVISORY only for a file-imported item — production
-      // investigation confirmed this per-request shortlink resolver can
-      // occasionally disagree with the genuinely correct product even when
-      // the affiliate link itself is fine. A disagreement is therefore
-      // never terminal by itself; it is only logged here. The file's own
-      // Product Link identity remains authoritative and is what the
-      // browser capture below is actually verified against
-      // (resolveExpectedIdentity) — THAT is the one real factual check
-      // (task section 3/4): if the affiliate link genuinely lands on the
-      // wrong product, capture-session.js's own identity check still fails
-      // it safely as CAPTURE_IDENTITY_MISMATCH, unchanged from before.
-      const conflict = findIdentityConflict(item, resolvedIdentity);
-
-      if (conflict) {
-        logFileItemEvent(item, queuePosition, "SERVER_RESOLUTION_CONFLICT", {
-          resolvedShopId: conflict.resolvedShopId,
-          resolvedItemId: conflict.resolvedItemId,
-        });
-      }
-    }
-
-    if (actionState.status === "result" && needsBrowserCapture(actionState.result)) {
-      const resolvedIdentity = extractIdentity(actionState.result);
-      // Task section 3/5: a file-imported item's OWN preserved identity
-      // hints (set once at enqueue time, in buildImportedQueueItems, and
-      // never mutated since — see ShopeeQueueItem's own doc) are
-      // authoritative for what THIS capture session expects. Never read
-      // from a previous queue item, a global/pending variable, or a parser
-      // array index — `item` here is the exact object selectNextQueueItem
-      // handed to this call. A paste-link item, which never carries these
-      // hints, falls back to the server-resolved identity exactly as
-      // before — that path is completely unchanged.
-      const expected = resolveExpectedIdentity(item, resolvedIdentity);
-
-      updateItem(item.id, { status: "CAPTURING", shopId: expected.shopId ?? undefined, itemId: expected.itemId ?? undefined });
+      updateItem(item.id, { status: "CAPTURING", shopId: trustedFileIdentity.shopId, itemId: trustedFileIdentity.itemId });
       logFileItemEvent(item, queuePosition, "CAPTURE_STARTED");
 
-      const captured = await runBrowserCapture(() => captureBridge, item.affiliateUrl, expected.shopId, expected.itemId, item.id);
+      const captured = await runBrowserCapture(() => captureBridge, captureUrl, trustedFileIdentity.shopId, trustedFileIdentity.itemId, item.id);
 
-      if (captured.status === "captured") {
-        logFileItemEvent(item, queuePosition, "CAPTURE_MATCHED", { actualShopId: captured.facts.shopId, actualItemId: captured.facts.itemId });
-        updateItem(item.id, { status: "ANALYZING" });
-        finalState = await deps.analyzeCaptured(item.affiliateUrl, captured.facts);
-      } else {
+      if (captured.status !== "captured") {
         if (captured.reason === "CAPTURE_IDENTITY_MISMATCH") {
           logFileItemEvent(item, queuePosition, "CAPTURE_MISMATCH", { actualShopId: captured.actualShopId, actualItemId: captured.actualItemId });
         }
@@ -652,8 +639,69 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
 
         return;
       }
-    } else {
+
+      logFileItemEvent(item, queuePosition, "CAPTURE_MATCHED", { actualShopId: captured.facts.shopId, actualItemId: captured.facts.itemId });
       updateItem(item.id, { status: "ANALYZING" });
+      // Task section 3/6: the Offer Link (item.affiliateUrl) is still what
+      // gets stored as affiliate_url/the public CTA — only the identity
+      // CHECK is trusted-file-identity-only, zero network calls (see
+      // analyzeCapturedShopeeFactsAgainstTrustedIdentity, analyze-captured.ts).
+      finalState = await deps.analyzeCaptured(item.affiliateUrl, captured.facts, trustedFileIdentity);
+    } else {
+      const actionState = await deps.analyzeLink(item.affiliateUrl);
+
+      finalState = actionState;
+
+      if (actionState.status === "result") {
+        const resolvedIdentity = extractIdentity(actionState.result);
+
+        logFileItemEvent(item, queuePosition, "RESOLVED", { resolvedShopId: resolvedIdentity.shopId, resolvedItemId: resolvedIdentity.itemId });
+
+        // Identity-authority fix (kept for the fallback path only — a
+        // genuine file-import row with a usable Product Link never reaches
+        // here any more, see the trusted branch above): the server's OWN
+        // resolution of the Offer Link is ADVISORY only for a file-imported
+        // item, never terminal by itself.
+        const conflict = findIdentityConflict(item, resolvedIdentity);
+
+        if (conflict) {
+          logFileItemEvent(item, queuePosition, "SERVER_RESOLUTION_CONFLICT", {
+            resolvedShopId: conflict.resolvedShopId,
+            resolvedItemId: conflict.resolvedItemId,
+          });
+        }
+      }
+
+      if (actionState.status === "result" && needsBrowserCapture(actionState.result)) {
+        const resolvedIdentity = extractIdentity(actionState.result);
+        // Task section 3/5 (prior fix): a file-imported item's OWN
+        // preserved identity hints, when present, are authoritative for
+        // what THIS capture session expects. A paste-link item, which
+        // never carries these hints, falls back to the server-resolved
+        // identity exactly as before — that path is completely unchanged.
+        const expected = resolveExpectedIdentity(item, resolvedIdentity);
+
+        updateItem(item.id, { status: "CAPTURING", shopId: expected.shopId ?? undefined, itemId: expected.itemId ?? undefined });
+        logFileItemEvent(item, queuePosition, "CAPTURE_STARTED");
+
+        const captured = await runBrowserCapture(() => captureBridge, item.affiliateUrl, expected.shopId, expected.itemId, item.id);
+
+        if (captured.status === "captured") {
+          logFileItemEvent(item, queuePosition, "CAPTURE_MATCHED", { actualShopId: captured.facts.shopId, actualItemId: captured.facts.itemId });
+          updateItem(item.id, { status: "ANALYZING" });
+          finalState = await deps.analyzeCaptured(item.affiliateUrl, captured.facts);
+        } else {
+          if (captured.reason === "CAPTURE_IDENTITY_MISMATCH") {
+            logFileItemEvent(item, queuePosition, "CAPTURE_MISMATCH", { actualShopId: captured.actualShopId, actualItemId: captured.actualItemId });
+          }
+
+          await finishItem(item, classifyCaptureFailure(captured.reason));
+
+          return;
+        }
+      } else {
+        updateItem(item.id, { status: "ANALYZING" });
+      }
     }
 
     if (finalState.status === "error") {

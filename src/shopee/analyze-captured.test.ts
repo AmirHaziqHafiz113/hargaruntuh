@@ -253,129 +253,217 @@ describe("analyzeCapturedShopeeFacts", () => {
     expect(result.status).toBe("NEEDS_PRODUCT_DATA");
     expect(judge.evaluate).not.toHaveBeenCalled();
   });
+});
 
-  describe("Price Breakdown precedence (task Part A)", () => {
-    // The exact production Razer example: Original RM649, Product Discount
-    // -RM556.09, Shop Voucher -RM4.00, Estimated RM88.91 -> the FACTUAL
-    // markdown is RM649 -> RM92.91 (never the voucher-conditional RM88.91).
-    const RAZER_PRICE_BREAKDOWN = {
-      originalPrice: 649,
-      productDiscount: 556.09,
-      shopVoucherDiscount: 4,
-      voucherDiscount: 0,
-      estimatedPrice: 88.91,
-    };
+describe("analyzeCapturedShopeeFacts — trustedIdentity (file-import identity hardening: removing affiliate shortlinks from the browser-capture path)", () => {
+  const TRUSTED_IDENTITY = { shopId: "1782513713", itemId: "42534045317" };
 
-    it("X: a valid Price Breakdown popup contributes secondary 'Shopee-listed reference' metadata (Original Price/Product Discount/voucher), but currentPrice for qualification is ALWAYS the plain captured Shopee price", async () => {
-      const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 95, reason: "Huge genuine markdown." }) };
+  it("matching captured facts against the trusted identity activates a deal WITHOUT any server-side affiliate-link resolution (zero network calls)", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+    const fetcher = vi.fn();
 
-      const result = await analyzeCapturedShopeeFacts(
-        {
-          affiliateUrl: AFFILIATE_URL,
-          capture: { ...VALID_CAPTURE, currentPrice: 92.91, referencePrice: undefined, priceBreakdown: RAZER_PRICE_BREAKDOWN },
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: AFFILIATE_URL, capture: VALID_CAPTURE, trustedIdentity: TRUSTED_IDENTITY },
+      { fetcher, judge }
+    );
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(judge.evaluate).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "STRONG_DEAL", dealId: DEAL_ID, listingId: LISTING_ID });
+    // affiliate_url preserved exactly; product_url falls back to the
+    // captured page's own final URL — there is no server-resolved URL to
+    // prefer instead when the trusted-identity path is used.
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(
+      expect.objectContaining({ affiliateUrl: AFFILIATE_URL, productUrl: VALID_CAPTURE.canonicalUrl })
+    );
+  });
+
+  it("a captured itemId that disagrees with the trusted identity is CAPTURE_IDENTITY_MISMATCH, before any AI call and without any network call", async () => {
+    const judge = { evaluate: vi.fn() };
+    const fetcher = vi.fn();
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: AFFILIATE_URL, capture: { ...VALID_CAPTURE, itemId: "99999999999" }, trustedIdentity: TRUSTED_IDENTITY },
+      { fetcher, judge }
+    );
+
+    expect(result).toMatchObject({ status: "CAPTURE_IDENTITY_MISMATCH" });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
+  });
+
+  it("a captured shopId that disagrees with the trusted identity is also CAPTURE_IDENTITY_MISMATCH — never publishes the wrong product", async () => {
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: AFFILIATE_URL, capture: { ...VALID_CAPTURE, shopId: "000000" }, trustedIdentity: TRUSTED_IDENTITY },
+      { fetcher: vi.fn() }
+    );
+
+    expect(result).toMatchObject({ status: "CAPTURE_IDENTITY_MISMATCH" });
+  });
+
+  it("structurally invalid captured facts report NEEDS_PRODUCT_DATA with the TRUSTED identity echoed back, still without any network call", async () => {
+    const fetcher = vi.fn();
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: AFFILIATE_URL, capture: { ...VALID_CAPTURE, currentPrice: "not-a-number" }, trustedIdentity: TRUSTED_IDENTITY },
+      { fetcher }
+    );
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(result.status).toBe("NEEDS_PRODUCT_DATA");
+
+    if (result.status === "NEEDS_PRODUCT_DATA") {
+      expect(result.shopId).toBe(TRUSTED_IDENTITY.shopId);
+      expect(result.itemId).toBe(TRUSTED_IDENTITY.itemId);
+    }
+  });
+
+  it("a weak discount is still filtered out before any AI call, exactly like the resolve-and-compare path", async () => {
+    const judge = { evaluate: vi.fn() };
+
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: AFFILIATE_URL, capture: { ...VALID_CAPTURE, currentPrice: 100, referencePrice: 105 }, trustedIdentity: TRUSTED_IDENTITY },
+      { fetcher: vi.fn(), judge }
+    );
+
+    expect(result).toMatchObject({ status: "NOT_A_DEAL", reason: "BELOW_THRESHOLD" });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("absent trustedIdentity keeps the existing resolve-and-compare behaviour exactly as before (paste-link mode, unchanged)", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+    const fetcher = fetcherFor(RESOLVED_PRODUCT_URL);
+
+    const result = await analyzeCapturedShopeeFacts({ affiliateUrl: AFFILIATE_URL, capture: VALID_CAPTURE }, { fetcher, judge });
+
+    expect(result).toMatchObject({ status: "STRONG_DEAL" });
+    // The server-side resolution DID run — this is the untouched, existing path.
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(expect.objectContaining({ productUrl: RESOLVED_PRODUCT_URL }));
+  });
+});
+
+describe("Price Breakdown precedence — analyzeCapturedShopeeFacts (task Part A)", () => {
+  // The exact production Razer example: Original RM649, Product Discount
+  // -RM556.09, Shop Voucher -RM4.00, Estimated RM88.91 -> the FACTUAL
+  // markdown is RM649 -> RM92.91 (never the voucher-conditional RM88.91).
+  const RAZER_PRICE_BREAKDOWN = {
+    originalPrice: 649,
+    productDiscount: 556.09,
+    shopVoucherDiscount: 4,
+    voucherDiscount: 0,
+    estimatedPrice: 88.91,
+  };
+
+  it("X: a valid Price Breakdown popup contributes secondary 'Shopee-listed reference' metadata (Original Price/Product Discount/voucher), but currentPrice for qualification is ALWAYS the plain captured Shopee price", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 95, reason: "Huge genuine markdown." }) };
+
+    const result = await analyzeCapturedShopeeFacts(
+      {
+        affiliateUrl: AFFILIATE_URL,
+        capture: { ...VALID_CAPTURE, currentPrice: 92.91, referencePrice: undefined, priceBreakdown: RAZER_PRICE_BREAKDOWN },
+      },
+      { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
+    );
+
+    expect(result.status).toBe("STRONG_DEAL");
+
+    if (result.status !== "STRONG_DEAL") {
+      throw new Error("expected STRONG_DEAL");
+    }
+
+    // currentPrice is the plain captured Shopee price — never overridden
+    // by the popup (task: "STOP trying to make Shopee's Product Discount
+    // / Original Price popup a required source of truth").
+    expect(result.facts.currentPrice).toBe(92.91);
+    // The popup's Original Price becomes the SECONDARY "Shopee-listed
+    // reference" — and, since no market benchmark exists in this test
+    // (supabaseAdmin is stubbed), it is also what the deterministic
+    // filter falls back to qualifying against (RETAILER_REFERENCE).
+    expect(result.facts.referencePrice).toBe(649);
+    expect(result.sellerOriginalPrice).toBe(649);
+    expect(result.sellerProductDiscount).toBe(556.09);
+    expect(result.voucherPrice).toBe(88.91);
+    expect(result.voucherSavings).toBe(4);
+    expect(result.evidenceType).toBe("RETAILER_REFERENCE");
+
+    expect(upsertManualShopeeDeal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        currentPrice: 92.91,
+        referencePrice: 649,
+        evidenceSource: "price_breakdown",
+        sellerProductDiscount: 556.09,
+        voucherPrice: 88.91,
+        voucherSavings: 4,
+      }),
+      null
+    );
+  });
+
+  it("Y: a captured-but-arithmetically-broken Price Breakdown is silently dropped as unusable secondary metadata — never blocks analysis", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 80, reason: "ok" }) };
+
+    const result = await analyzeCapturedShopeeFacts(
+      {
+        affiliateUrl: AFFILIATE_URL,
+        capture: {
+          ...VALID_CAPTURE,
+          priceBreakdown: { originalPrice: 649, productDiscount: 556.09, estimatedPrice: 500 },
         },
-        { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
-      );
+      },
+      { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
+    );
 
-      expect(result.status).toBe("STRONG_DEAL");
+    expect(result.status).toBe("STRONG_DEAL");
 
-      if (result.status !== "STRONG_DEAL") {
-        throw new Error("expected STRONG_DEAL");
-      }
+    if (result.status !== "STRONG_DEAL") {
+      throw new Error("expected STRONG_DEAL");
+    }
 
-      // currentPrice is the plain captured Shopee price — never overridden
-      // by the popup (task: "STOP trying to make Shopee's Product Discount
-      // / Original Price popup a required source of truth").
-      expect(result.facts.currentPrice).toBe(92.91);
-      // The popup's Original Price becomes the SECONDARY "Shopee-listed
-      // reference" — and, since no market benchmark exists in this test
-      // (supabaseAdmin is stubbed), it is also what the deterministic
-      // filter falls back to qualifying against (RETAILER_REFERENCE).
-      expect(result.facts.referencePrice).toBe(649);
-      expect(result.sellerOriginalPrice).toBe(649);
-      expect(result.sellerProductDiscount).toBe(556.09);
-      expect(result.voucherPrice).toBe(88.91);
-      expect(result.voucherSavings).toBe(4);
-      expect(result.evidenceType).toBe("RETAILER_REFERENCE");
+    // Plain captured facts (VALID_CAPTURE: 100/150) drove qualification —
+    // the broken breakdown contributed nothing at all.
+    expect(result.facts.currentPrice).toBe(100);
+    expect(result.facts.referencePrice).toBe(150);
+    expect(result.sellerProductDiscount).toBeUndefined();
+    expect(result.voucherPrice).toBeUndefined();
+    expect(judge.evaluate).toHaveBeenCalledTimes(1);
+  });
 
-      expect(upsertManualShopeeDeal).toHaveBeenCalledWith(
-        expect.objectContaining({
-          currentPrice: 92.91,
-          referencePrice: 649,
-          evidenceSource: "price_breakdown",
-          sellerProductDiscount: 556.09,
-          voucherPrice: 88.91,
-          voucherSavings: 4,
-        }),
-        null
-      );
-    });
+  it("Z: a captured Price Breakdown with no genuine Product Discount is silently dropped as unusable secondary metadata — never blocks analysis", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 80, reason: "ok" }) };
 
-    it("Y: a captured-but-arithmetically-broken Price Breakdown is silently dropped as unusable secondary metadata — never blocks analysis", async () => {
-      const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 80, reason: "ok" }) };
+    const result = await analyzeCapturedShopeeFacts(
+      {
+        affiliateUrl: AFFILIATE_URL,
+        capture: { ...VALID_CAPTURE, priceBreakdown: { originalPrice: 649, productDiscount: 0, voucherDiscount: 20 } },
+      },
+      { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
+    );
 
-      const result = await analyzeCapturedShopeeFacts(
-        {
-          affiliateUrl: AFFILIATE_URL,
-          capture: {
-            ...VALID_CAPTURE,
-            priceBreakdown: { originalPrice: 649, productDiscount: 556.09, estimatedPrice: 500 },
-          },
-        },
-        { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
-      );
+    expect(result.status).toBe("STRONG_DEAL");
 
-      expect(result.status).toBe("STRONG_DEAL");
+    if (result.status !== "STRONG_DEAL") {
+      throw new Error("expected STRONG_DEAL");
+    }
 
-      if (result.status !== "STRONG_DEAL") {
-        throw new Error("expected STRONG_DEAL");
-      }
+    expect(result.facts.currentPrice).toBe(100);
+    expect(result.sellerProductDiscount).toBeUndefined();
+    expect(judge.evaluate).toHaveBeenCalledTimes(1);
+  });
 
-      // Plain captured facts (VALID_CAPTURE: 100/150) drove qualification —
-      // the broken breakdown contributed nothing at all.
-      expect(result.facts.currentPrice).toBe(100);
-      expect(result.facts.referencePrice).toBe(150);
-      expect(result.sellerProductDiscount).toBeUndefined();
-      expect(result.voucherPrice).toBeUndefined();
-      expect(judge.evaluate).toHaveBeenCalledTimes(1);
-    });
+  it("falls back to the plain struck-through price when no Price Breakdown was captured at all (field absent)", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "ok" }) };
 
-    it("Z: a captured Price Breakdown with no genuine Product Discount is silently dropped as unusable secondary metadata — never blocks analysis", async () => {
-      const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 80, reason: "ok" }) };
+    const result = await analyzeCapturedShopeeFacts(
+      { affiliateUrl: AFFILIATE_URL, capture: VALID_CAPTURE },
+      { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
+    );
 
-      const result = await analyzeCapturedShopeeFacts(
-        {
-          affiliateUrl: AFFILIATE_URL,
-          capture: { ...VALID_CAPTURE, priceBreakdown: { originalPrice: 649, productDiscount: 0, voucherDiscount: 20 } },
-        },
-        { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
-      );
-
-      expect(result.status).toBe("STRONG_DEAL");
-
-      if (result.status !== "STRONG_DEAL") {
-        throw new Error("expected STRONG_DEAL");
-      }
-
-      expect(result.facts.currentPrice).toBe(100);
-      expect(result.sellerProductDiscount).toBeUndefined();
-      expect(judge.evaluate).toHaveBeenCalledTimes(1);
-    });
-
-    it("falls back to the plain struck-through price when no Price Breakdown was captured at all (field absent)", async () => {
-      const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "ok" }) };
-
-      const result = await analyzeCapturedShopeeFacts(
-        { affiliateUrl: AFFILIATE_URL, capture: VALID_CAPTURE },
-        { fetcher: fetcherFor(RESOLVED_PRODUCT_URL), judge }
-      );
-
-      expect(result.status).toBe("STRONG_DEAL");
-      expect(upsertManualShopeeDeal).toHaveBeenCalledWith(
-        expect.objectContaining({ currentPrice: 100, referencePrice: 150, evidenceSource: undefined }),
-        null
-      );
-    });
+    expect(result.status).toBe("STRONG_DEAL");
+    expect(upsertManualShopeeDeal).toHaveBeenCalledWith(
+      expect.objectContaining({ currentPrice: 100, referencePrice: 150, evidenceSource: undefined }),
+      null
+    );
   });
 });
 

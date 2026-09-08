@@ -94,7 +94,19 @@ export async function analyzeShopeeLinkForQueueAction(affiliateUrl: string): Pro
  */
 export async function analyzeCapturedShopeeLinkAction(
   affiliateUrl: string,
-  capture: RawCapturedShopeeFacts
+  capture: RawCapturedShopeeFacts,
+  /**
+   * File-import identity hardening (task: "removing affiliate shortlinks
+   * from the browser-capture path") — passed only for a file-imported
+   * item whose Product Link already gave a verified expected identity (see
+   * shopee-queue-controller.ts's `trustedFileIdentity`). When present,
+   * `analyzeCapturedShopeeFacts` skips its own `resolveShopeeAffiliateLink`
+   * re-resolution of the Offer Link entirely (zero network calls) and
+   * verifies the capture directly against this identity instead. Absent
+   * for the single-link intake form and paste-mode queue items, which
+   * fall through to the existing, unchanged resolve-and-compare behaviour.
+   */
+  trustedIdentity?: { shopId: string; itemId: string }
 ): Promise<ShopeeIntakeActionState> {
   await requireAdmin();
 
@@ -111,7 +123,7 @@ export async function analyzeCapturedShopeeLinkAction(
   let result: AnalyzeShopeeLinkResult;
 
   try {
-    result = await analyzeCapturedShopeeFacts({ affiliateUrl: trimmedUrl, capture });
+    result = await analyzeCapturedShopeeFacts({ affiliateUrl: trimmedUrl, capture, trustedIdentity });
   } catch (error) {
     console.error("[admin-shopee] captured-facts analysis threw unexpectedly:", error);
 

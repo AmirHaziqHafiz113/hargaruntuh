@@ -1019,3 +1019,247 @@ describe("createShopeeQueueController — file-import identity hardening end-to-
     expect(controller.getState().items[0].status).toBe("PUBLISHED");
   });
 });
+
+// -----------------------------------------------------------------------------
+// Removing affiliate shortlinks from the browser-capture path — production
+// still showed the exact alternating CAPTURE_IDENTITY_MISMATCH pattern even
+// after prior session/tab/identity-authority fixes, because the browser was
+// still navigating the Offer Link (a shortlink requiring its own redirect
+// resolution) for file-imported items. When a file row already has a direct
+// Product Link, Chrome must navigate THAT instead — no shortlink, no
+// server-side redirect resolution, no ambiguity to disagree with anything.
+// -----------------------------------------------------------------------------
+
+describe("createShopeeQueueController — file-import capture navigates the Product Link directly (task section 10)", () => {
+  function makeCaptureRecorder() {
+    const calls: Array<{ navigationUrl: string; shopId: string | null; itemId: string | null; queueItemId?: string }> = [];
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((navigationUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => {
+        calls.push({ navigationUrl, shopId, itemId, queueItemId });
+        bridge.state = IDLE_CAPTURE_STATE;
+        setTimeout(() => {
+          bridge.state = {
+            phase: "captured",
+            facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: `product-${itemId}`, currentPrice: 100 } as never,
+          };
+        }, 5);
+      }),
+    };
+
+    return { bridge, calls };
+  }
+
+  function rowFor(letter: string): ShopeeQueueSourceRow {
+    return {
+      affiliateUrl: `https://s.shopee.com.my/offer-${letter}`,
+      sourceProductUrl: `https://shopee.com.my/product/shop-${letter}/item-${letter}`,
+      expectedShopId: `shop-${letter}`,
+      expectedItemId: `item-${letter}`,
+    };
+  }
+
+  function makeCapturedAnalyzeDeps(analyzeLink: ShopeeQueueControllerDeps["analyzeLink"]): { deps: ShopeeQueueControllerDeps; analyzeCaptured: ReturnType<typeof vi.fn> } {
+    const analyzeCaptured = vi.fn().mockImplementation((_affiliateUrl: string, facts: unknown, _trustedIdentity?: unknown) =>
+      Promise.resolve({ status: "result", result: { status: "STRONG_DEAL", score: 90, facts } })
+    );
+
+    return { deps: { analyzeLink, analyzeCaptured, checkExtensionReady: vi.fn().mockResolvedValue(true) }, analyzeCaptured };
+  }
+
+  it("A-G: 7 rows, unique Product Link + Offer Link each — capture navigates the Product Link, expected identity comes from it, Offer Link is preserved for storage/CTA only, no server-resolved shortlink identity participates", async () => {
+    const letters = ["A", "B", "C", "D", "E", "F", "G"];
+    // Configured to simulate a WRONG or entirely UNAVAILABLE server
+    // shortlink resolution for rows 2/4/6 (and everything else) — must
+    // never actually be consulted for a trusted file-import row at all.
+    const analyzeLink = vi.fn().mockImplementation((url: string) => {
+      const isWrongRow = url === "https://s.shopee.com.my/offer-B" || url === "https://s.shopee.com.my/offer-D" || url === "https://s.shopee.com.my/offer-F";
+
+      return Promise.resolve(
+        isWrongRow
+          ? { status: "result", result: { status: "NEEDS_PRODUCT_DATA", shopId: "wrong-shop", itemId: "wrong-item" } }
+          : { status: "result", result: { status: "BROWSER_RESOLUTION_REQUIRED" } }
+      );
+    });
+    const { deps, analyzeCaptured } = makeCapturedAnalyzeDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+    const { bridge, calls } = makeCaptureRecorder();
+
+    controller.setCaptureBridge(bridge);
+
+    const rows = letters.map((letter) => rowFor(letter));
+
+    await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 8000);
+
+    // The server shortlink resolver was never even called — zero network
+    // cost, and nothing for it to disagree with (task section 5/9).
+    expect(analyzeLink).not.toHaveBeenCalled();
+
+    for (const letter of letters) {
+      const productLink = `https://shopee.com.my/product/shop-${letter}/item-${letter}`;
+      const offerLink = `https://s.shopee.com.my/offer-${letter}`;
+
+      const captureCall = calls.find((c) => c.navigationUrl === productLink);
+
+      expect(captureCall).toBeDefined();
+      expect(captureCall?.shopId).toBe(`shop-${letter}`);
+      expect(captureCall?.itemId).toBe(`item-${letter}`);
+      // The Offer Link was never used as the navigation URL for this item.
+      expect(calls.some((c) => c.navigationUrl === offerLink)).toBe(false);
+
+      const item = controller.getState().items.find((candidate) => candidate.affiliateUrl === offerLink);
+
+      expect(item?.status).toBe("PUBLISHED");
+      expect(item?.affiliateUrl).toBe(offerLink);
+
+      // The Offer Link (never the Product Link) is what's handed on for
+      // storage/CTA, together with the Product-Link-derived trusted identity.
+      const storageCall = analyzeCaptured.mock.calls.find((args) => args[0] === offerLink);
+
+      expect(storageCall).toBeDefined();
+      expect(storageCall?.[0]).not.toBe(productLink);
+      expect(storageCall?.[2]).toEqual({ shopId: `shop-${letter}`, itemId: `item-${letter}` });
+    }
+  });
+
+  it("retry of row 2 (with a Product Link) reuses the SAME Product Link for capture and the same expected identity — only captureId/tabId are new", async () => {
+    const rows = ["A", "B", "C"].map((letter) => rowFor(letter));
+    const { deps } = makeCapturedAnalyzeDeps(vi.fn());
+    const controller = createShopeeQueueController(deps);
+
+    const calls: Array<{ navigationUrl: string; shopId: string | null; itemId: string | null }> = [];
+    const attemptsByUrl = new Map<string, number>();
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((navigationUrl: string, shopId: string | null, itemId: string | null) => {
+        calls.push({ navigationUrl, shopId, itemId });
+        const attempt = (attemptsByUrl.get(navigationUrl) ?? 0) + 1;
+
+        attemptsByUrl.set(navigationUrl, attempt);
+        bridge.state = IDLE_CAPTURE_STATE;
+
+        setTimeout(() => {
+          bridge.state =
+            navigationUrl === "https://shopee.com.my/product/shop-B/item-B" && attempt === 1
+              ? { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" }
+              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+        }, 5);
+      }),
+    };
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 8000);
+
+    const rowBCalls = calls.filter((c) => c.navigationUrl === "https://shopee.com.my/product/shop-B/item-B");
+
+    expect(rowBCalls).toHaveLength(2);
+    expect(rowBCalls.every((c) => c.shopId === "shop-B" && c.itemId === "item-B")).toBe(true);
+    // Never once navigated to the Offer Link, on the original attempt or the retry.
+    expect(calls.some((c) => c.navigationUrl === "https://s.shopee.com.my/offer-B")).toBe(false);
+
+    const rowBItem = controller.getState().items.find((item) => item.affiliateUrl === "https://s.shopee.com.my/offer-B");
+
+    expect(rowBItem?.status).toBe("PUBLISHED");
+  });
+
+  it("retry of row 4 in a larger batch reuses the SAME Product Link, unaffected by every other row's own processing", async () => {
+    const letters = ["A", "B", "C", "D", "E", "F"];
+    const rows = letters.map((letter) => rowFor(letter));
+    const { deps } = makeCapturedAnalyzeDeps(vi.fn());
+    const controller = createShopeeQueueController(deps);
+
+    const calls: Array<{ navigationUrl: string; shopId: string | null; itemId: string | null }> = [];
+    const attemptsByUrl = new Map<string, number>();
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((navigationUrl: string, shopId: string | null, itemId: string | null) => {
+        calls.push({ navigationUrl, shopId, itemId });
+        const attempt = (attemptsByUrl.get(navigationUrl) ?? 0) + 1;
+
+        attemptsByUrl.set(navigationUrl, attempt);
+        bridge.state = IDLE_CAPTURE_STATE;
+
+        setTimeout(() => {
+          bridge.state =
+            navigationUrl === "https://shopee.com.my/product/shop-D/item-D" && attempt === 1
+              ? { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" }
+              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+        }, 5);
+      }),
+    };
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 8000);
+
+    const rowDCalls = calls.filter((c) => c.navigationUrl === "https://shopee.com.my/product/shop-D/item-D");
+
+    expect(rowDCalls).toHaveLength(2);
+    expect(rowDCalls.every((c) => c.shopId === "shop-D" && c.itemId === "item-D")).toBe(true);
+
+    for (const letter of letters) {
+      const item = controller.getState().items.find((candidate) => candidate.affiliateUrl === `https://s.shopee.com.my/offer-${letter}`);
+
+      expect(item?.status).toBe("PUBLISHED");
+    }
+  });
+
+  it("a file row with NO usable Product Link falls back to the existing Offer-Link resolve-and-capture behaviour, unchanged", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue({ status: "result", result: { status: "NEEDS_PRODUCT_DATA", shopId: "server-shop", itemId: "server-item" } });
+    const { deps } = makeCapturedAnalyzeDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+    const { bridge, calls } = makeCaptureRecorder();
+
+    controller.setCaptureBridge(bridge);
+
+    // A legacy/TXT-style row with no Product Link at all — never carries
+    // expectedShopId/expectedItemId/sourceProductUrl (see import-file-parser.ts's
+    // resolveRow: identity is only ever set when a Product Link resolves).
+    await controller.processImportedRows([{ affiliateUrl: "https://s.shopee.com.my/legacy-offer" }]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    expect(analyzeLink).toHaveBeenCalledWith("https://s.shopee.com.my/legacy-offer");
+    expect(calls[0]?.navigationUrl).toBe("https://s.shopee.com.my/legacy-offer");
+    expect(controller.getState().items[0].status).toBe("PUBLISHED");
+  });
+
+  it("stores the exact Offer Link as the affiliate URL — never the Product Link — and keeps it as the queue item's own affiliateUrl for the public /go CTA", async () => {
+    const { deps, analyzeCaptured } = makeCapturedAnalyzeDeps(vi.fn());
+    const controller = createShopeeQueueController(deps);
+    const { bridge } = makeCaptureRecorder();
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows([rowFor("A")]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    const item = controller.getState().items[0];
+
+    expect(item.affiliateUrl).toBe("https://s.shopee.com.my/offer-A");
+    expect(analyzeCaptured.mock.calls[0][0]).toBe("https://s.shopee.com.my/offer-A");
+  });
+
+  it("file Price never becomes the captured/current price — ShopeeQueueSourceRow carries no price field at all, and the item's currentPrice always comes from the browser capture", async () => {
+    const { deps } = makeCapturedAnalyzeDeps(vi.fn());
+    const controller = createShopeeQueueController(deps);
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((_navigationUrl: string, shopId: string | null, itemId: string | null) => {
+        bridge.state = IDLE_CAPTURE_STATE;
+        setTimeout(() => {
+          // A genuinely captured price, unrelated to anything a CSV "Price"
+          // column might have hinted (which ShopeeQueueSourceRow doesn't
+          // even carry a field for).
+          bridge.state = { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 555.55 } as never };
+        }, 5);
+      }),
+    };
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows([rowFor("A")]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    expect(controller.getState().items[0].currentPrice).toBe(555.55);
+  });
+});
