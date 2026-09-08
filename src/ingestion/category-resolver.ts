@@ -283,3 +283,60 @@ export function resolveCanonicalProductCategory(input: ResolveCanonicalProductCa
 export function categoryNameForSlug(slug: CategorySlug): string {
   return categories.find((category) => category.slug === slug)?.name ?? slug;
 }
+
+// -----------------------------------------------------------------------------
+// Evidence-based classification for an EXISTING, already-persisted product —
+// shared by the full-catalogue reconciliation (category-backfill.ts) and any
+// targeted, batch-scoped reconciliation (e.g. after a Shopee file-import
+// batch) — one definition of "how do we classify a product we already have
+// in the DB," never two.
+// -----------------------------------------------------------------------------
+
+export type ProductEvidenceMatchSource = "product-name" | "brand-name" | "listing-title";
+
+export interface ProductEvidenceInput {
+  name: string;
+  brand?: string | null;
+  /** Each listing's own (often longer, more descriptive Shopee SEO) title — supplementary evidence, tried last. */
+  listingTitles?: string[];
+}
+
+export interface ProductEvidenceMatch {
+  slug: CategorySlug;
+  source: ProductEvidenceMatchSource;
+}
+
+/**
+ * Tries the product's own name first (the canonical, curated title), then a
+ * brand-prefixed variant (occasionally carries a family word the bare name
+ * doesn't — e.g. brand "Toshiba" + name "QLED VIDA TV 75"), then each
+ * listing's own title. First confident match wins; returns null when
+ * nothing does. Brand is NEVER tried alone — only ever concatenated with
+ * the product name, so a bare brand can never become the sole evidence for
+ * a match (task section 4).
+ */
+export function classifyFromProductEvidence(product: ProductEvidenceInput): ProductEvidenceMatch | null {
+  const byName = classifyProductTitleCategory(product.name);
+
+  if (byName) {
+    return { slug: byName, source: "product-name" };
+  }
+
+  if (product.brand) {
+    const byBrandedName = classifyProductTitleCategory(`${product.brand} ${product.name}`);
+
+    if (byBrandedName) {
+      return { slug: byBrandedName, source: "brand-name" };
+    }
+  }
+
+  for (const listingTitle of product.listingTitles ?? []) {
+    const byListingTitle = classifyProductTitleCategory(listingTitle);
+
+    if (byListingTitle) {
+      return { slug: byListingTitle, source: "listing-title" };
+    }
+  }
+
+  return null;
+}

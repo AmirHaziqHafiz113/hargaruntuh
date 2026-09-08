@@ -15,6 +15,7 @@ import { useMemo, useState } from "react";
 import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import { formatPrice } from "@/lib/format";
 
+import { ShopeeFileImportPanel } from "./ShopeeFileImportPanel";
 import { parseQueueInput, useShopeeQueue } from "./useShopeeQueue";
 import type { ShopeeQueueItem, ShopeeQueueItemStatus } from "./useShopeeQueue";
 
@@ -176,6 +177,8 @@ export function ShopeeQueuePanel() {
           ) : null}
         </div>
       </div>
+
+      <ShopeeFileImportPanel processLinks={queue.processLinks} processing={queue.processing} queueItems={queue.items} />
 
       {currentItem ? (
         <div className="rounded-lg border border-line bg-canvas p-3 text-sm">

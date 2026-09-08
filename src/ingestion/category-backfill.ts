@@ -37,14 +37,13 @@ import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
-import { classifyProductTitleCategory, categoryNameForSlug } from "./category-resolver";
+import { categoryNameForSlug, classifyFromProductEvidence, type ProductEvidenceMatchSource } from "./category-resolver";
 import { loadCategoryIds } from "./repository";
-import type { CategorySlug } from "@/types";
 
 /** Bounded per invocation — matches this being a one-time reconciliation utility, not a background job; run it again (safe, idempotent) to cover more if the true count exceeds this. */
 export const CATEGORY_BACKFILL_SCAN_LIMIT = 2000;
 
-export type CategoryBackfillMatchSource = "product-name" | "brand-name" | "listing-title";
+export type CategoryBackfillMatchSource = ProductEvidenceMatchSource;
 
 export interface CategoryBackfillCandidate {
   productId: string;
@@ -74,43 +73,6 @@ interface RawProductRow {
   name: string;
   brand: string | null;
   listings: RawListingRow[] | null;
-}
-
-/**
- * Tries the product's own name first (the canonical, curated title), then a
- * brand-prefixed variant (occasionally carries a family word the bare name
- * doesn't — e.g. brand "Toshiba" + name "QLED VIDA TV 75"), then each
- * listing's own (often longer, more descriptive) title. First confident
- * match wins; returns null when nothing does. Brand is NEVER tried alone —
- * only ever concatenated with the product name, so a bare brand can never
- * become the sole evidence for a match (task section 4/9).
- */
-function classifyFromProductEvidence(
-  product: RawProductRow
-): { slug: CategorySlug; source: CategoryBackfillMatchSource } | null {
-  const byName = classifyProductTitleCategory(product.name);
-
-  if (byName) {
-    return { slug: byName, source: "product-name" };
-  }
-
-  if (product.brand) {
-    const byBrandedName = classifyProductTitleCategory(`${product.brand} ${product.name}`);
-
-    if (byBrandedName) {
-      return { slug: byBrandedName, source: "brand-name" };
-    }
-  }
-
-  for (const listing of product.listings ?? []) {
-    const byListingTitle = classifyProductTitleCategory(listing.title);
-
-    if (byListingTitle) {
-      return { slug: byListingTitle, source: "listing-title" };
-    }
-  }
-
-  return null;
 }
 
 /**
@@ -149,7 +111,11 @@ export async function backfillProductCategories(options: { dryRun: boolean }): P
   const candidates: CategoryBackfillCandidate[] = [];
 
   for (const row of rows) {
-    const match = classifyFromProductEvidence(row);
+    const match = classifyFromProductEvidence({
+      name: row.name,
+      brand: row.brand,
+      listingTitles: (row.listings ?? []).map((listing) => listing.title),
+    });
 
     // Only a slug BOTH the deterministic resolver found AND that actually
     // exists in the live `categories` table counts as sufficient evidence
