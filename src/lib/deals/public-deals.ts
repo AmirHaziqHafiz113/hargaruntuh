@@ -292,7 +292,7 @@ export async function getActiveDealCountsByCategory(): Promise<PublicCategoryDea
  */
 const SORT_COLUMNS: Record<PublicDealFilters["sort"], DealOrder> = {
   trending: { column: "score", ascending: false },
-  "biggest-drop": { column: "discount_percent", ascending: false },
+  "price-drop": { column: "discount_percent", ascending: false },
   "lowest-price": { column: "current_price", ascending: true },
   "highest-price": { column: "current_price", ascending: false },
   newest: { column: "detected_at", ascending: false },

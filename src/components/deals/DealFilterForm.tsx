@@ -10,7 +10,7 @@ import type { PublicDealFilters } from "@/lib/deals/types";
 export function buildSortLabels(dictionary: Dictionary): Record<PublicDealFilters["sort"], string> {
   return {
     trending: dictionary.deals.sortTrending,
-    "biggest-drop": dictionary.deals.sortBiggestDrop,
+    "price-drop": dictionary.deals.sortBiggestDrop,
     "lowest-price": dictionary.deals.sortLowestPrice,
     "highest-price": dictionary.deals.sortHighestPrice,
     newest: dictionary.deals.sortNewest,

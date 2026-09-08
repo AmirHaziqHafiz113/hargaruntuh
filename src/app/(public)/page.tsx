@@ -60,7 +60,10 @@ export default async function HomePage() {
         // fills the Trending grid's desktop row (see TrendingDealsSection's
         // own doc) instead of leaving it visibly short by 2.
         getTrendingDeals(8),
-        getBiggestPriceDrops(),
+        // 8, matching the 4x2 laptop grid every homepage deal section now
+        // uses (task section 1) — the previous default of 6 left the grid
+        // visibly short by 2 cards on desktop.
+        getBiggestPriceDrops(8),
         getLatestDeals(),
         getActiveDealCountsByCategory(),
       ]);

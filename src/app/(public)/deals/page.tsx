@@ -10,7 +10,7 @@ import { MobileFilterSheet } from "@/components/ui/MobileFilterSheet";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
-import { parseDealFilters } from "@/lib/deals/filters";
+import { parseDealFilters, resolveDealCatalogueView } from "@/lib/deals/filters";
 import { getPublicDealsPage } from "@/lib/deals/public-deals";
 import {
   buildOpenGraph,
@@ -24,14 +24,56 @@ const DEALS_TITLE = "All Deals";
 const DEALS_DESCRIPTION = `Every active deal on ${siteConfig.name} — filter by marketplace, category, discount and price.`;
 
 /**
- * Canonical always points at the clean `/deals` route. Any query parameter
- * at all (marketplace/category/discount/price filter, sort, or page) is
- * treated as a non-canonical variant and gets `noindex, follow` — crawlable
- * for navigation, but Google should only ever index the clean landing URL,
- * not every filter/sort/page permutation (see src/lib/seo/metadata.ts).
+ * Metadata for the three named, SEO-meaningful catalogue views (task: "Do
+ * not accidentally canonicalize all sorted catalogue views back to a
+ * misleading homepage URL") — each is genuinely distinct content (a
+ * different ranking of the same active-deal inventory) and gets its OWN
+ * indexable canonical URL, never collapsed into `/deals`'s. "newest" is the
+ * one exception: since it's also this page's own DEFAULT (bare `/deals` ===
+ * `/deals?sort=newest`, see DEFAULT_DEAL_SORT), its canonical stays the
+ * clean `/deals` root rather than a self-referencing `?sort=newest` — one
+ * indexed URL for that content, not two.
+ */
+const CATALOGUE_VIEW_META = {
+  trending: {
+    title: "Trending Deals",
+    description: `The best-scoring active deals on ${siteConfig.name} right now, ranked the same way as the homepage's Trending Deals.`,
+    path: "/deals?sort=trending",
+  },
+  "price-drop": {
+    title: "Biggest Price Drops",
+    description: `Active deals on ${siteConfig.name} with the deepest verified price drops, biggest discount first.`,
+    path: "/deals?sort=price-drop",
+  },
+  newest: {
+    title: "Latest Deals",
+    description: `The newest active deals published on ${siteConfig.name}, newest first.`,
+    path: "/deals",
+  },
+} as const;
+
+/**
+ * Canonical points at the clean `/deals` route for the generic browse
+ * experience (any filter/page param, or an unrecognized sort) — `noindex,
+ * follow` there, same as before. The three named views above are the
+ * exception: each is self-canonical and indexable.
  */
 export async function generateMetadata(props: PageProps<"/deals">): Promise<Metadata> {
   const searchParams = await props.searchParams;
+  const filters = parseDealFilters(searchParams);
+  const view = resolveDealCatalogueView(filters, searchParams);
+
+  if (view !== "default") {
+    const meta = CATALOGUE_VIEW_META[view];
+
+    return {
+      title: meta.title,
+      description: meta.description,
+      alternates: canonicalAlternates(meta.path),
+      openGraph: buildOpenGraph({ title: meta.title, description: meta.description, path: meta.path }),
+      twitter: buildTwitter({ title: meta.title, description: meta.description }),
+    };
+  }
 
   return {
     title: DEALS_TITLE,
@@ -56,6 +98,7 @@ export async function generateMetadata(props: PageProps<"/deals">): Promise<Meta
 export default async function DealsPage(props: PageProps<"/deals">) {
   const rawSearchParams = await props.searchParams;
   const filters = parseDealFilters(rawSearchParams);
+  const view = resolveDealCatalogueView(filters, rawSearchParams);
   const [result, { dictionary, locale }] = await Promise.all([
     getPublicDealsPage(filters),
     getDictionary(),
@@ -70,10 +113,22 @@ export default async function DealsPage(props: PageProps<"/deals">) {
   ].filter((value) => value !== undefined).length;
   const hasActiveFilters = activeFilterCount > 0;
 
+  // Reuses the EXACT same heading/description copy the homepage sections
+  // already show for these same rankings (dictionary.home.*) — never a
+  // second, differently-worded description of the same ranking.
+  const heading =
+    view === "trending"
+      ? { title: dictionary.home.trendingTitle, description: dictionary.home.trendingDescription }
+      : view === "price-drop"
+        ? { title: dictionary.home.priceDropsTitle, description: dictionary.home.priceDropsDescription }
+        : view === "newest"
+          ? { title: dictionary.home.latestDealsTitle, description: dictionary.home.latestDealsDescription }
+          : { title: dictionary.deals.pageTitle, description: undefined };
+
   return (
     <section className="pt-8 pb-16 sm:pt-12">
       <Container>
-        <SectionHeading level="h1" title={dictionary.deals.pageTitle} />
+        <SectionHeading level="h1" title={heading.title} description={heading.description} />
 
         <MobileFilterSheet
           triggerLabel={dictionary.common.filters}

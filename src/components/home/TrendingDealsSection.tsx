@@ -4,6 +4,7 @@ import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
 import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
+import { HOMEPAGE_SECTION_GRID_CLASS, selectHomepageSectionDeals } from "@/lib/deals/homepage-sections";
 import type { PublicDealsResult } from "@/lib/deals/types";
 
 import { DealSectionFallback } from "./DealSectionFallback";
@@ -28,7 +29,7 @@ export function TrendingDealsSection({ result, dictionary, locale }: TrendingDea
           title={dictionary.home.trendingTitle}
           description={dictionary.home.trendingDescription}
           actionLabel={dictionary.home.trendingAction}
-          actionHref="#latest-deals"
+          actionHref="/deals?sort=trending"
         />
 
         {result.status === "error" ? (
@@ -36,16 +37,16 @@ export function TrendingDealsSection({ result, dictionary, locale }: TrendingDea
         ) : result.deals.length === 0 ? (
           <DealSectionFallback tone="empty" message={dictionary.home.emptyDeals(siteConfig.name)} />
         ) : (
-          // Fluid auto-fit grid instead of a fixed grid-cols-N breakpoint
-          // ladder: a short last row (e.g. 6 deals against a 4-wide desktop
-          // row) reflows to fill the row instead of leaving visibly empty
-          // trailing column-tracks. `max-w-80` on each item caps how wide a
-          // card can stretch when there are only one or two deals on a very
-          // wide screen. Scoped to this section only — the other homepage
-          // sections keep their existing fixed grids.
-          <ul className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-3 sm:grid-cols-[repeat(auto-fit,minmax(180px,1fr))] sm:gap-4 md:grid-cols-[repeat(auto-fit,minmax(200px,1fr))] lg:grid-cols-[repeat(auto-fit,minmax(220px,1fr))]">
-            {result.deals.map((deal) => (
-              <li key={deal.dealId} className="flex max-w-80">
+          // Explicit breakpoint grid — never `auto-fit`, which produced
+          // unpredictable column counts (e.g. 3 or 5) at normal laptop
+          // widths instead of a reliable 4x2 (task: "homepage deal sections
+          // must be 4x2 on laptop... do NOT use an auto-fit rule"). At most
+          // 8 deals are ever passed in (see HomePage's own
+          // getTrendingDeals(8) call and this section's own MAX_CARDS
+          // slice), so 4 columns never leaves more than 2 rows.
+          <ul className={HOMEPAGE_SECTION_GRID_CLASS}>
+            {selectHomepageSectionDeals(result.deals).map((deal) => (
+              <li key={deal.dealId} className="flex">
                 <DealCard deal={deal} className="w-full" dictionary={dictionary} locale={locale} />
               </li>
             ))}

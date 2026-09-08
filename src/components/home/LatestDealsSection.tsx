@@ -5,6 +5,7 @@ import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
 import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
+import { HOMEPAGE_SECTION_GRID_CLASS, selectHomepageSectionDeals } from "@/lib/deals/homepage-sections";
 import type { PublicDealsResult } from "@/lib/deals/types";
 
 import { DealSectionFallback } from "./DealSectionFallback";
@@ -36,16 +37,20 @@ export function LatestDealsSection({ result, dictionary, locale }: LatestDealsSe
           <DealSectionFallback tone="empty" message={dictionary.home.emptyDeals(siteConfig.name)} />
         ) : (
           <>
-            <ul className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
-              {result.deals.map((deal) => (
+            <ul className={HOMEPAGE_SECTION_GRID_CLASS}>
+              {selectHomepageSectionDeals(result.deals).map((deal) => (
                 <li key={deal.dealId} className="flex">
                   <DealCard deal={deal} className="w-full" dictionary={dictionary} locale={locale} />
                 </li>
               ))}
             </ul>
 
+            {/* Navigates to the real, paginated newest-first catalogue view
+                — never an endless in-page load, and never a homepage
+                section anchor (task section 3: "must NOT load endlessly
+                inside the homepage"). */}
             <div className="mt-8 flex justify-center">
-              <ButtonLink href="#trending" variant="secondary">
+              <ButtonLink href="/deals?sort=newest" variant="secondary">
                 {dictionary.home.loadMoreDeals}
               </ButtonLink>
             </div>

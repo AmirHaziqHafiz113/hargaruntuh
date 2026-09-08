@@ -45,7 +45,7 @@ export type PublicDealsResult =
 /** Sort modes supported by the /deals browse page. */
 export const DEAL_SORT_MODES = [
   "trending",
-  "biggest-drop",
+  "price-drop",
   "lowest-price",
   "highest-price",
   "newest",
@@ -53,7 +53,8 @@ export const DEAL_SORT_MODES = [
 
 export type DealSortMode = (typeof DEAL_SORT_MODES)[number];
 
-export const DEFAULT_DEAL_SORT: DealSortMode = "trending";
+/** Newest-first by default (`deals.detected_at`) — matches the homepage's own "Load More Deals"/"All Trending"/"All Price Drops" links landing on a specific `sort=`, and gives a first-time visitor to a bare `/deals` the most current inventory rather than an ML-scored ranking. An unrecognized/missing `sort` value always falls back to this (see filters.ts's readSort). */
+export const DEFAULT_DEAL_SORT: DealSortMode = "newest";
 
 /**
  * A fully validated, safe-to-query set of browse filters — the output of

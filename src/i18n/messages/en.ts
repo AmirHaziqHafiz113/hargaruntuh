@@ -339,90 +339,271 @@ export const en: Dictionary = {
 
   terms: {
     pageTitle: "Terms of Use",
-    metaDescription: "The terms that apply to using Cheapskit, in plain language.",
+    metaDescription: "The terms that apply to using Cheapskit — plain-English explanations alongside the legally careful clauses.",
     intro:
-      "These terms cover your use of Cheapskit. This is a practical, MVP-level summary of how the site works, not formal legal advice. By using Cheapskit, you agree to the points below.",
+      "These Terms of Use (\"Terms\") govern your access to and use of Cheapskit (the \"Service\"). By visiting or using Cheapskit, you agree to these Terms. If you do not agree, please do not use the Service. These Terms are written to be genuinely readable, but they are still a legal document — where a plain-English explanation and a more careful legal clause both appear, both apply together.",
     sections: [
       {
-        heading: "What Cheapskit Is",
-        body: "Cheapskit is a deal discovery and price-comparison site covering online stores and marketplaces available in Malaysia. We do not sell, ship or fulfil any product ourselves, and we are not a party to any purchase you make through a link on this site.",
+        heading: "1. Introduction and Acceptance",
+        body: "By accessing or using Cheapskit in any way — browsing deals, setting a price alert, or following a link to a retailer — you accept these Terms, our Privacy Policy and our Affiliate Disclosure, all of which form part of this agreement. If you are using Cheapskit on behalf of an organisation, you confirm you have authority to bind that organisation.",
       },
       {
-        heading: "Affiliate Links",
-        body: "Many links on Cheapskit are affiliate links. Clicking one and completing a purchase may earn Cheapskit a commission from the store or marketplace. This never increases the price you're charged. See our Affiliate Disclosure for more detail.",
+        heading: "2. About Cheapskit",
+        body: "Cheapskit is a deal-discovery and price-comparison service focused on online stores and marketplaces available to shoppers in Malaysia. We surface products, compare prices across sources, and highlight offers that our methodology identifies as genuinely worthwhile.",
       },
       {
-        heading: "Accuracy of Information",
-        body: "Prices, discounts, stock levels and deal scores shown on Cheapskit are based on information available at the time they were last checked, and can change at the store or marketplace at any moment, including after you click through. Always confirm the final price, availability and terms on the retailer's or marketplace's own page before buying.",
+        heading: "3. Eligibility",
+        body: "Cheapskit is intended for general audiences and does not itself sell age-restricted products. If a specific product or retailer requires you to meet an age or legal-capacity requirement, that requirement is set and enforced by the retailer, not by Cheapskit.",
       },
       {
-        heading: "No Warranty",
-        body: "Cheapskit is provided \"as is,\" without warranties of any kind, express or implied, including as to the accuracy, completeness or timeliness of any price, discount or product information shown.",
+        heading: "4. Nature of the Service",
+        body: "Cheapskit is an information and discovery service. We do not operate a marketplace, warehouse, checkout, or payment system of our own. Every purchase you make after visiting Cheapskit is completed entirely on a third-party retailer's or marketplace's own platform, under that platform's own terms.",
       },
       {
-        heading: "Limitation of Liability",
-        body: "To the fullest extent permitted by law, Cheapskit is not liable for any loss or damage arising from your reliance on information shown on this site, or from your dealings with any third-party store or marketplace linked from it.",
+        heading: "5. Deal Discovery and Price-Comparison Methodology",
+        body: "Cheapskit identifies deals using a combination of automated price tracking, independently sourced Malaysia retail price comparisons where available, and — for a subset of listings — AI-assisted analysis that helps judge whether a price movement is commercially meaningful (see Section 16). This methodology is designed to be evidence-based, but it remains an automated best-effort process, not a guarantee of the best possible price anywhere.",
       },
       {
-        heading: "Changes to These Terms",
-        body: "We may update these terms as Cheapskit changes. Continuing to use the site after an update means you accept the revised terms.",
+        heading: "6. Prices, Availability and Timestamps",
+        body: "Every price, discount, stock status and \"deal score\" shown on Cheapskit reflects information as it stood the last time it was checked, and is timestamped accordingly where shown. Prices and availability at a retailer or marketplace can change at any time, including in the moments between our last check and when you actually click through or complete checkout.",
+      },
+      {
+        heading: "7. Retailer and Source Information",
+        body: "Where Cheapskit compares a price against other Malaysian retailers, those comparison figures come from retailer pages we (or our automated tools) have checked and, where shown, link to. We do our best to identify credible, relevant sources, but we do not control, audit or guarantee the accuracy of any third-party retailer's own listing.",
+      },
+      {
+        heading: "8. Marketplace and Seller-Original Prices",
+        body: "Some marketplace listings display a seller-claimed \"original price\" or a percentage discount set by the seller. This is a claim made by that seller or marketplace, not a fact independently verified by Cheapskit, and it is always shown separately from — and must never be confused with — Cheapskit's own independently sourced Malaysia retail price comparison, where one exists for that product.",
+      },
+      {
+        heading: "9. Market Benchmarks and Their Limitations",
+        body: "Where Cheapskit shows a \"typical Malaysia retail price\" or similar market benchmark, it is derived from a limited, automatically gathered set of retailer observations at a point in time, not an exhaustive market survey. A benchmark's stated confidence level reflects how much corroborating evidence was found, and a low-confidence or unavailable benchmark means exactly that — limited evidence, not a confirmed \"no better price exists.\"",
+      },
+      {
+        heading: "10. Affiliate Links and Commissions",
+        body: "Many links on Cheapskit are affiliate links. If you click one and complete a qualifying purchase, the retailer or marketplace may pay Cheapskit a commission, at no additional cost to you. See our Affiliate Disclosure for full detail on how this works and what it does not influence.",
+      },
+      {
+        heading: "11. Cheapskit Is Not the Retailer or Seller",
+        body: "Cheapskit is not the seller, retailer, or marketplace operator for any product shown on the Service, and does not take title to, ship, warrant, or fulfil any product, unless a specific page expressly states otherwise.",
+      },
+      {
+        heading: "12. Your Purchase Is With the Merchant, Not Cheapskit",
+        body: "When you follow a link from Cheapskit and make a purchase, your contract of sale is with the retailer or marketplace merchant, not with Cheapskit. That merchant's own terms of service, refund policy, warranty terms and shipping practices govern your purchase in full. Cheapskit is not a party to that contract and has no ability to process your order, refund, or dispute on the merchant's behalf.",
+      },
+      {
+        heading: "13. No Guarantee of the Lowest Price",
+        body: "Cheapskit aims to surface genuinely good deals using the methodology described above, but we do not claim, and you should not assume, that any price shown is the single lowest price available anywhere for that product at that moment.",
+      },
+      {
+        heading: "14. Accuracy and Availability Disclaimer",
+        body: "While we take reasonable care in how Cheapskit gathers and presents pricing information, the Service and all information on it are provided on an \"as is\" and \"as available\" basis, without any representation or warranty — express, implied or statutory — as to the accuracy, completeness, reliability or currency of any price, discount, availability status, market benchmark, or deal score, except to the extent such a warranty cannot lawfully be excluded.",
+      },
+      {
+        heading: "15. Third-Party Terms, Refunds, Warranties and Shipping",
+        body: "Refunds, returns, product warranties, shipping timelines and customer service for any purchase are entirely governed by the retailer's or marketplace's own policies. Please review those policies on the merchant's own site before purchasing, and direct any post-purchase issue to that merchant, not to Cheapskit.",
+      },
+      {
+        heading: "16. AI-Assisted Analysis and Automated Deal Judgement",
+        body: "For certain listings, Cheapskit uses an AI-assisted process to help judge whether a price change represents a genuinely worthwhile deal, based on the factual pricing data our systems have already gathered. The AI component only ever assesses commercial significance from facts computed deterministically beforehand — it does not independently source prices, and its assessment does not create any additional warranty about accuracy or value.",
+      },
+      {
+        heading: "17. Your Responsibility to Verify the Final Price",
+        body: "You are responsible for reviewing and confirming the actual price, applicable taxes/fees, shipping cost, stock availability, and terms shown by the retailer at checkout before completing any purchase. Cheapskit is not responsible if the price you are ultimately charged differs from what was last shown on our site.",
+      },
+      {
+        heading: "18. Price Alerts",
+        body: "If you set up a price alert, you provide an email address and a target price/product so we can notify you when that condition is met. Price alerts are a best-effort notification feature, not a guarantee that you will be notified before a price changes again, or that the alerted price will still be available when you click through.",
+      },
+      {
+        heading: "19. Acceptable Use",
+        body: "You agree not to misuse Cheapskit — including by attempting to scrape, reverse-engineer, or interfere with the Service beyond normal browsing, by circumventing any access or rate limitation, or by using the Service for any unlawful purpose, including under applicable Malaysian law.",
+      },
+      {
+        heading: "20. Intellectual Property",
+        body: "The Cheapskit name, logo, design, and original content (excluding third-party product images, names and trademarks, which remain the property of their respective owners) belong to Cheapskit or its licensors. You may view and share Cheapskit pages for personal, non-commercial use, but may not reproduce or redistribute the Service's own content at scale without permission.",
+      },
+      {
+        heading: "21. Third-Party Websites",
+        body: "Cheapskit links to third-party retailer and marketplace websites for your convenience. We do not control, endorse, or accept responsibility for the content, security, or practices of any third-party site, and linking to a site does not imply any partnership beyond an affiliate relationship where one exists.",
+      },
+      {
+        heading: "22. Service Modification and Suspension",
+        body: "We may modify, suspend, or discontinue any part of Cheapskit at any time, including a specific feature (such as price alerts), without liability to you for doing so, though we will try to avoid unnecessary disruption.",
+      },
+      {
+        heading: "23. Disclaimer of Warranties",
+        body: "To the fullest extent permitted by applicable law, Cheapskit disclaims all warranties of any kind, whether express, implied or statutory, including implied warranties of merchantability, fitness for a particular purpose, and non-infringement, in each case except where such a disclaimer is not permitted by mandatory law, in which case that mandatory law applies instead.",
+      },
+      {
+        heading: "24. Limitation of Liability",
+        body: "To the fullest extent permitted by applicable law, Cheapskit and its operators will not be liable for any indirect, incidental, special, consequential or punitive damages, or any loss of profit, savings or data, arising from your use of the Service or your reliance on any information shown on it, or from your dealings with any third-party retailer or marketplace. Nothing in these Terms excludes or limits liability that cannot lawfully be excluded or limited under applicable Malaysian law.",
+      },
+      {
+        heading: "25. Indemnity",
+        body: "Where legally appropriate and not otherwise prohibited by applicable law, you agree to hold Cheapskit harmless from claims arising directly from your own breach of these Terms or your misuse of the Service. This section does not require you to indemnify Cheapskit for Cheapskit's own wrongdoing.",
+      },
+      {
+        heading: "26. Governing Law and Disputes",
+        body: "These Terms are governed by the laws of Malaysia, without regard to conflict-of-law principles, where applicable. Any dispute arising from these Terms or your use of the Service should first be raised with us using the contact procedure below, in accordance with applicable Malaysian law.",
+      },
+      {
+        heading: "27. Dispute and Contact Procedure",
+        body: "If you have a concern about these Terms or the Service, please raise it via our Contact page in the first instance so we can try to resolve it directly.",
+      },
+      {
+        heading: "28. Changes to These Terms",
+        body: "We may update these Terms from time to time as Cheapskit's features and methodology evolve. The \"Last updated\" date below reflects the most recent revision. Continuing to use Cheapskit after an update constitutes acceptance of the revised Terms.",
+      },
+      {
+        heading: "29. Effective Date",
+        body: "These Terms were last updated on 8 September 2026 and apply to your use of Cheapskit from that date onward.",
       },
     ],
   },
 
   privacy: {
     pageTitle: "Privacy Policy",
-    metaDescription: "What Cheapskit collects, why, and how it's used.",
+    metaDescription: "What personal data Cheapskit actually collects, why, and how it's used and protected.",
     intro:
-      "This is a practical, MVP-level summary of what Cheapskit collects and why, not a substitute for formal legal advice. We collect as little as we reasonably can to run the site.",
+      "This Privacy Policy explains what personal data Cheapskit collects, why, and how it is used — described truthfully, based on how the Service actually operates today, not aspirationally. Where a practice does not currently apply to Cheapskit, we say so directly rather than leaving it ambiguous.",
     sections: [
       {
-        heading: "What We Collect",
-        body: "If you set up a price alert, we collect the email address you provide and the product/price you asked to be notified about, solely to send that alert. Standard technical information, such as pages visited, may also be collected to keep the site running reliably and to understand overall usage.",
+        heading: "1. Who This Policy Applies To",
+        body: "This Policy applies to anyone who visits or uses Cheapskit, including visitors who never create an account or submit any information at all.",
       },
       {
-        heading: "How We Use It",
-        body: "Price alert emails are used only to notify you when your chosen price condition is met, and to let you confirm or unsubscribe from that alert. We do not sell your personal information.",
+        heading: "2. Personal Data We Actually Collect",
+        body: "Cheapskit does not require you to create an account to browse deals. The main personal data we collect directly from you is the email address you provide when setting up a price alert. We do not currently collect your name, phone number, or physical address through the public site.",
       },
       {
-        heading: "Cookies & Analytics",
-        body: "Cheapskit may use basic, privacy-conscious analytics to understand how the site is used, and functional cookies needed for the site itself to work correctly, such as remembering your language preference.",
+        heading: "3. Account and Admin Data",
+        body: "Cheapskit's public site does not offer visitor accounts. Internal administrative access used to operate Cheapskit is separately authenticated and is not personal data about you as a visitor.",
       },
       {
-        heading: "Third-Party & Affiliate Links",
-        body: "Clicking through to a store or marketplace takes you to a third party with its own privacy practices, separate from Cheapskit's. We encourage you to review their policies before providing any information there.",
+        heading: "4. Email and Price-Alert Data",
+        body: "When you request a price alert, we store the email address you provide together with the product and target price you asked to be notified about, so we can send that notification and let you confirm or unsubscribe. This information is used solely to operate the price-alert feature.",
       },
       {
-        heading: "Data Security",
-        body: "We take reasonable, practical steps to protect the limited information we hold, but no online service can guarantee complete security.",
+        heading: "5. IP Address, Device and Log Information",
+        body: "Like most websites, the infrastructure that serves Cheapskit (including our hosting/CDN provider) may process technical information such as IP address, browser type, and request logs as an ordinary part of serving web pages and maintaining security. Cheapskit does not currently build a marketing profile from this information.",
       },
       {
-        heading: "Contact",
-        body: "Cheapskit doesn't run a dedicated privacy inbox yet — see our Contact page for what's currently available.",
+        heading: "6. Cookies and Local Storage",
+        body: "Cheapskit uses functional browser storage — such as remembering your selected language — needed for the site to work as intended. Where analytics cookies are used, they are limited to understanding overall, aggregate site usage rather than tracking you individually across other sites.",
+      },
+      {
+        heading: "7. Affiliate Click and Referral Information",
+        body: "When you click an affiliate link on Cheapskit, our redirect passes a referral/tracking identifier to the destination retailer or affiliate network so that a resulting purchase can be attributed to Cheapskit for commission purposes. That identifier does not itself contain your name or email address.",
+      },
+      {
+        heading: "8. Analytics",
+        body: "If and where Cheapskit uses website analytics, it is used only to understand overall traffic and feature usage in aggregate, to help us improve the Service — never to build an individual advertising profile of you for sale to third parties.",
+      },
+      {
+        heading: "9. Why We Process Your Information",
+        body: "We process the limited personal data described above to operate the price-alert feature you asked for, to keep Cheapskit secure and reliable, to understand aggregate usage so we can improve it, and to attribute affiliate purchases so our affiliate commissions function correctly.",
+      },
+      {
+        heading: "10. How We Obtain Information and Consent",
+        body: "We obtain your email address directly from you when you choose to set up a price alert, which is a voluntary action on your part. Where applicable Malaysian law requires notice or consent for a particular kind of processing, we aim to provide that notice at the point you provide the information.",
+      },
+      {
+        heading: "11. Service Providers We Use",
+        body: "Cheapskit relies on third-party infrastructure and service providers to operate — for example, database/backend hosting and email delivery for price alerts. We only disclose the specific data such a provider needs to perform its function, and only where doing so is appropriate to disclose.",
+      },
+      {
+        heading: "12. Third-Party Retailer Links",
+        body: "Cheapskit links to third-party retailer and marketplace websites. Once you leave Cheapskit, that retailer's or marketplace's own privacy policy governs any information you provide there — we encourage you to review it.",
+      },
+      {
+        heading: "13. Affiliate Networks",
+        body: "Where Cheapskit participates in an affiliate programme, the relevant affiliate network or retailer may independently process referral/click data under its own privacy practices, separate from Cheapskit's own processing described here.",
+      },
+      {
+        heading: "14. Cross-Border Processing",
+        body: "Where a service provider we use (such as hosting infrastructure) operates servers outside Malaysia, your information may be processed outside Malaysia as a result, in accordance with applicable Malaysian law governing such transfers where applicable.",
+      },
+      {
+        heading: "15. Data Retention",
+        body: "We retain price-alert email addresses for as long as the alert remains active or until you unsubscribe, and otherwise keep personal data only for as long as reasonably necessary for the purposes described in this Policy, or as required by applicable law.",
+      },
+      {
+        heading: "16. Security Measures",
+        body: "We take reasonable, practical technical and organisational measures appropriate to the limited personal data we hold, to help protect it against unauthorised access, loss, or misuse. No online service can be guaranteed to be 100% secure, and we do not claim otherwise.",
+      },
+      {
+        heading: "17. Your Rights Under the Personal Data Protection Act 2010",
+        body: "Where the Malaysian Personal Data Protection Act 2010 [Act 709] (as amended) applies to Cheapskit's processing of your personal data, you may have rights to access, correct, or request the limitation of processing of your personal data, in accordance with that Act and its applicable guidance. To exercise a right under this section, please use our Contact page.",
+      },
+      {
+        heading: "18. Withdrawal of Consent",
+        body: "Where our processing of your information relies on your consent — such as a price alert you signed up for — you may withdraw that consent at any time, including via the unsubscribe option provided with each alert, or by contacting us.",
+      },
+      {
+        heading: "19. Complaints and Contact",
+        body: "If you have a question or concern about this Policy or how your information is handled, please raise it via our Contact page in the first instance.",
+      },
+      {
+        heading: "20. Children and Minors",
+        body: "Cheapskit is not directed at children and we do not knowingly collect personal data from children. If you believe a child has provided us with personal data (for example, via a price alert), please contact us so it can be addressed.",
+      },
+      {
+        heading: "21. Data Breach Handling",
+        body: "If we become aware of a security incident affecting personal data we hold, we will take reasonable steps to investigate and address it, and to comply with any applicable notification obligations under Malaysian law. We cannot guarantee that any specific outcome or timeline will apply to every incident.",
+      },
+      {
+        heading: "22. Policy Changes",
+        body: "We may update this Privacy Policy as Cheapskit's features and data practices evolve. The \"Last updated\" date below reflects the most recent revision.",
+      },
+      {
+        heading: "23. Effective Date",
+        body: "This Privacy Policy was last updated on 8 September 2026.",
       },
     ],
   },
 
   affiliateDisclosure: {
     pageTitle: "Affiliate Disclosure",
-    metaDescription: "How Cheapskit uses affiliate links, and what that does and doesn't mean for you.",
-    intro: "Cheapskit is reader-supported through affiliate links. Here's exactly what that means.",
+    metaDescription: "How Cheapskit uses affiliate links and commissions, and what that does and doesn't mean for the deals you see.",
+    intro:
+      "Cheapskit participates in affiliate programmes, including with Shopee and, in future, other partners. This page explains exactly what that means, and — just as importantly — what it does not mean.",
     sections: [
       {
-        heading: "What Is an Affiliate Link?",
-        body: "An affiliate link is a tracked link to a store or marketplace. If you click through and make a purchase, that store or marketplace may pay Cheapskit a small commission, at no extra cost to you.",
+        heading: "Cheapskit Participates in Affiliate Programmes",
+        body: "Cheapskit is a participant in affiliate marketing programmes, including Shopee's affiliate programme, and may participate in additional retailer or marketplace affiliate programmes in future, where applicable.",
       },
       {
-        heading: "It Doesn't Cost You More",
-        body: "Using an affiliate link never increases the price you pay. The price shown on the store or marketplace's own page is the price you're charged, commission or not.",
+        heading: "We May Earn a Commission",
+        body: "When you follow a qualifying link from Cheapskit and complete a purchase, the retailer or marketplace may pay Cheapskit a commission. This applies across our current and future affiliate partners where applicable.",
       },
       {
-        heading: "Deals Are Judged Independently",
-        body: "Whether something is shown as a deal on Cheapskit is decided by comparing its price against available evidence, not by which links pay a commission. A product isn't promoted more, or held to a lower standard, because it happens to be an affiliate link.",
+        heading: "Commission Does Not Increase Your Price",
+        body: "A retailer's commission arrangement with Cheapskit is normally not added to the price you are charged — the price shown on the retailer's own checkout applies regardless of whether you arrived via an affiliate link. That said, final checkout terms (including price, taxes, and shipping) are always set and controlled by the merchant, not by Cheapskit.",
       },
       {
-        heading: "Not the Seller",
-        body: "Cheapskit does not sell, ship or handle payment for any product shown on the site, unless a page explicitly states otherwise. The store or marketplace you're directed to is the seller, and their terms, stock and pricing apply.",
+        heading: "Affiliate Eligibility Does Not Make a Deal Genuine",
+        body: "A product being available through an affiliate link does not, by itself, establish that it is a genuine deal. Cheapskit's deal scoring is based primarily on verified pricing and value facts — price history, and where available, independently sourced Malaysia retail price comparisons — not on which links happen to pay a commission.",
+      },
+      {
+        heading: "Commission Is Never Presented as Price Evidence",
+        body: "While the availability of affiliate commission may be considered commercially by Cheapskit as a business, it is never used or presented as evidence that a price is competitive, and never substitutes for the factual pricing/market-comparison evidence described in our Terms of Use.",
+      },
+      {
+        heading: "The Retailer or Marketplace Remains the Seller",
+        body: "Following an affiliate link to a retailer or marketplace does not make Cheapskit the seller of that product. The retailer or marketplace you are directed to remains the seller, and Cheapskit is not responsible for their fulfilment, refunds, or warranty obligations.",
+      },
+      {
+        heading: "Cookies and Tracking Identifiers",
+        body: "Affiliate and tracking links may set cookies or use tracking identifiers, according to the relevant retailer's, marketplace's, or affiliate network's own practices, so that a resulting purchase can be attributed to Cheapskit. See our Privacy Policy for more detail on affiliate click information.",
+      },
+      {
+        heading: "Prices Can Change After We Verify Them",
+        body: "Cheapskit verifies prices at a point in time; a retailer's price, stock, or promotion can change afterwards, including in the time between our last check and your checkout. Always verify the final price at the retailer's own checkout before completing your purchase.",
+      },
+      {
+        heading: "This Disclosure Applies to Current and Future Partners",
+        body: "This disclosure applies to Shopee's affiliate programme today and will apply equally to any additional affiliate partner Cheapskit adds in future, where applicable, without needing a separate disclosure for each.",
       },
     ],
   },

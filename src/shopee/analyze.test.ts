@@ -97,6 +97,34 @@ describe("analyzeShopeeAffiliateLink", () => {
     );
   });
 
+  // Category-assignment production fix (task section 2): Shopee capture has
+  // no dedicated category field, so the captured TITLE is mapped through
+  // the EXISTING shopee-my keyword mapper (mapShopeeCategoryToSlug) —
+  // reused verbatim, never a second Shopee-specific classifier.
+  it("D: derives categorySlug from the captured title via the existing keyword mapper and preserves it through to persistNormalizedListingObservation", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+
+    await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150, "Razer BlackShark V2 X Gaming Headset")),
+      judge,
+    });
+
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(expect.objectContaining({ categorySlug: "gaming" }));
+  });
+
+  it("never fabricates a category — a title matching no known keyword leaves categorySlug undefined (persisted as null, never guessed)", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+
+    await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150, "Haier 20KG Washer")),
+      judge,
+    });
+
+    const call = persistNormalizedListingObservation.mock.calls.at(-1)?.[0];
+
+    expect(call.categorySlug).toBeUndefined();
+  });
+
   it("opaanlp path shape: resolves identity and preserves the affiliate URL byte-for-byte end-to-end", async () => {
     const productionAffiliateUrl =
       "https://s.shopee.com.my/an.abcXYZ?smtt=0.0.0&utm_source=affiliate&aff_sub=CampaignX&aff_sub2=Bot";

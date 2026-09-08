@@ -4,6 +4,7 @@ import { SectionHeading } from "@/components/ui/SectionHeading";
 import { siteConfig } from "@/config/site";
 import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
+import { HOMEPAGE_SECTION_GRID_CLASS, selectHomepageSectionDeals } from "@/lib/deals/homepage-sections";
 import type { PublicDealsResult } from "@/lib/deals/types";
 
 import { DealSectionFallback } from "./DealSectionFallback";
@@ -28,7 +29,7 @@ export function PriceDropsSection({ result, dictionary, locale }: PriceDropsSect
           title={dictionary.home.priceDropsTitle}
           description={dictionary.home.priceDropsDescription}
           actionLabel={dictionary.home.priceDropsAction}
-          actionHref="#latest-deals"
+          actionHref="/deals?sort=price-drop"
         />
 
         {result.status === "error" ? (
@@ -36,8 +37,12 @@ export function PriceDropsSection({ result, dictionary, locale }: PriceDropsSect
         ) : result.deals.length === 0 ? (
           <DealSectionFallback tone="empty" message={dictionary.home.emptyDeals(siteConfig.name)} />
         ) : (
-          <ul className="grid gap-3 sm:gap-4 md:grid-cols-3">
-            {result.deals.map((deal) => (
+          // Explicit breakpoint grid, 4-wide on laptop/desktop — task
+          // section 1: "4x2 on laptop... consistent with the other
+          // homepage deal-card sections" (was previously a 3-column grid
+          // with no laptop-specific breakpoint at all).
+          <ul className={HOMEPAGE_SECTION_GRID_CLASS}>
+            {selectHomepageSectionDeals(result.deals).map((deal) => (
               <li key={deal.dealId} className="flex">
                 <DealCard deal={deal} featured className="w-full" dictionary={dictionary} locale={locale} />
               </li>

@@ -134,6 +134,32 @@ export function buildDealsPageHref(
  * "no results" outcome (see getPublicDealsPage) — there is no separate list
  * to keep in sync here.
  */
+export type DealCatalogueView = "trending" | "price-drop" | "newest" | "default";
+
+/**
+ * Which named, SEO-meaningful catalogue view (if any) a request represents.
+ * "trending"/"price-drop"/"newest" are real, self-canonical views (task:
+ * "Do not accidentally canonicalize all sorted catalogue views back to a
+ * misleading homepage URL") — each gets its own indexable canonical URL,
+ * heading, and metadata (see /deals/page.tsx). Any OTHER filter/sort/page
+ * combination (a marketplace/category/price filter, `page` beyond 1, or an
+ * unrecognized `sort`) is the generic, noindexed /deals browse experience —
+ * "default".
+ *
+ * Deliberately keyed off the RAW search params, not just `filters.sort`: a
+ * request that also carries a filter/page param is never treated as one of
+ * the three canonical views, even when its sort happens to match one.
+ */
+export function resolveDealCatalogueView(filters: PublicDealFilters, rawSearchParams: RawSearchParams): DealCatalogueView {
+  const hasOnlySortParam = Object.keys(rawSearchParams).every((key) => key === "sort");
+
+  if (!hasOnlySortParam) {
+    return "default";
+  }
+
+  return filters.sort === "trending" || filters.sort === "price-drop" || filters.sort === "newest" ? filters.sort : "default";
+}
+
 export function parseDealFilters(searchParams: RawSearchParams): PublicDealFilters {
   const minPrice = readNonNegativePrice(searchParams.minPrice);
   const maxPriceRaw = readNonNegativePrice(searchParams.maxPrice);
