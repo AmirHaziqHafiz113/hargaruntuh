@@ -63,6 +63,44 @@ export interface ShopeeQueueItem {
   itemId?: string;
   /** Set only when status === "DUPLICATE" — the earlier item in this same batch whose outcome stands instead. */
   duplicateOfId?: string;
+  /**
+   * File-import identity hardening (production bug: alternating
+   * CAPTURE_IDENTITY_MISMATCH specific to file-imported batches). Set ONLY
+   * for a file-imported item whose row's Product Link resolved to a genuine
+   * shopId+itemId pair (see import-file-parser.ts's `resolveRow`) — always
+   * both present together or both absent, NEVER one without the other (a
+   * queue item never carries a mixed known/unknown identity). Paste-link
+   * items always leave these undefined — that path is completely unchanged.
+   *
+   * Set exactly once, when the item is enqueued (buildImportedQueueItems
+   * below), and never mutated afterward — including across automatic
+   * retries (task section 7: "same expectedShopId, same expectedItemId").
+   *
+   * Identity authority order for a file-imported item (identity-authority
+   * fix — production investigation confirmed the server's own per-request
+   * shortlink resolver can occasionally return the wrong identity):
+   *   1. Product Link shopId+itemId (this pair) — the authoritative
+   *      EXPECTED identity.
+   *   2. Offer Link (`affiliateUrl`) — the exact affiliate/navigation URL,
+   *      unrelated to identity.
+   *   3. The server's own `resolveShopeeAffiliateLink` resolution —
+   *      ADVISORY only for a file-imported item. A disagreement with (1) is
+   *      logged (see findIdentityConflict/SERVER_RESOLUTION_CONFLICT below)
+   *      but never terminal by itself.
+   *   4. The browser capture's actual shopId+itemId — the one real
+   *      factual check, verified against (1) via resolveExpectedIdentity. A
+   *      genuine disagreement here (the affiliate link truly lands on the
+   *      wrong product) still fails safely as CAPTURE_IDENTITY_MISMATCH —
+   *      unchanged, existing behaviour.
+   * A paste-link item carries no (1) at all, so `processOneItem` falls back
+   * to (3) exactly as before — that path is completely unchanged.
+   */
+  expectedShopId?: string;
+  expectedItemId?: string;
+  /** The file's own Product Link for this row — identity EVIDENCE only, never the CTA/affiliate URL used for processing or storage (that remains `affiliateUrl`, always the Offer Link when the file had one). */
+  sourceProductUrl?: string;
+  /** The file's Item Name column — a display hint only, exactly like `title` is elsewhere in this file; never fed into deal/category/capture logic. */
+  importedItemName?: string;
 }
 
 // -----------------------------------------------------------------------------
@@ -115,8 +153,180 @@ export function buildQueueItems(urls: string[], makeId: (url: string, index: num
   }));
 }
 
+// -----------------------------------------------------------------------------
+// [shopee-file-item] diagnostics (task section 9) — scoped to file-imported
+// items only (those carrying expectedShopId/expectedItemId); a plain
+// paste-link item never logs here at all, keeping this log free of noise
+// for the unaffected path. Never logs the affiliate URL or any tracking
+// parameter — only queue position/id and Shopee's own numeric shopId/itemId
+// (not secrets), same posture as the extension's own [shopee-capture-lifecycle]
+// diagnostics (background.js).
+// -----------------------------------------------------------------------------
+
+const FILE_ITEM_LOG_PREFIX = "[shopee-file-item]";
+
+function shortId(id: string | undefined): string {
+  return typeof id === "string" && id.length > 0 ? id.slice(0, 8) : "unknown";
+}
+
+function logFileItemEvent(item: ShopeeQueueItem, queuePosition: number, event: string, extra: Record<string, string | number | undefined> = {}): void {
+  if (!item.expectedShopId || !item.expectedItemId) {
+    return;
+  }
+
+  const parts = [
+    `event=${event}`,
+    `queuePosition=${queuePosition}`,
+    `queueItemId=${shortId(item.id)}`,
+    `expectedShopId=${item.expectedShopId}`,
+    `expectedItemId=${item.expectedItemId}`,
+  ];
+
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined) {
+      parts.push(`${key}=${value}`);
+    }
+  }
+
+  console.log(FILE_ITEM_LOG_PREFIX, parts.join(" "));
+}
+
 function defaultQueueItemId(_url: string, index: number): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `queue-item-${index}-${Date.now()}`;
+}
+
+// -----------------------------------------------------------------------------
+// FILE IMPORT — the SAME queue, given ONE row object per item (never a URLs
+// array plus a separate parallel identity array — task section 6's own
+// audit concern). This is the only place file-imported rows convert to
+// queue items; the resulting ShopeeQueueItem[] then flows through the
+// EXACT same runLoop/processOneItem/retry/capture engine paste-link items
+// use.
+// -----------------------------------------------------------------------------
+
+export interface ShopeeQueueSourceRow {
+  affiliateUrl: string;
+  expectedShopId?: string;
+  expectedItemId?: string;
+  sourceProductUrl?: string;
+  importedItemName?: string;
+}
+
+export interface ParsedQueueRows {
+  rows: ShopeeQueueSourceRow[];
+  /** Exact-affiliateUrl duplicates removed at the QUEUE layer — the file parser (import-file-parser.ts) already deduped by shopId+itemId/URL upstream; this mirrors parseQueueInput's own dedup rule for consistency, operating on the row objects themselves. */
+  duplicatesRemoved: number;
+  /** True when more than MAX_QUEUE_ITEMS distinct rows were supplied — only the first MAX_QUEUE_ITEMS are kept (same limit, same "never silently drop without telling the admin" contract as parseQueueInput). */
+  truncated: boolean;
+}
+
+/**
+ * Same dedup + MAX_QUEUE_ITEMS truncation semantics as parseQueueInput,
+ * applied to whole row objects (first occurrence wins) — never splits a
+ * row's affiliateUrl from its identity hints into separate arrays at any
+ * point, so there is no index/offset for a dedup or truncation step to ever
+ * misalign (task section 6).
+ */
+export function dedupeAndTruncateImportedRows(rows: ShopeeQueueSourceRow[]): ParsedQueueRows {
+  const seen = new Set<string>();
+  const deduped: ShopeeQueueSourceRow[] = [];
+
+  for (const row of rows) {
+    const key = row.affiliateUrl.trim();
+
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    deduped.push(row);
+  }
+
+  const duplicatesRemoved = rows.length - deduped.length;
+  const truncated = deduped.length > MAX_QUEUE_ITEMS;
+  const finalRows = truncated ? deduped.slice(0, MAX_QUEUE_ITEMS) : deduped;
+
+  return { rows: finalRows, duplicatesRemoved, truncated };
+}
+
+/** One queue item built directly from one row object — see this section's own top-of-block doc. */
+export function buildImportedQueueItems(rows: ShopeeQueueSourceRow[], makeId: (url: string, index: number) => string = defaultQueueItemId): ShopeeQueueItem[] {
+  return rows.map((row, index) => ({
+    id: makeId(row.affiliateUrl, index),
+    affiliateUrl: row.affiliateUrl,
+    status: "PENDING",
+    retryCount: 0,
+    ...(row.expectedShopId && row.expectedItemId ? { expectedShopId: row.expectedShopId, expectedItemId: row.expectedItemId } : {}),
+    ...(row.sourceProductUrl ? { sourceProductUrl: row.sourceProductUrl } : {}),
+    ...(row.importedItemName ? { importedItemName: row.importedItemName } : {}),
+  }));
+}
+
+/**
+ * Task section 5: what identity a capture session should expect for this
+ * item. A file-imported item's OWN preserved hints are used ONLY as a
+ * complete pair (never one half from the file and the other half from a
+ * separate resolution — task section 3's "do not derive expected identity
+ * from mutable/global/current-row state" applies just as much to
+ * accidentally MIXING two different identity sources as it does to reading
+ * stale state). Falls back to whatever the server's own resolution of the
+ * affiliate link found — the exact, unchanged behaviour for a paste-link
+ * item, which never carries expectedShopId/expectedItemId at all.
+ */
+export function resolveExpectedIdentity(
+  item: Pick<ShopeeQueueItem, "expectedShopId" | "expectedItemId">,
+  resolved: { shopId?: string; itemId?: string }
+): { shopId: string | null; itemId: string | null } {
+  if (item.expectedShopId && item.expectedItemId) {
+    return { shopId: item.expectedShopId, itemId: item.expectedItemId };
+  }
+
+  return { shopId: resolved.shopId ?? null, itemId: resolved.itemId ?? null };
+}
+
+export interface AffiliateLinkIdentityConflict {
+  expectedShopId: string;
+  expectedItemId: string;
+  resolvedShopId: string;
+  resolvedItemId: string;
+}
+
+/**
+ * Detects a disagreement between the file's already-known expected identity
+ * (from that row's own Product Link) and whatever the server's OWN
+ * redirect-following resolution of the Offer Link came up with. Both sides
+ * must be genuinely known (non-empty) to compare at all; an item with no
+ * file hint (paste-link mode), or a resolution that yielded no identity yet
+ * (BROWSER_RESOLUTION_REQUIRED), has nothing to conflict with and this
+ * returns null — never a false alarm from an absence of evidence.
+ *
+ * Identity-authority fix: the server's own per-request shortlink resolver
+ * was confirmed (production investigation) to occasionally return the wrong
+ * identity even for a genuinely correct affiliate link. A conflict found
+ * here is therefore ADVISORY only — logged as SERVER_RESOLUTION_CONFLICT by
+ * the caller (processOneItem), never a terminal failure by itself. The
+ * file's own identity remains authoritative and is what the browser capture
+ * is actually verified against (resolveExpectedIdentity below) — the real,
+ * factual check is the capture, not this pre-capture resolution.
+ */
+export function findIdentityConflict(
+  item: Pick<ShopeeQueueItem, "expectedShopId" | "expectedItemId">,
+  resolved: { shopId?: string; itemId?: string }
+): AffiliateLinkIdentityConflict | null {
+  if (!item.expectedShopId || !item.expectedItemId || !resolved.shopId || !resolved.itemId) {
+    return null;
+  }
+
+  if (item.expectedShopId === resolved.shopId && item.expectedItemId === resolved.itemId) {
+    return null;
+  }
+
+  return {
+    expectedShopId: item.expectedShopId,
+    expectedItemId: item.expectedItemId,
+    resolvedShopId: resolved.shopId,
+    resolvedItemId: resolved.itemId,
+  };
 }
 
 /** At most one PENDING item is ever selected, and never while paused — this is the entire "concurrency never exceeds 1" / pause guarantee, enforced by construction rather than a lock. */
@@ -309,6 +519,8 @@ export interface ShopeeQueueController {
   setCaptureBridge: (bridge: ShopeeCaptureBridge) => void;
   /** Parses, validates the extension, enqueues, and immediately starts processing — ONE call does everything (task sections 4/5: "one button," "queue auto-start," no separate start()). */
   processLinks: (rawText: string) => Promise<ParsedQueueInput>;
+  /** FILE IMPORT's own enqueue entry point — see processImportedRows' own doc. */
+  processImportedRows: (rows: ShopeeQueueSourceRow[]) => Promise<ParsedQueueRows>;
   pause: () => void;
   resume: () => void;
   retryItem: (itemId: string) => void;
@@ -337,20 +549,35 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
   }
 
   async function finishItem(item: ShopeeQueueItem, classification: ResultClassification): Promise<void> {
+    // The one place that knows for certain whether this outcome is a real
+    // terminal state or an automatic retry-back-to-PENDING — centralizing
+    // the [shopee-file-item] TERMINAL log here (task section 9) avoids
+    // ever logging it for an item that is actually about to be retried.
+    const queuePosition = state.items.findIndex((candidate) => candidate.id === item.id);
+
     if (classification.status === "TRANSIENT") {
       const retryCount = item.retryCount + 1;
 
       if (shouldRetryTransientFailure(item.retryCount)) {
+        // Task section 7: the retried item keeps its OWN expectedShopId/
+        // expectedItemId untouched (this patch never includes them) — the
+        // next processOneItem call for this same item.id will read them
+        // straight back off `item`, fresh from state.items, exactly as
+        // before the retry. Only captureId/tabId are new (runBrowserCapture
+        // always starts a fresh capture via useShopeeCapture.startCapture).
+        logFileItemEvent(item, queuePosition, "RETRY_STARTED");
         updateItem(item.id, { status: "PENDING", retryCount, error: classification.error });
 
         return;
       }
 
+      logFileItemEvent(item, queuePosition, "TERMINAL");
       updateItem(item.id, { status: "FAILED", retryCount, error: classification.error });
 
       return;
     }
 
+    logFileItemEvent(item, queuePosition, "TERMINAL");
     updateItem(item.id, {
       status: classification.status,
       verdict: classification.verdict,
@@ -360,22 +587,67 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
   }
 
   async function processOneItem(item: ShopeeQueueItem): Promise<void> {
+    const queuePosition = state.items.findIndex((candidate) => candidate.id === item.id);
+
     updateItem(item.id, { status: "RESOLVING" });
 
     const actionState = await deps.analyzeLink(item.affiliateUrl);
     let finalState: ShopeeIntakeActionState = actionState;
 
+    if (actionState.status === "result") {
+      const resolvedIdentity = extractIdentity(actionState.result);
+
+      logFileItemEvent(item, queuePosition, "RESOLVED", { resolvedShopId: resolvedIdentity.shopId, resolvedItemId: resolvedIdentity.itemId });
+
+      // Identity-authority fix: the server's OWN resolution of the Offer
+      // Link is ADVISORY only for a file-imported item — production
+      // investigation confirmed this per-request shortlink resolver can
+      // occasionally disagree with the genuinely correct product even when
+      // the affiliate link itself is fine. A disagreement is therefore
+      // never terminal by itself; it is only logged here. The file's own
+      // Product Link identity remains authoritative and is what the
+      // browser capture below is actually verified against
+      // (resolveExpectedIdentity) — THAT is the one real factual check
+      // (task section 3/4): if the affiliate link genuinely lands on the
+      // wrong product, capture-session.js's own identity check still fails
+      // it safely as CAPTURE_IDENTITY_MISMATCH, unchanged from before.
+      const conflict = findIdentityConflict(item, resolvedIdentity);
+
+      if (conflict) {
+        logFileItemEvent(item, queuePosition, "SERVER_RESOLUTION_CONFLICT", {
+          resolvedShopId: conflict.resolvedShopId,
+          resolvedItemId: conflict.resolvedItemId,
+        });
+      }
+    }
+
     if (actionState.status === "result" && needsBrowserCapture(actionState.result)) {
-      const identity = extractIdentity(actionState.result);
+      const resolvedIdentity = extractIdentity(actionState.result);
+      // Task section 3/5: a file-imported item's OWN preserved identity
+      // hints (set once at enqueue time, in buildImportedQueueItems, and
+      // never mutated since — see ShopeeQueueItem's own doc) are
+      // authoritative for what THIS capture session expects. Never read
+      // from a previous queue item, a global/pending variable, or a parser
+      // array index — `item` here is the exact object selectNextQueueItem
+      // handed to this call. A paste-link item, which never carries these
+      // hints, falls back to the server-resolved identity exactly as
+      // before — that path is completely unchanged.
+      const expected = resolveExpectedIdentity(item, resolvedIdentity);
 
-      updateItem(item.id, { status: "CAPTURING", shopId: identity.shopId, itemId: identity.itemId });
+      updateItem(item.id, { status: "CAPTURING", shopId: expected.shopId ?? undefined, itemId: expected.itemId ?? undefined });
+      logFileItemEvent(item, queuePosition, "CAPTURE_STARTED");
 
-      const captured = await runBrowserCapture(() => captureBridge, item.affiliateUrl, identity.shopId ?? null, identity.itemId ?? null, item.id);
+      const captured = await runBrowserCapture(() => captureBridge, item.affiliateUrl, expected.shopId, expected.itemId, item.id);
 
       if (captured.status === "captured") {
+        logFileItemEvent(item, queuePosition, "CAPTURE_MATCHED", { actualShopId: captured.facts.shopId, actualItemId: captured.facts.itemId });
         updateItem(item.id, { status: "ANALYZING" });
         finalState = await deps.analyzeCaptured(item.affiliateUrl, captured.facts);
       } else {
+        if (captured.reason === "CAPTURE_IDENTITY_MISMATCH") {
+          logFileItemEvent(item, queuePosition, "CAPTURE_MISMATCH", { actualShopId: captured.actualShopId, actualItemId: captured.actualItemId });
+        }
+
         await finishItem(item, classifyCaptureFailure(captured.reason));
 
         return;
@@ -402,6 +674,7 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
     const duplicate = identity.shopId && identity.itemId ? findEarlierDuplicate(state.items, identity.shopId, identity.itemId, item.id) : null;
 
     if (duplicate) {
+      logFileItemEvent(item, queuePosition, "TERMINAL");
       updateItem(item.id, {
         status: "DUPLICATE",
         duplicateOfId: duplicate.id,
@@ -489,6 +762,51 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
     return parsed;
   }
 
+  /**
+   * FILE IMPORT's own enqueue entry point — the SAME queue, given whole row
+   * objects instead of bare URL text, so expectedShopId/expectedItemId/
+   * sourceProductUrl/importedItemName survive into the queue item (task
+   * sections 1/2). Mirrors processLinks' own extension-check-then-enqueue-
+   * then-start shape exactly; everything after enqueue (runLoop,
+   * processOneItem, retries, capture, analysis, publication) is the
+   * identical shared engine.
+   */
+  async function processImportedRows(sourceRows: ShopeeQueueSourceRow[]): Promise<ParsedQueueRows> {
+    sourceRows.forEach((row, index) => {
+      if (row.expectedShopId && row.expectedItemId) {
+        console.log(
+          FILE_ITEM_LOG_PREFIX,
+          `event=IMPORTED queuePosition=${index} expectedShopId=${row.expectedShopId} expectedItemId=${row.expectedItemId}`
+        );
+      }
+    });
+
+    const parsed = dedupeAndTruncateImportedRows(sourceRows);
+
+    if (parsed.rows.length === 0) {
+      return parsed;
+    }
+
+    setState({ extensionStatus: "checking" });
+
+    const ready = await deps.checkExtensionReady();
+
+    if (!ready) {
+      setState({ extensionStatus: "NOT_CONNECTED" });
+
+      return parsed;
+    }
+
+    const newItems = buildImportedQueueItems(parsed.rows);
+
+    newItems.forEach((item, index) => logFileItemEvent(item, state.items.length + index, "ENQUEUED"));
+
+    setState({ extensionStatus: "READY", items: [...state.items, ...newItems], paused: false });
+    void runLoop();
+
+    return parsed;
+  }
+
   function pause(): void {
     // Never mid-item: the running item's own await already in flight simply
     // finishes; selectNextQueueItem just won't be handed another one.
@@ -533,6 +851,7 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
       captureBridge = bridge;
     },
     processLinks,
+    processImportedRows,
     pause,
     resume,
     retryItem,
@@ -540,7 +859,10 @@ export function createShopeeQueueController(deps: ShopeeQueueControllerDeps): Sh
   };
 }
 
-type BrowserCaptureOutcome = { status: "captured"; facts: CapturedShopeeFacts } | { status: "failed"; reason: ShopeeCaptureFailureReason };
+type BrowserCaptureOutcome =
+  | { status: "captured"; facts: CapturedShopeeFacts }
+  /** actualShopId/actualItemId are diagnostics only (task section 9's CAPTURE_MISMATCH event) — populated only for a CAPTURE_IDENTITY_MISMATCH reason; never consulted by classifyCaptureFailure or any retry decision. */
+  | { status: "failed"; reason: ShopeeCaptureFailureReason; actualShopId?: string; actualItemId?: string };
 
 /**
  * Drives the capture bridge's async phases to a terminal outcome for one
@@ -575,7 +897,7 @@ async function runBrowserCapture(
       }
 
       if (captureState.phase === "failed") {
-        resolve({ status: "failed", reason: captureState.reason });
+        resolve({ status: "failed", reason: captureState.reason, actualShopId: captureState.actualShopId, actualItemId: captureState.actualItemId });
 
         return;
       }

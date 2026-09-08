@@ -25,6 +25,8 @@
 export interface ShopeeImportedRow {
   affiliateUrl: string;
   productUrl?: string;
+  /** Only ever derived, as a PAIR with itemId, from Product Link's own `/product/{shopId}/{itemId}` (or canonical `-i.` ) shape — see extractShopeeIdentityHint. Never guessed from a bare numeric column; there is no "Shop Id" column in a real Shopee export to read this from directly. */
+  shopId?: string;
   itemId?: string;
   itemName?: string;
   /** A HINT from the export file only — NEVER the authoritative current Shopee price (task section 6). The existing Chrome capture re-derives the real price for every item regardless of this value. */
@@ -237,11 +239,24 @@ function resolveRow(lookup: FieldLookup, allValues: string[]): ShopeeImportedRow
   }
 
   const identityFromProductLink = extractShopeeIdentityHint(isValidShopeeUrlString(productLink) ? productLink : undefined);
+  const explicitItemId = lookup("itemId");
+
+  // Task section 3 ("file row is authoritative for expected identity"):
+  // when Product Link resolves to a genuine shopId+itemId PAIR, that pair is
+  // used as a unit — it is the one place this row's shopId can come from at
+  // all (a real Shopee export has no separate "Shop Id" column), and using
+  // it as a pair keeps itemId internally consistent with shopId rather than
+  // silently mixing an explicit "Item Id" column value with a shopId derived
+  // from a possibly-different link. Only when Product Link doesn't resolve
+  // to anything does the explicit "Item Id" column stand alone (itemId-only,
+  // no shopId) — unchanged from the previous behaviour.
+  const identity = identityFromProductLink ?? (explicitItemId ? { itemId: explicitItemId, shopId: undefined } : null);
 
   return {
     affiliateUrl,
     ...(isValidShopeeUrlString(productLink) ? { productUrl: productLink } : {}),
-    ...(lookup("itemId") ? { itemId: lookup("itemId") } : identityFromProductLink ? { itemId: identityFromProductLink.itemId } : {}),
+    ...(identity?.shopId ? { shopId: identity.shopId } : {}),
+    ...(identity?.itemId ? { itemId: identity.itemId } : {}),
     ...(lookup("itemName") ? { itemName: lookup("itemName") } : {}),
     ...(parsePrice(lookup("price")) !== undefined ? { price: parsePrice(lookup("price")) } : {}),
     ...(lookup("shopName") ? { shopName: lookup("shopName") } : {}),
@@ -596,13 +611,20 @@ export function parseShopeeImportFile(content: string, fileName: string): Shopee
 }
 
 /**
- * The convergence step (task section 5: "paste ─ file ── existing queue"):
- * turns parsed import rows into the EXACT SAME newline-separated
- * affiliate-URL text the paste textarea already produces, so the caller can
- * hand it straight to the existing queue's own `processLinks(rawText)` —
- * no second enqueue path, no reimplementation of parseQueueInput's own
- * dedup/truncation (queue.processLinks re-applies that exact logic on
- * whatever text it's given, whether typed or built from a file).
+ * A plain, affiliateUrl-only text projection of parsed import rows — kept
+ * as a small pure utility, still covered by this module's own tests.
+ *
+ * NOT used by ShopeeFileImportPanel.tsx any more (file-import identity
+ * hardening, production bug: alternating CAPTURE_IDENTITY_MISMATCH specific
+ * to file-imported batches). This is exactly the collapsing step that bug
+ * traced back to: joining rows into bare URL text and re-parsing them
+ * through `processLinks(rawText)` discarded every row's own Product-Link-
+ * derived shopId/itemId before it ever reached the queue, leaving capture
+ * verification with nothing more reliable than the server's own per-request
+ * affiliate-link redirect resolution. The panel now calls
+ * `queue.processImportedRows(rows)` directly with the full row objects (see
+ * shopee-queue-controller.ts's `ShopeeQueueSourceRow`/`buildImportedQueueItems`),
+ * so each row's identity hints survive into its own queue item instead.
  */
 export function buildQueueTextFromImportedRows(rows: ShopeeImportedRow[]): string {
   return rows.map((row) => row.affiliateUrl).join("\n");

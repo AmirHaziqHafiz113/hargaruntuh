@@ -173,7 +173,15 @@ export type ShopeeCaptureState =
   | { phase: "idle" }
   | { phase: "waiting" }
   | { phase: "captured"; facts: CapturedShopeeFacts }
-  | { phase: "failed"; reason: ShopeeCaptureFailureReason };
+  /**
+   * `actualShopId`/`actualItemId` are diagnostics only, populated ONLY for a
+   * CAPTURE_IDENTITY_MISMATCH failure (see the extension's capture-session.js
+   * — this is the identity the captured page actually resolved to, threaded
+   * through unchanged). Used by shopee-queue-controller.ts's
+   * [shopee-file-item] logging (file-import identity hardening) to record
+   * expected-vs-actual; never consulted by any capture decision.
+   */
+  | { phase: "failed"; reason: ShopeeCaptureFailureReason; actualShopId?: string; actualItemId?: string };
 
 interface IncomingCaptureMessage {
   source?: unknown;
@@ -181,6 +189,8 @@ interface IncomingCaptureMessage {
   captureId?: unknown;
   status?: unknown;
   facts?: unknown;
+  actualShopId?: unknown;
+  actualItemId?: unknown;
 }
 
 export function useShopeeCapture() {
@@ -255,7 +265,12 @@ export function useShopeeCapture() {
           return;
         }
 
-        setState({ phase: "failed", reason: isCaptureFailureReason(data.status) ? data.status : "CAPTURE_TIMEOUT" });
+        setState({
+          phase: "failed",
+          reason: isCaptureFailureReason(data.status) ? data.status : "CAPTURE_TIMEOUT",
+          actualShopId: typeof data.actualShopId === "string" ? data.actualShopId : undefined,
+          actualItemId: typeof data.actualItemId === "string" ? data.actualItemId : undefined,
+        });
       }
     }
 

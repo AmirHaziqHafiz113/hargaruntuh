@@ -36,27 +36,37 @@ import {
 import {
   createShopeeQueueController,
   type ParsedQueueInput,
+  type ParsedQueueRows,
+  type ShopeeQueueSourceRow,
   type ShopeeQueueState,
 } from "./shopee-queue-controller";
 
 export {
   MAX_ITEM_RETRIES,
   MAX_QUEUE_ITEMS,
+  buildImportedQueueItems,
   buildQueueItems,
   classifyAnalysisResult,
   classifyCaptureFailure,
+  dedupeAndTruncateImportedRows,
   findEarlierDuplicate,
+  findIdentityConflict,
   needsBrowserCapture,
   parseQueueInput,
+  resolveExpectedIdentity,
   selectNextQueueItem,
   shouldRetryTransientFailure,
+  type AffiliateLinkIdentityConflict,
   type ParsedQueueInput,
+  type ParsedQueueRows,
   type ShopeeQueueItem,
   type ShopeeQueueItemStatus,
+  type ShopeeQueueSourceRow,
 } from "./shopee-queue-controller";
 
 export interface UseShopeeQueueResult extends ShopeeQueueState {
   processLinks: (rawText: string) => Promise<ParsedQueueInput>;
+  processImportedRows: (rows: ShopeeQueueSourceRow[]) => Promise<ParsedQueueRows>;
   pause: () => void;
   resume: () => void;
   retryItem: (itemId: string) => void;
@@ -94,6 +104,7 @@ export function useShopeeQueue(): UseShopeeQueueResult {
   return {
     ...state,
     processLinks: controller.processLinks,
+    processImportedRows: controller.processImportedRows,
     pause: controller.pause,
     resume: controller.resume,
     retryItem: controller.retryItem,

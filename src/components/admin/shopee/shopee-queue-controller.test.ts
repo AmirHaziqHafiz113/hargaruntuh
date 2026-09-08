@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  buildImportedQueueItems,
   createShopeeQueueController,
+  dedupeAndTruncateImportedRows,
+  findIdentityConflict,
   MAX_ITEM_RETRIES,
   MAX_QUEUE_ITEMS,
+  resolveExpectedIdentity,
   type ShopeeQueueControllerDeps,
+  type ShopeeQueueSourceRow,
 } from "./shopee-queue-controller";
 import type { ShopeeCaptureBridge } from "./shopee-queue-controller";
 import type { ShopeeCaptureState } from "./useShopeeCapture";
@@ -386,5 +391,631 @@ describe("createShopeeQueueController — input behavior (task section 10)", () 
 
     controller.reset();
     expect(controller.getState().items).toHaveLength(0);
+  });
+});
+
+// -----------------------------------------------------------------------------
+// File-import identity hardening — production bug: alternating
+// CAPTURE_IDENTITY_MISMATCH specific to file-imported batches (item 1 works,
+// item 2 fails, item 3 works, item 4 fails, ...). Root cause: file-imported
+// rows were collapsed to bare affiliateUrl text before reaching the queue,
+// discarding each row's own Product-Link-derived shopId/itemId, so capture
+// verification had nothing more reliable than the server's own per-request
+// affiliate-shortlink redirect resolution to check against.
+// -----------------------------------------------------------------------------
+
+describe("findIdentityConflict (task section 4)", () => {
+  it("no conflict when the item carries no file-expected identity at all (paste-link mode)", () => {
+    expect(findIdentityConflict({}, { shopId: "1", itemId: "2" })).toBeNull();
+  });
+
+  it("no conflict when the server resolution yielded no identity yet (BROWSER_RESOLUTION_REQUIRED)", () => {
+    expect(findIdentityConflict({ expectedShopId: "1", expectedItemId: "2" }, {})).toBeNull();
+  });
+
+  it("no conflict when both sides agree", () => {
+    expect(findIdentityConflict({ expectedShopId: "1", expectedItemId: "2" }, { shopId: "1", itemId: "2" })).toBeNull();
+  });
+
+  it("a genuine conflict is reported with both identities for diagnostics", () => {
+    expect(findIdentityConflict({ expectedShopId: "1", expectedItemId: "2" }, { shopId: "9", itemId: "9" })).toEqual({
+      expectedShopId: "1",
+      expectedItemId: "2",
+      resolvedShopId: "9",
+      resolvedItemId: "9",
+    });
+  });
+
+  it("a conflict on only ONE half (shopId differs, itemId matches) is still reported — never silently accepted", () => {
+    expect(findIdentityConflict({ expectedShopId: "1", expectedItemId: "2" }, { shopId: "9", itemId: "2" })).not.toBeNull();
+  });
+});
+
+describe("resolveExpectedIdentity (task section 3/5)", () => {
+  it("prefers the file's complete pair over the server-resolved identity", () => {
+    expect(resolveExpectedIdentity({ expectedShopId: "1", expectedItemId: "2" }, { shopId: "9", itemId: "9" })).toEqual({
+      shopId: "1",
+      itemId: "2",
+    });
+  });
+
+  it("falls back to the server-resolved identity when the item has no file hint at all (paste-link mode, unchanged)", () => {
+    expect(resolveExpectedIdentity({}, { shopId: "9", itemId: "9" })).toEqual({ shopId: "9", itemId: "9" });
+  });
+
+  it("never mixes sources — a lone file itemId with no shopId falls back entirely to the resolved identity rather than pairing itemId (file) with shopId (server)", () => {
+    expect(resolveExpectedIdentity({ expectedItemId: "2" }, { shopId: "9", itemId: "9" })).toEqual({ shopId: "9", itemId: "9" });
+  });
+
+  it("falls back to null/null when neither side has anything (DISCOVER_IDENTITY_CAPTURE, unchanged)", () => {
+    expect(resolveExpectedIdentity({}, {})).toEqual({ shopId: null, itemId: null });
+  });
+});
+
+describe("buildImportedQueueItems / dedupeAndTruncateImportedRows (task sections 1/2/6)", () => {
+  it("one queue item per row, preserving expectedShopId/expectedItemId/sourceProductUrl/importedItemName exactly", () => {
+    const rows: ShopeeQueueSourceRow[] = [
+      { affiliateUrl: "https://s.shopee.com.my/a", expectedShopId: "1", expectedItemId: "2", sourceProductUrl: "https://shopee.com.my/product/1/2", importedItemName: "Widget" },
+    ];
+
+    const items = buildImportedQueueItems(rows, (url) => url);
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      affiliateUrl: "https://s.shopee.com.my/a",
+      expectedShopId: "1",
+      expectedItemId: "2",
+      sourceProductUrl: "https://shopee.com.my/product/1/2",
+      importedItemName: "Widget",
+      status: "PENDING",
+      retryCount: 0,
+    });
+  });
+
+  it("a row with only a partial identity hint (itemId, no shopId) never sets expectedShopId/expectedItemId at all", () => {
+    const rows: ShopeeQueueSourceRow[] = [{ affiliateUrl: "https://s.shopee.com.my/a", expectedItemId: "2" }];
+    const items = buildImportedQueueItems(rows, (url) => url);
+
+    expect(items[0].expectedShopId).toBeUndefined();
+    expect(items[0].expectedItemId).toBeUndefined();
+  });
+
+  it("dedupes by exact affiliateUrl, first occurrence wins — never a separate parallel array to misalign", () => {
+    const rows: ShopeeQueueSourceRow[] = [
+      { affiliateUrl: "https://s.shopee.com.my/a", expectedShopId: "1", expectedItemId: "1" },
+      { affiliateUrl: "https://s.shopee.com.my/a", expectedShopId: "999", expectedItemId: "999" },
+      { affiliateUrl: "https://s.shopee.com.my/b", expectedShopId: "2", expectedItemId: "2" },
+    ];
+
+    const result = dedupeAndTruncateImportedRows(rows);
+
+    expect(result.rows).toHaveLength(2);
+    expect(result.duplicatesRemoved).toBe(1);
+    expect(result.rows[0]).toMatchObject({ affiliateUrl: "https://s.shopee.com.my/a", expectedShopId: "1", expectedItemId: "1" });
+    expect(result.rows[1]).toMatchObject({ affiliateUrl: "https://s.shopee.com.my/b", expectedShopId: "2", expectedItemId: "2" });
+  });
+
+  it("truncates at MAX_QUEUE_ITEMS, and the LAST kept row still carries its own correct identity (no off-by-one at the boundary)", () => {
+    const rows: ShopeeQueueSourceRow[] = Array.from({ length: MAX_QUEUE_ITEMS + 5 }, (_, i) => ({
+      affiliateUrl: `https://s.shopee.com.my/row-${i}`,
+      expectedShopId: `shop-${i}`,
+      expectedItemId: `item-${i}`,
+    }));
+
+    const result = dedupeAndTruncateImportedRows(rows);
+
+    expect(result.truncated).toBe(true);
+    expect(result.rows).toHaveLength(MAX_QUEUE_ITEMS);
+    expect(result.rows[MAX_QUEUE_ITEMS - 1]).toMatchObject({
+      affiliateUrl: `https://s.shopee.com.my/row-${MAX_QUEUE_ITEMS - 1}`,
+      expectedShopId: `shop-${MAX_QUEUE_ITEMS - 1}`,
+      expectedItemId: `item-${MAX_QUEUE_ITEMS - 1}`,
+    });
+    expect(result.rows.some((row) => row.affiliateUrl === `https://s.shopee.com.my/row-${MAX_QUEUE_ITEMS}`)).toBe(false);
+  });
+});
+
+describe("createShopeeQueueController — file-import identity hardening end-to-end (task section 10)", () => {
+  /** Server resolution finds no identity at all — forces the queue to rely entirely on each row's OWN file-provided identity for the capture session, exactly the BROWSER_RESOLUTION_REQUIRED case this bug traced back to. */
+  function browserResolutionRequiredResult() {
+    return { status: "result" as const, result: { status: "BROWSER_RESOLUTION_REQUIRED" as const } };
+  }
+
+  /** Echoes back whatever identity it was actually started with as the captured facts — so a misaligned expected identity would be immediately visible in the final published item, not silently swallowed. */
+  function makeIdentityEchoBridge() {
+    const calls: Array<{ affiliateUrl: string; shopId: string | null; itemId: string | null; queueItemId?: string }> = [];
+    const bridge = {
+      state: IDLE_CAPTURE_STATE as ShopeeCaptureState,
+      startCapture: vi.fn((affiliateUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => {
+        calls.push({ affiliateUrl, shopId, itemId, queueItemId });
+        bridge.state = IDLE_CAPTURE_STATE;
+        setTimeout(() => {
+          bridge.state = {
+            phase: "captured",
+            facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: `product-${itemId}`, currentPrice: 100 } as never,
+          };
+        }, 5);
+      }),
+    };
+
+    return { bridge, calls };
+  }
+
+  function makeEchoDeps(): ShopeeQueueControllerDeps {
+    return {
+      analyzeLink: vi.fn().mockResolvedValue(browserResolutionRequiredResult()),
+      analyzeCaptured: vi.fn().mockImplementation((_url: string, facts: unknown) => Promise.resolve({ status: "result", result: { status: "STRONG_DEAL", score: 90, facts } })),
+      checkExtensionReady: vi.fn().mockResolvedValue(true),
+    };
+  }
+
+  it("7 rows (A-G): every row's expected identity stays with that exact row — no odd/even offset", async () => {
+    const letters = ["A", "B", "C", "D", "E", "F", "G"];
+    const rows: ShopeeQueueSourceRow[] = letters.map((letter) => ({
+      affiliateUrl: `https://s.shopee.com.my/row-${letter}`,
+      expectedShopId: `shop-${letter}`,
+      expectedItemId: `item-${letter}`,
+    }));
+
+    const deps = makeEchoDeps();
+    const controller = createShopeeQueueController(deps);
+    const { bridge, calls } = makeIdentityEchoBridge();
+
+    controller.setCaptureBridge(bridge);
+
+    const parsed = await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    expect(parsed.rows).toHaveLength(7);
+
+    for (const letter of letters) {
+      const call = calls.find((c) => c.affiliateUrl === `https://s.shopee.com.my/row-${letter}`);
+
+      expect(call?.shopId).toBe(`shop-${letter}`);
+      expect(call?.itemId).toBe(`item-${letter}`);
+
+      const item = controller.getState().items.find((candidate) => candidate.affiliateUrl === `https://s.shopee.com.my/row-${letter}`);
+
+      expect(item?.status).toBe("PUBLISHED");
+      expect(item?.shopId).toBe(`shop-${letter}`);
+      expect(item?.itemId).toBe(`item-${letter}`);
+    }
+  });
+
+  it("an invalid row removed from the middle of the batch never shifts the identity of the rows after it", async () => {
+    // Row C was already dropped upstream (the parser's own "no Shopee link
+    // found" rejection, before rows ever reach the queue) — only A, B, D,
+    // E, F, G are handed to processImportedRows.
+    const letters = ["A", "B", "D", "E", "F", "G"];
+    const rows: ShopeeQueueSourceRow[] = letters.map((letter) => ({
+      affiliateUrl: `https://s.shopee.com.my/row-${letter}`,
+      expectedShopId: `shop-${letter}`,
+      expectedItemId: `item-${letter}`,
+    }));
+
+    const deps = makeEchoDeps();
+    const controller = createShopeeQueueController(deps);
+    const { bridge, calls } = makeIdentityEchoBridge();
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    const dCall = calls.find((c) => c.affiliateUrl === "https://s.shopee.com.my/row-D");
+
+    expect(dCall?.shopId).toBe("shop-D");
+    expect(dCall?.itemId).toBe("item-D");
+  });
+
+  it("a duplicate row removed from the middle of the batch never shifts the identity of the rows after it", async () => {
+    const rows: ShopeeQueueSourceRow[] = [
+      { affiliateUrl: "https://s.shopee.com.my/row-A", expectedShopId: "shop-A", expectedItemId: "item-A" },
+      { affiliateUrl: "https://s.shopee.com.my/row-B", expectedShopId: "shop-B", expectedItemId: "item-B" },
+      // Exact duplicate of row B — removed by dedupeAndTruncateImportedRows.
+      { affiliateUrl: "https://s.shopee.com.my/row-B", expectedShopId: "shop-B", expectedItemId: "item-B" },
+      { affiliateUrl: "https://s.shopee.com.my/row-C", expectedShopId: "shop-C", expectedItemId: "item-C" },
+    ];
+
+    const deps = makeEchoDeps();
+    const controller = createShopeeQueueController(deps);
+    const { bridge, calls } = makeIdentityEchoBridge();
+
+    controller.setCaptureBridge(bridge);
+    const parsed = await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    expect(parsed.rows).toHaveLength(3);
+    expect(parsed.duplicatesRemoved).toBe(1);
+
+    const cCall = calls.find((c) => c.affiliateUrl === "https://s.shopee.com.my/row-C");
+
+    expect(cCall?.shopId).toBe("shop-C");
+    expect(cCall?.itemId).toBe("item-C");
+  });
+
+  /**
+   * A capture bridge that faithfully models the real extension's own
+   * identity check: it compares whatever shopId/itemId it was actually
+   * STARTED with (the "expected" identity `processOneItem` decided to pass
+   * — see resolveExpectedIdentity) against a FIXED "genuine" identity this
+   * helper is configured with (what the affiliate link truly, physically
+   * navigates to in a browser). A match succeeds with those facts; a
+   * mismatch fails as CAPTURE_IDENTITY_MISMATCH — exactly capture-session.js's
+   * own behaviour, unchanged by this fix.
+   */
+  function makeActualIdentityBridge(actualShopId: string, actualItemId: string) {
+    const calls: Array<{ affiliateUrl: string; shopId: string | null; itemId: string | null }> = [];
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((affiliateUrl: string, shopId: string | null, itemId: string | null) => {
+        calls.push({ affiliateUrl, shopId, itemId });
+        bridge.state = IDLE_CAPTURE_STATE;
+
+        setTimeout(() => {
+          const isDiscoverIdentity = shopId === null && itemId === null;
+          const matches = isDiscoverIdentity || (shopId === actualShopId && itemId === actualItemId);
+
+          bridge.state = matches
+            ? { phase: "captured", facts: { shopId: actualShopId, itemId: actualItemId, title: "p", currentPrice: 100 } as never }
+            : { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" };
+        }, 5);
+      }),
+    };
+
+    return { bridge, calls };
+  }
+
+  function makeQueueDeps(analyzeLink: ShopeeQueueControllerDeps["analyzeLink"]): ShopeeQueueControllerDeps {
+    return {
+      analyzeLink,
+      analyzeCaptured: vi.fn().mockImplementation((_url: string, facts: unknown) => Promise.resolve({ status: "result", result: { status: "STRONG_DEAL", score: 90, facts } })),
+      checkExtensionReady: vi.fn().mockResolvedValue(true),
+    };
+  }
+
+  function needsProductDataResult(shopId: string, itemId: string) {
+    return { status: "result" as const, result: { status: "NEEDS_PRODUCT_DATA" as const, shopId, itemId } };
+  }
+
+  it("A: file expected B, server resolves B, browser captures B -> success", async () => {
+    const deps = makeQueueDeps(vi.fn().mockResolvedValue(needsProductDataResult("shop-B", "item-B")));
+    const controller = createShopeeQueueController(deps);
+    const { bridge } = makeActualIdentityBridge("shop-B", "item-B");
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows([{ affiliateUrl: "https://s.shopee.com.my/row-B", expectedShopId: "shop-B", expectedItemId: "item-B" }]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    const item = controller.getState().items[0];
+
+    expect(item.status).toBe("PUBLISHED");
+    expect(item.shopId).toBe("shop-B");
+  });
+
+  it("B: file expected B, server resolves C (disagreement), browser captures B -> success — a server-resolution conflict is never terminal by itself", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue(needsProductDataResult("shop-C", "item-C"));
+    const deps = makeQueueDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+    const { bridge } = makeActualIdentityBridge("shop-B", "item-B");
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows([{ affiliateUrl: "https://s.shopee.com.my/row-B", expectedShopId: "shop-B", expectedItemId: "item-B" }]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    const item = controller.getState().items[0];
+
+    expect(item.status).toBe("PUBLISHED");
+    expect(item.shopId).toBe("shop-B");
+    expect(item.itemId).toBe("item-B");
+    // The capture session was verified against the FILE's identity, never
+    // the conflicting server-resolved one.
+    expect(bridge.startCapture).toHaveBeenCalledWith("https://s.shopee.com.my/row-B", "shop-B", "item-B", expect.any(String));
+  });
+
+  it("C: file expected B, server resolves C, browser genuinely captures C (a truly bad export row) -> fails safely, never published", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue(needsProductDataResult("shop-C", "item-C"));
+    const deps = makeQueueDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+    // The affiliate link genuinely, physically navigates to C — no matter
+    // what identity is passed in as "expected", the browser only ever
+    // finds C.
+    const { bridge } = makeActualIdentityBridge("shop-C", "item-C");
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows([{ affiliateUrl: "https://s.shopee.com.my/row-B", expectedShopId: "shop-B", expectedItemId: "item-B" }]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    const item = controller.getState().items[0];
+
+    expect(item.status).toBe("FAILED");
+    expect(item.status).not.toBe("PUBLISHED");
+    // Never silently published under the wrong (C) identity.
+    expect(item.shopId).not.toBe("shop-C");
+    // Retried automatically (transient) before finally failing — 1 initial + MAX_ITEM_RETRIES.
+    expect(bridge.startCapture).toHaveBeenCalledTimes(MAX_ITEM_RETRIES + 1);
+    expect(bridge.startCapture).toHaveBeenCalledWith("https://s.shopee.com.my/row-B", "shop-B", "item-B", expect.any(String));
+  });
+
+  it("D: file expected B, server resolution unavailable (BROWSER_RESOLUTION_REQUIRED), browser captures B -> success", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue(browserResolutionRequiredResult());
+    const deps = makeQueueDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+    const { bridge } = makeActualIdentityBridge("shop-B", "item-B");
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows([{ affiliateUrl: "https://s.shopee.com.my/row-B", expectedShopId: "shop-B", expectedItemId: "item-B" }]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    expect(controller.getState().items[0].status).toBe("PUBLISHED");
+    expect(bridge.startCapture).toHaveBeenCalledWith("https://s.shopee.com.my/row-B", "shop-B", "item-B", expect.any(String));
+  });
+
+  it("E: paste item with no file identity keeps the existing server-resolution behavior unchanged (see the dedicated 'paste-link mode is completely unaffected' test below for the full assertion)", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue(needsProductDataResult("server-shop", "server-item"));
+    const deps = makeQueueDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+    const { bridge } = makeActualIdentityBridge("server-shop", "server-item");
+
+    controller.setCaptureBridge(bridge);
+    await controller.processLinks("https://s.shopee.com.my/pasted");
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    expect(controller.getState().items[0].status).toBe("PUBLISHED");
+    expect(bridge.startCapture).toHaveBeenCalledWith("https://s.shopee.com.my/pasted", "server-shop", "server-item", expect.any(String));
+  });
+
+  it("F: retry preserves the FILE's expected identity despite the server resolving the wrong identity on every single attempt, including the retry", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue(needsProductDataResult("shop-C", "item-C"));
+    const deps = makeQueueDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+
+    const calls: Array<{ shopId: string | null; itemId: string | null }> = [];
+    let attempt = 0;
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((_affiliateUrl: string, shopId: string | null, itemId: string | null) => {
+        calls.push({ shopId, itemId });
+        attempt += 1;
+
+        const thisAttempt = attempt;
+
+        bridge.state = IDLE_CAPTURE_STATE;
+        setTimeout(() => {
+          // First attempt: a transient, identity-UNRELATED failure (forces
+          // a genuine retry). Second attempt (the retry): succeeds,
+          // proving the retry still used the file's own identity.
+          bridge.state =
+            thisAttempt === 1
+              ? { phase: "failed", reason: "CAPTURE_TIMEOUT" }
+              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+        }, 5);
+      }),
+    };
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows([{ affiliateUrl: "https://s.shopee.com.my/row-B", expectedShopId: "shop-B", expectedItemId: "item-B" }]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    expect(calls).toHaveLength(2);
+    expect(calls.every((c) => c.shopId === "shop-B" && c.itemId === "item-B")).toBe(true);
+    expect(controller.getState().items[0].status).toBe("PUBLISHED");
+    // The server kept resolving the wrong identity on every attempt,
+    // including the retry — never became terminal by itself.
+    expect(analyzeLink).toHaveBeenCalledTimes(2);
+  });
+
+  it("G: 7-row regression — rows 2/4/6 get deliberately WRONG server-resolved identities, but browser genuinely captures the correct file identity for every row -> all 7 succeed, no odd/even failure", async () => {
+    const letters = ["A", "B", "C", "D", "E", "F", "G"];
+    const wrongServerResolutionIndexes = new Set([1, 3, 5]); // rows 2, 4, 6 (0-indexed)
+
+    const analyzeLink = vi.fn().mockImplementation((affiliateUrl: string) => {
+      const index = letters.findIndex((letter) => affiliateUrl === `https://s.shopee.com.my/row-${letter}`);
+      const resolved = wrongServerResolutionIndexes.has(index) ? needsProductDataResult("shop-WRONG", "item-WRONG") : needsProductDataResult(`shop-${letters[index]}`, `item-${letters[index]}`);
+
+      return Promise.resolve(resolved);
+    });
+    const deps = makeQueueDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+    // Echoes back whatever identity it was actually started with — the
+    // browser genuinely lands on the correct product for every row.
+    const { bridge, calls } = makeIdentityEchoBridge();
+
+    controller.setCaptureBridge(bridge);
+
+    const rows: ShopeeQueueSourceRow[] = letters.map((letter) => ({
+      affiliateUrl: `https://s.shopee.com.my/row-${letter}`,
+      expectedShopId: `shop-${letter}`,
+      expectedItemId: `item-${letter}`,
+    }));
+
+    await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 8000);
+
+    for (const letter of letters) {
+      const item = controller.getState().items.find((candidate) => candidate.affiliateUrl === `https://s.shopee.com.my/row-${letter}`);
+
+      expect(item?.status).toBe("PUBLISHED");
+      expect(item?.shopId).toBe(`shop-${letter}`);
+      expect(item?.itemId).toBe(`item-${letter}`);
+
+      const call = calls.find((c) => c.affiliateUrl === `https://s.shopee.com.my/row-${letter}`);
+
+      // Every capture was verified against the FILE's identity — never the
+      // wrong server-resolved one — regardless of position in the batch.
+      expect(call?.shopId).toBe(`shop-${letter}`);
+      expect(call?.itemId).toBe(`item-${letter}`);
+    }
+  });
+
+  it("logs SERVER_RESOLUTION_CONFLICT (never a terminal failure) when the server disagrees with the file's identity", async () => {
+    const logSpy = vi.spyOn(console, "log");
+    const analyzeLink = vi.fn().mockResolvedValue(needsProductDataResult("shop-WRONG", "item-WRONG"));
+    const deps = makeQueueDeps(analyzeLink);
+    const controller = createShopeeQueueController(deps);
+    const { bridge } = makeActualIdentityBridge("shop-B", "item-B");
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows([{ affiliateUrl: "https://s.shopee.com.my/row-B", expectedShopId: "shop-B", expectedItemId: "item-B" }]);
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    const lines = logSpy.mock.calls.filter((call) => call[0] === "[shopee-file-item]").map((call) => call[1]);
+
+    expect(
+      lines.some(
+        (line) => line.includes("event=SERVER_RESOLUTION_CONFLICT") && line.includes("resolvedShopId=shop-WRONG") && line.includes("resolvedItemId=item-WRONG")
+      )
+    ).toBe(true);
+    expect(controller.getState().items[0].status).toBe("PUBLISHED");
+
+    logSpy.mockRestore();
+  });
+
+  it(`truncates a file batch of more than ${MAX_QUEUE_ITEMS} rows exactly like the existing limit, and the last kept row still gets its own correct identity`, async () => {
+    const rows: ShopeeQueueSourceRow[] = Array.from({ length: MAX_QUEUE_ITEMS + 10 }, (_, i) => ({
+      affiliateUrl: `https://s.shopee.com.my/row-${i}`,
+      expectedShopId: `shop-${i}`,
+      expectedItemId: `item-${i}`,
+    }));
+
+    const deps = makeEchoDeps();
+    const controller = createShopeeQueueController(deps);
+    const { bridge, calls } = makeIdentityEchoBridge();
+
+    controller.setCaptureBridge(bridge);
+    const parsed = await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 25000);
+
+    expect(parsed.truncated).toBe(true);
+    expect(controller.getState().items).toHaveLength(MAX_QUEUE_ITEMS);
+
+    const lastCall = calls.find((c) => c.affiliateUrl === `https://s.shopee.com.my/row-${MAX_QUEUE_ITEMS - 1}`);
+
+    expect(lastCall?.shopId).toBe(`shop-${MAX_QUEUE_ITEMS - 1}`);
+    expect(lastCall?.itemId).toBe(`item-${MAX_QUEUE_ITEMS - 1}`);
+    expect(calls.some((c) => c.affiliateUrl === `https://s.shopee.com.my/row-${MAX_QUEUE_ITEMS}`)).toBe(false);
+  }, 30000);
+
+  it("retry of row 2 (task section 7): automatic retry after a transient capture failure reuses the SAME expectedShopId/expectedItemId, never another row's", async () => {
+    const rows: ShopeeQueueSourceRow[] = ["A", "B", "C"].map((letter) => ({
+      affiliateUrl: `https://s.shopee.com.my/row-${letter}`,
+      expectedShopId: `shop-${letter}`,
+      expectedItemId: `item-${letter}`,
+    }));
+
+    const deps = makeEchoDeps();
+    const controller = createShopeeQueueController(deps);
+
+    const calls: Array<{ affiliateUrl: string; shopId: string | null; itemId: string | null }> = [];
+    const attemptsByUrl = new Map<string, number>();
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((affiliateUrl: string, shopId: string | null, itemId: string | null) => {
+        calls.push({ affiliateUrl, shopId, itemId });
+        const attempt = (attemptsByUrl.get(affiliateUrl) ?? 0) + 1;
+
+        attemptsByUrl.set(affiliateUrl, attempt);
+        bridge.state = IDLE_CAPTURE_STATE;
+
+        setTimeout(() => {
+          // Row B's FIRST attempt fails transiently; every other attempt
+          // (including row B's own retry) succeeds.
+          bridge.state =
+            affiliateUrl === "https://s.shopee.com.my/row-B" && attempt === 1
+              ? { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" }
+              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+        }, 5);
+      }),
+    };
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 8000);
+
+    const rowBCalls = calls.filter((c) => c.affiliateUrl === "https://s.shopee.com.my/row-B");
+
+    expect(rowBCalls).toHaveLength(2);
+    expect(rowBCalls.every((c) => c.shopId === "shop-B" && c.itemId === "item-B")).toBe(true);
+
+    const rowBItem = controller.getState().items.find((item) => item.affiliateUrl === "https://s.shopee.com.my/row-B");
+
+    expect(rowBItem?.status).toBe("PUBLISHED");
+    expect(rowBItem?.shopId).toBe("shop-B");
+    expect(rowBItem?.itemId).toBe("item-B");
+
+    // Rows A and C were never affected by B's retry.
+    const rowAItem = controller.getState().items.find((item) => item.affiliateUrl === "https://s.shopee.com.my/row-A");
+    const rowCItem = controller.getState().items.find((item) => item.affiliateUrl === "https://s.shopee.com.my/row-C");
+
+    expect(rowAItem?.shopId).toBe("shop-A");
+    expect(rowCItem?.shopId).toBe("shop-C");
+  });
+
+  it("retry of row 4 in a larger batch: the retried row's identity is unaffected by every other row's own processing", async () => {
+    const letters = ["A", "B", "C", "D", "E", "F"];
+    const rows: ShopeeQueueSourceRow[] = letters.map((letter) => ({
+      affiliateUrl: `https://s.shopee.com.my/row-${letter}`,
+      expectedShopId: `shop-${letter}`,
+      expectedItemId: `item-${letter}`,
+    }));
+
+    const deps = makeEchoDeps();
+    const controller = createShopeeQueueController(deps);
+
+    const calls: Array<{ affiliateUrl: string; shopId: string | null; itemId: string | null }> = [];
+    const attemptsByUrl = new Map<string, number>();
+    const bridge: ShopeeCaptureBridge = {
+      state: IDLE_CAPTURE_STATE,
+      startCapture: vi.fn((affiliateUrl: string, shopId: string | null, itemId: string | null) => {
+        calls.push({ affiliateUrl, shopId, itemId });
+        const attempt = (attemptsByUrl.get(affiliateUrl) ?? 0) + 1;
+
+        attemptsByUrl.set(affiliateUrl, attempt);
+        bridge.state = IDLE_CAPTURE_STATE;
+
+        setTimeout(() => {
+          bridge.state =
+            affiliateUrl === "https://s.shopee.com.my/row-D" && attempt === 1
+              ? { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" }
+              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+        }, 5);
+      }),
+    };
+
+    controller.setCaptureBridge(bridge);
+    await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 8000);
+
+    const rowDCalls = calls.filter((c) => c.affiliateUrl === "https://s.shopee.com.my/row-D");
+
+    expect(rowDCalls).toHaveLength(2);
+    expect(rowDCalls.every((c) => c.shopId === "shop-D" && c.itemId === "item-D")).toBe(true);
+
+    for (const letter of letters) {
+      const item = controller.getState().items.find((candidate) => candidate.affiliateUrl === `https://s.shopee.com.my/row-${letter}`);
+
+      expect(item?.status).toBe("PUBLISHED");
+      expect(item?.shopId).toBe(`shop-${letter}`);
+      expect(item?.itemId).toBe(`item-${letter}`);
+    }
+  });
+
+  it("paste-link mode is completely unaffected: items from processLinks never carry expectedShopId/expectedItemId, and capture uses the server-resolved identity exactly as before", async () => {
+    const analyzeLink = vi.fn().mockResolvedValue({ status: "result", result: { status: "NEEDS_PRODUCT_DATA", shopId: "server-shop", itemId: "server-item" } });
+    const deps: ShopeeQueueControllerDeps = {
+      analyzeLink,
+      analyzeCaptured: vi.fn().mockResolvedValue(strongDealResult({ facts: { shopId: "server-shop", itemId: "server-item", title: "p", currentPrice: 100 } })),
+      checkExtensionReady: vi.fn().mockResolvedValue(true),
+    };
+    const controller = createShopeeQueueController(deps);
+    const { bridge, calls } = makeIdentityEchoBridge();
+
+    controller.setCaptureBridge(bridge);
+    await controller.processLinks("https://s.shopee.com.my/pasted");
+    await waitFor(() => controller.getState().processing === false, 5000);
+
+    expect(controller.getState().items[0].expectedShopId).toBeUndefined();
+    expect(controller.getState().items[0].expectedItemId).toBeUndefined();
+    expect(calls[0]).toMatchObject({ shopId: "server-shop", itemId: "server-item" });
+    expect(controller.getState().items[0].status).toBe("PUBLISHED");
   });
 });

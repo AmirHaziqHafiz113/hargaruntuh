@@ -307,7 +307,7 @@ describe("K: file price is never treated as authoritative — it is exposed only
     // no `verifiedPrice`/`currentPrice`/`authoritative` field exists on it
     // at all, so nothing downstream could mistake it for a captured fact.
     expect(Object.keys(result.rows[0]).sort()).toEqual(
-      ["affiliateUrl", "itemId", "itemName", "price", "productUrl", "shopName", "commissionRate", "commission"].sort()
+      ["affiliateUrl", "shopId", "itemId", "itemName", "price", "productUrl", "shopName", "commissionRate", "commission"].sort()
     );
   });
 

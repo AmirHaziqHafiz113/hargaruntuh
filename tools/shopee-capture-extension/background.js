@@ -613,7 +613,13 @@ export async function handleCaptureResult(message, sender, sendResponse) {
     await retireCaptureTabToPlaceholder(session.shopeeTabId, session.queueItemId);
 
     try {
-      await chrome.tabs.sendMessage(session.adminTabId, { type: "CAPTURE_RESULT", captureId, status, facts });
+      // actualShopId/actualItemId (only ever populated for
+      // CAPTURE_IDENTITY_MISMATCH — see capture-session.js) are forwarded
+      // on, same as `facts`, purely as diagnostics for the file-import
+      // identity hardening's own [shopee-file-item] log
+      // (shopee-queue-controller.ts) — never consulted by any capture
+      // decision here.
+      await chrome.tabs.sendMessage(session.adminTabId, { type: "CAPTURE_RESULT", captureId, status, facts, actualShopId, actualItemId });
       sendResponse({ ok: true });
     } catch {
       // The admin tab may have been closed/navigated away — nothing further

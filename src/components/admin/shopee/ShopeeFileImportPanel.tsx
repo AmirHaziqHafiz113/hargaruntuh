@@ -4,29 +4,34 @@
  * Shopee Bulk Intake — FILE IMPORT (task Part B). Sits directly underneath
  * the existing paste-textarea in ShopeeQueuePanel.tsx as an "OR" alternative
  * input method — it converges into the EXACT SAME existing queue
- * (`processLinks`, passed in as a prop) that the paste flow already uses.
- * This component owns only: file selection/validation, calling the pure
- * parser (import-file-parser.ts) for a PREVIEW, and — once the admin
- * explicitly clicks "Process N Products" — building the same newline-joined
- * affiliate-URL text the paste textarea would produce and handing it to the
- * existing queue. Nothing here talks to Chrome capture, Tavily, DeepSeek,
- * or DealJudge; that all remains entirely inside the existing queue this
- * component merely feeds.
+ * (`processImportedRows`, passed in as a prop) that the paste flow's own
+ * `processLinks` shares an engine with (same runLoop/processOneItem/retry/
+ * capture/analysis/publication — see shopee-queue-controller.ts). This
+ * component owns only: file selection/validation, calling the pure parser
+ * (import-file-parser.ts) for a PREVIEW, and — once the admin explicitly
+ * clicks "Process N Products" — handing the parsed ROW OBJECTS (not
+ * collapsed URL text) to the queue, so each row's own Product-Link-derived
+ * expectedShopId/expectedItemId survives into its queue item (file-import
+ * identity hardening: a file-imported item's capture session must be
+ * verified against the identity the FILE already knows, not only whatever
+ * the server's own per-request redirect resolution comes up with). Nothing
+ * here talks to Chrome capture, Tavily, DeepSeek, or DealJudge; that all
+ * remains entirely inside the existing queue this component merely feeds.
  */
 
 import { useEffect, useRef, useState } from "react";
 
 import { selectBatchReadyForReconciliation, type TrackedFileImportBatch } from "@/lib/admin/shopee/file-import-batch-tracking";
-import { buildQueueTextFromImportedRows, parseShopeeImportFile, type ShopeeImportParseResult } from "@/lib/admin/shopee/import-file-parser";
+import { parseShopeeImportFile, type ShopeeImportParseResult } from "@/lib/admin/shopee/import-file-parser";
 import { reconcileCategoriesForShopeeBatch } from "@/lib/admin/shopee/targeted-category-reconciliation";
 
-import { MAX_QUEUE_ITEMS, type ShopeeQueueItem } from "./shopee-queue-controller";
+import { MAX_QUEUE_ITEMS, type ParsedQueueRows, type ShopeeQueueItem, type ShopeeQueueSourceRow } from "./shopee-queue-controller";
 
 const ACCEPTED_EXTENSIONS = [".csv", ".json", ".txt"];
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 
 interface ShopeeFileImportPanelProps {
-  processLinks: (rawText: string) => Promise<{ urls: string[]; truncated: boolean }>;
+  processImportedRows: (rows: ShopeeQueueSourceRow[]) => Promise<ParsedQueueRows>;
   processing: boolean;
   /** The existing queue's own live items — read-only here, used ONLY to detect when a file-imported batch has finished processing (see file-import-batch-tracking.ts). Never written to. */
   queueItems: ShopeeQueueItem[];
@@ -60,7 +65,7 @@ function validateFile(file: File): string | null {
   return null;
 }
 
-export function ShopeeFileImportPanel({ processLinks, processing, queueItems }: ShopeeFileImportPanelProps) {
+export function ShopeeFileImportPanel({ processImportedRows, processing, queueItems }: ShopeeFileImportPanelProps) {
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [result, setResult] = useState<ShopeeImportParseResult | null>(null);
@@ -171,30 +176,42 @@ export function ShopeeFileImportPanel({ processLinks, processing, queueItems }: 
       return;
     }
 
-    // The SAME input shape the paste textarea already produces — one
-    // affiliate URL per line — handed to the EXISTING queue's own entry
-    // point. No second queue, no second enqueue path.
-    const rawText = buildQueueTextFromImportedRows(result.rows);
-    const parsed = await processLinks(rawText);
+    // ONE object per row, straight from the parser's own output — never
+    // split into a URLs array plus a separate identity array (task section
+    // 6's own audit concern: this is exactly what "stop losing the row
+    // identity metadata" means). Each row's affiliateUrl is the Offer Link
+    // (the CTA, used for processing/storage, byte-for-byte); shopId/itemId
+    // (only ever set as a pair — see import-file-parser.ts's resolveRow)
+    // are identity EVIDENCE, carried alongside, never instead of it.
+    const sourceRows: ShopeeQueueSourceRow[] = result.rows.map((row) => ({
+      affiliateUrl: row.affiliateUrl,
+      ...(row.shopId && row.itemId ? { expectedShopId: row.shopId, expectedItemId: row.itemId } : {}),
+      ...(row.productUrl ? { sourceProductUrl: row.productUrl } : {}),
+      ...(row.itemName ? { importedItemName: row.itemName } : {}),
+    }));
+
+    const parsed = await processImportedRows(sourceRows);
 
     // Targeted, batch-scoped category reconciliation (task section 8) — is
-    // NOT fired here. `processLinks` only enqueued these items; the queue's
-    // own async run loop hasn't persisted anything yet at this point. This
-    // batch is tracked instead, and the useEffect above fires reconciliation
-    // once every one of these SAME urls (scoped to what the queue actually
-    // accepted — `parsed.urls`, already truncated to the existing limit)
-    // reaches a terminal status.
-    const enqueuedUrls = new Set(parsed.urls);
-    const itemIds = result.rows.filter((row) => enqueuedUrls.has(row.affiliateUrl)).map((row) => row.itemId).filter((id): id is string => Boolean(id));
+    // NOT fired here. `processImportedRows` only enqueued these items; the
+    // queue's own async run loop hasn't persisted anything yet at this
+    // point. This batch is tracked instead, and the useEffect above fires
+    // reconciliation once every one of these SAME rows (scoped to exactly
+    // what the queue actually accepted — `parsed.rows`, already deduped and
+    // truncated to the existing limit) reaches a terminal status. Uses the
+    // SAME preserved itemIds the final queue items themselves carry —
+    // never re-derived from the original (pre-dedup/truncation) file rows.
+    const affiliateUrls = parsed.rows.map((row) => row.affiliateUrl);
+    const itemIds = parsed.rows.map((row) => row.expectedItemId).filter((id): id is string => Boolean(id));
 
-    if (parsed.urls.length > 0 && itemIds.length > 0) {
-      setPendingReconciliationBatch({ id: generateBatchId(), affiliateUrls: parsed.urls, itemIds });
+    if (affiliateUrls.length > 0 && itemIds.length > 0) {
+      setPendingReconciliationBatch({ id: generateBatchId(), affiliateUrls, itemIds });
     }
 
     setConfirmation(
       parsed.truncated
-        ? `${parsed.urls.length} products queued — this file contained more than the ${MAX_QUEUE_ITEMS}-item queue limit, so only the first ${MAX_QUEUE_ITEMS} were queued.`
-        : `${parsed.urls.length} products queued.`
+        ? `${affiliateUrls.length} products queued — this file contained more than the ${MAX_QUEUE_ITEMS}-item queue limit, so only the first ${MAX_QUEUE_ITEMS} were queued.`
+        : `${affiliateUrls.length} products queued.`
     );
     setResult(null);
     setFileName(null);

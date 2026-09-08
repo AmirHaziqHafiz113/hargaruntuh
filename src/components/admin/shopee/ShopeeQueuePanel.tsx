@@ -178,7 +178,7 @@ export function ShopeeQueuePanel() {
         </div>
       </div>
 
-      <ShopeeFileImportPanel processLinks={queue.processLinks} processing={queue.processing} queueItems={queue.items} />
+      <ShopeeFileImportPanel processImportedRows={queue.processImportedRows} processing={queue.processing} queueItems={queue.items} />
 
       {currentItem ? (
         <div className="rounded-lg border border-line bg-canvas p-3 text-sm">

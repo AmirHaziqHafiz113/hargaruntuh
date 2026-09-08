@@ -124,6 +124,12 @@ chrome.runtime.onMessage.addListener((message) => {
       captureId: message.captureId,
       status: message.status,
       facts: message.facts,
+      // Diagnostics only (file-import identity hardening's [shopee-file-item]
+      // log, shopee-queue-controller.ts) — only ever set for a
+      // CAPTURE_IDENTITY_MISMATCH result; never consulted by any capture
+      // decision on this side either.
+      actualShopId: message.actualShopId,
+      actualItemId: message.actualItemId,
     });
 
     return;
