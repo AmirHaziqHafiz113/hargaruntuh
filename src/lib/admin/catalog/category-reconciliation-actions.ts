@@ -21,12 +21,12 @@
 
 import { revalidatePath } from "next/cache";
 
-import { categories } from "@/config/categories";
 import { backfillProductCategories, type CategoryBackfillResult } from "@/ingestion/category-backfill";
 import { requireAdmin } from "@/lib/auth/admin";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import {
+  MATCH_SOURCE_LABELS,
   type CategoryReconciliationApplyState,
   type CategoryReconciliationDryRunState,
   type CategoryReconciliationExample,
@@ -35,12 +35,11 @@ import {
 /** Enough to give the admin a concrete sense of what will change, without dumping the entire scan onto the page. */
 const MAX_EXAMPLES = 8;
 
-const CATEGORY_NAME_BY_SLUG = new Map<string, string>(categories.map((category) => [category.slug, category.name]));
-
 function toExamples(result: CategoryBackfillResult): CategoryReconciliationExample[] {
   return result.candidates.slice(0, MAX_EXAMPLES).map((candidate) => ({
     productName: candidate.productName,
-    categoryName: CATEGORY_NAME_BY_SLUG.get(candidate.matchedCategorySlug) ?? candidate.matchedCategorySlug,
+    categoryName: candidate.matchedCategoryName,
+    source: MATCH_SOURCE_LABELS[candidate.matchSource] ?? candidate.matchSource,
   }));
 }
 

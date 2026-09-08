@@ -107,4 +107,38 @@ describe("persistNormalizedListingObservation — no import_runs, no runIngestio
     expect(result.ok).toBe(true);
     expect(persistListingMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: null }));
   });
+
+  describe("shared category resolver fallback (category-resolver.ts)", () => {
+    it("classifies from the title when no categorySlug was supplied at all", async () => {
+      loadCategoryIdsMock.mockResolvedValue(new Map([["appliances", "cat-appliances"]]));
+
+      await persistNormalizedListingObservation(listing({ title: "10kg Heat Pump Dryer", categorySlug: undefined }));
+
+      expect(persistListingMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: "cat-appliances" }));
+    });
+
+    it("uses an explicit, valid categorySlug directly, without falling back to title classification", async () => {
+      loadCategoryIdsMock.mockResolvedValue(new Map([["appliances", "cat-appliances"], ["electronics", "cat-electronics"]]));
+
+      await persistNormalizedListingObservation(listing({ title: "10kg Heat Pump Dryer", categorySlug: "electronics" }));
+
+      expect(persistListingMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: "cat-electronics" }));
+    });
+
+    it("falls back to title classification when the supplied categorySlug is unknown/invalid", async () => {
+      loadCategoryIdsMock.mockResolvedValue(new Map([["appliances", "cat-appliances"]]));
+
+      await persistNormalizedListingObservation(listing({ title: "10kg Heat Pump Dryer", categorySlug: "not-a-real-category" }));
+
+      expect(persistListingMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: "cat-appliances" }));
+    });
+
+    it("leaves categoryId null when neither an explicit category nor the title yields a confident match", async () => {
+      loadCategoryIdsMock.mockResolvedValue(new Map([["appliances", "cat-appliances"]]));
+
+      await persistNormalizedListingObservation(listing({ title: "Special Offer Bundle Pack", categorySlug: undefined }));
+
+      expect(persistListingMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: null }));
+    });
+  });
 });

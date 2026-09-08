@@ -90,6 +90,7 @@ export function CategoryReconciliationPanel() {
                 {dryRunState.examples.map((example) => (
                   <li key={example.productName}>
                     {example.productName} → {example.categoryName}
+                    <span className="text-ink-400"> (Source: {example.source})</span>
                   </li>
                 ))}
               </ul>

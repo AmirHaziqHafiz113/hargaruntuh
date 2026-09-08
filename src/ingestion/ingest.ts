@@ -23,6 +23,7 @@
 
 import "server-only";
 
+import { resolveCanonicalProductCategory } from "./category-resolver";
 import { createHeartbeatController } from "./heartbeat";
 import {
   createImportRun,
@@ -303,11 +304,16 @@ async function processItem(
   }
 
   // Categories are never auto-created either, but an unknown one is stored as
-  // null rather than losing an otherwise valid listing.
-  const categoryId =
-    listing.categorySlug === undefined
-      ? null
-      : context.categoryIds.get(listing.categorySlug) ?? null;
+  // null rather than losing an otherwise valid listing. Shared resolver
+  // (category-resolver.ts): prefers the adapter's own explicit categorySlug,
+  // falls back to deterministic title classification — same boundary
+  // persistNormalizedListingObservation() uses, so every ingestion path
+  // gets identical category behavior.
+  const categoryResolution = resolveCanonicalProductCategory({
+    explicitCategorySlug: listing.categorySlug,
+    title: listing.title,
+  });
+  const categoryId = categoryResolution.slug === null ? null : context.categoryIds.get(categoryResolution.slug) ?? null;
 
   try {
     const merchantId = await resolveMerchant(context, marketplaceId, listing);

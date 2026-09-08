@@ -109,11 +109,11 @@ describe("analyzeShopeeAffiliateLink", () => {
     );
   });
 
-  // Category-assignment production fix (task section 2): Shopee capture has
-  // no dedicated category field, so the captured TITLE is mapped through
-  // the EXISTING shopee-my keyword mapper (mapShopeeCategoryToSlug) —
+  // Category-assignment production fix (revised): Shopee capture has no
+  // dedicated category field, so the captured TITLE is classified through
+  // the SHARED product-family title classifier (category-resolver.ts) —
   // reused verbatim, never a second Shopee-specific classifier.
-  it("D: derives categorySlug from the captured title via the existing keyword mapper and preserves it through to persistNormalizedListingObservation", async () => {
+  it("D: derives categorySlug from the captured title via the shared title classifier and preserves it through to persistNormalizedListingObservation", async () => {
     const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
 
     await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
@@ -124,11 +124,22 @@ describe("analyzeShopeeAffiliateLink", () => {
     expect(persistNormalizedListingObservation).toHaveBeenCalledWith(expect.objectContaining({ categorySlug: "gaming" }));
   });
 
-  it("never fabricates a category — a title matching no known keyword leaves categorySlug undefined (persisted as null, never guessed)", async () => {
+  it("the default fixture title (a washer) now correctly resolves to appliances — the exact production gap this fix closes", async () => {
     const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
 
     await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
       fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150, "Haier 20KG Washer")),
+      judge,
+    });
+
+    expect(persistNormalizedListingObservation).toHaveBeenCalledWith(expect.objectContaining({ categorySlug: "appliances" }));
+  });
+
+  it("never fabricates a category — a title matching no known product family leaves categorySlug undefined (persisted as null, never guessed)", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+
+    await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+      fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150, "Special Offer Bundle Pack")),
       judge,
     });
 

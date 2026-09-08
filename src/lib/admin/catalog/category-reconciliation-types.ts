@@ -6,9 +6,18 @@
  * for an unexpected failure.
  */
 
+/** Human-readable label for CategoryBackfillMatchSource (src/ingestion/category-backfill.ts) — shown in the admin UI so a mapping's provenance is never a mystery. */
+export const MATCH_SOURCE_LABELS: Record<string, string> = {
+  "product-name": "title rule",
+  "brand-name": "title rule (brand + name)",
+  "listing-title": "title rule (listing title)",
+};
+
 export interface CategoryReconciliationExample {
   productName: string;
   categoryName: string;
+  /** e.g. "title rule" — see MATCH_SOURCE_LABELS. Never fabricated; always derived from the actual match the resolver made. */
+  source: string;
 }
 
 export interface CategoryReconciliationDryRunState {

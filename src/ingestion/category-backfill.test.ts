@@ -10,11 +10,21 @@ vi.mock("./repository", () => ({ loadCategoryIds }));
 
 import { backfillProductCategories } from "./category-backfill";
 
-function selectChain(rows: Array<{ id: string; name: string }>) {
+interface FixtureProduct {
+  id: string;
+  name: string;
+  brand?: string | null;
+  listings?: Array<{ title: string }>;
+}
+
+function selectChain(rows: FixtureProduct[]) {
   return {
     select: () => ({
       is: () => ({
-        limit: async () => ({ data: rows, error: null }),
+        limit: async () => ({
+          data: rows.map((row) => ({ id: row.id, name: row.name, brand: row.brand ?? null, listings: row.listings ?? [] })),
+          error: null,
+        }),
       }),
     }),
   };
@@ -36,22 +46,27 @@ beforeEach(() => {
     new Map([
       ["electronics", "cat-electronics"],
       ["gaming", "cat-gaming"],
+      ["appliances", "cat-appliances"],
+      ["home-living", "cat-home-living"],
     ])
   );
 });
 
 describe("backfillProductCategories — dry run", () => {
   it("D: a product whose stored name confidently maps to a canonical category is reported as a candidate, nothing written", async () => {
-    fromSpy.mockReturnValueOnce(
-      selectChain([{ id: "prod-1", name: "Razer BlackShark V2 X Gaming Headset" }])
-    );
+    fromSpy.mockReturnValueOnce(selectChain([{ id: "prod-1", name: "Razer BlackShark V2 X Gaming Headset" }]));
 
     const result = await backfillProductCategories({ dryRun: true });
 
     expect(result.dryRun).toBe(true);
     expect(result.applied).toBe(0);
     expect(result.candidates).toHaveLength(1);
-    expect(result.candidates[0]).toMatchObject({ productId: "prod-1", matchedCategorySlug: "gaming" });
+    expect(result.candidates[0]).toMatchObject({
+      productId: "prod-1",
+      matchedCategorySlug: "gaming",
+      matchedCategoryName: "Gaming",
+      matchSource: "product-name",
+    });
     // Only the SELECT ran — no update call at all in dry-run mode.
     expect(fromSpy).toHaveBeenCalledTimes(1);
   });
@@ -68,7 +83,7 @@ describe("backfillProductCategories — dry run", () => {
     fromSpy.mockReturnValueOnce(
       selectChain([
         { id: "prod-1", name: "ASUS ROG Gaming Laptop" },
-        { id: "prod-2", name: "Panasonic Electronic Rice Cooker" },
+        { id: "prod-2", name: "Panasonic Electric Rice Cooker" },
         { id: "prod-3", name: "Unbranded Item" },
       ])
     );
@@ -78,13 +93,73 @@ describe("backfillProductCategories — dry run", () => {
     expect(result.scanned).toBe(3);
     expect(result.candidates.map((c) => c.productId)).toEqual(["prod-1", "prod-2"]);
   });
+
+  it("uses production-shaped examples currently unmatched (task's own 71-unmatched investigation)", async () => {
+    fromSpy.mockReturnValueOnce(
+      selectChain([
+        { id: "p1", name: 'Toshiba 75" C350MP QLED VIDA TV' },
+        { id: "p2", name: "Khind 16 Inch Table Fan EF1621" },
+        { id: "p3", name: "DESSINI Dual Fuel Gas Cooker" },
+        { id: "p4", name: "Dyson V8 Cordless Vacuum" },
+        { id: "p5", name: "Haier 450L Multi Door Refrigerator" },
+      ])
+    );
+
+    const result = await backfillProductCategories({ dryRun: true });
+
+    expect(result.candidates.map((c) => c.matchedCategorySlug)).toEqual(["electronics", "appliances", "home-living", "appliances", "appliances"]);
+  });
+
+  describe("test 9: uses listing evidence when the product name alone is ambiguous", () => {
+    it("classifies from a brand-prefixed name when the bare name has no family word", async () => {
+      fromSpy.mockReturnValueOnce(selectChain([{ id: "prod-1", name: "VIDA 75 Inch", brand: "Toshiba QLED TV" }]));
+
+      const result = await backfillProductCategories({ dryRun: true });
+
+      expect(result.candidates).toHaveLength(1);
+      expect(result.candidates[0]).toMatchObject({ matchedCategorySlug: "electronics", matchSource: "brand-name" });
+    });
+
+    it("falls back to a listing's own (more descriptive) title when name and brand both fail to classify", async () => {
+      fromSpy.mockReturnValueOnce(
+        selectChain([
+          {
+            id: "prod-1",
+            name: "Model X500",
+            listings: [{ title: "Generic Model X500 Bundle" }, { title: "Model X500 Front Load Washing Machine 8kg" }],
+          },
+        ])
+      );
+
+      const result = await backfillProductCategories({ dryRun: true });
+
+      expect(result.candidates).toHaveLength(1);
+      expect(result.candidates[0]).toMatchObject({ matchedCategorySlug: "appliances", matchSource: "listing-title" });
+    });
+
+    it("prefers the product name over listing titles when the name alone already classifies", async () => {
+      fromSpy.mockReturnValueOnce(
+        selectChain([{ id: "prod-1", name: "Toshiba QLED TV", listings: [{ title: "Some Unrelated Washing Machine Bundle" }] }])
+      );
+
+      const result = await backfillProductCategories({ dryRun: true });
+
+      expect(result.candidates[0]).toMatchObject({ matchedCategorySlug: "electronics", matchSource: "product-name" });
+    });
+
+    it("never treats a bare brand as sufficient evidence on its own", async () => {
+      fromSpy.mockReturnValueOnce(selectChain([{ id: "prod-1", name: "Samsung", brand: "Samsung", listings: [{ title: "Samsung Official Store" }] }]));
+
+      const result = await backfillProductCategories({ dryRun: true });
+
+      expect(result.candidates).toHaveLength(0);
+    });
+  });
 });
 
 describe("backfillProductCategories — apply mode", () => {
   it("G: applies the matched category_id only for confidently-matched candidates, scoped to category_id IS NULL", async () => {
-    fromSpy
-      .mockReturnValueOnce(selectChain([{ id: "prod-1", name: "Gaming Mouse Wireless" }]))
-      .mockReturnValueOnce(updateChain());
+    fromSpy.mockReturnValueOnce(selectChain([{ id: "prod-1", name: "Gaming Mouse Wireless" }])).mockReturnValueOnce(updateChain());
 
     const result = await backfillProductCategories({ dryRun: false });
 

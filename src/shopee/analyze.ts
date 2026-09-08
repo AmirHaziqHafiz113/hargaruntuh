@@ -48,7 +48,7 @@
 import "server-only";
 
 import { getAiDealJudgeMinScore } from "@/ai/deal-judge/config";
-import { mapShopeeCategoryToSlug } from "@/ingestion/adapters/shopee-my/category-map";
+import { classifyProductTitleCategory } from "@/ingestion/category-resolver";
 import { persistNormalizedListingObservation } from "@/ingestion/observe-listing";
 import { loadMarketplaceIds } from "@/ingestion/repository";
 import { DEFAULT_VARIANT_ID, type NormalizedListing } from "@/ingestion/types";
@@ -395,21 +395,25 @@ export async function runShopeeDealPipeline(
     // productUrl above (task section 3/8).
     affiliateUrl: facts.affiliateUrl,
     imageUrl: facts.imageUrl ?? undefined,
-    // Production fix (category-assignment investigation): Shopee's own
-    // capture has no dedicated category field to preserve (confirmed by
-    // tracing tools/shopee-capture-extension's extraction — it reads only
-    // title/price/availability/image, never a category breadcrumb), so
-    // there is no live source category to pass through untouched here.
-    // What IS already stored and reusable is the captured product TITLE —
-    // the SAME deterministic, keyword-based mapper the existing shopee-my
-    // bulk-feed adapter already ships (mapShopeeCategoryToSlug,
-    // src/ingestion/adapters/shopee-my/category-map.ts) is reused verbatim
-    // against it, never a second Shopee-specific classifier and never
-    // DeepSeek. `undefined` (no confident match) is handled identically to
-    // every other ingestion path — persistNormalizedListingObservation
-    // stores `category_id: null` rather than guessing (see
-    // src/ingestion/observe-listing.ts).
-    categorySlug: mapShopeeCategoryToSlug(facts.title),
+    // Production fix (category-assignment investigation, revised): Shopee's
+    // own manual-capture path has no dedicated category field to preserve
+    // (confirmed by tracing tools/shopee-capture-extension's extraction —
+    // it reads only title/price/availability/image, never a category
+    // breadcrumb), so there is no live source category to pass through
+    // untouched here. What IS already stored and reusable is the captured
+    // product TITLE — classified via the SHARED, purpose-built title
+    // classifier every ingestion/admin/reconciliation path now uses
+    // (classifyProductTitleCategory, src/ingestion/category-resolver.ts),
+    // never a second Shopee-specific classifier and never DeepSeek. This
+    // deliberately replaced the earlier `mapShopeeCategoryToSlug` call —
+    // that function normalizes a category LABEL ("Home Appliances"), not a
+    // product TITLE ("Toshiba QLED TV"), and matched almost nothing when
+    // misapplied here (the exact root cause of 71/71 unmatched products in
+    // production — see category-resolver.ts's own doc). `undefined` (no
+    // confident match) is handled identically to every other ingestion path
+    // — persistNormalizedListingObservation stores `category_id: null`
+    // rather than guessing (see src/ingestion/observe-listing.ts).
+    categorySlug: classifyProductTitleCategory(facts.title),
   };
 
   const observation = await persistNormalizedListingObservation(listing);

@@ -29,6 +29,7 @@
 
 import "server-only";
 
+import { resolveCanonicalProductCategory } from "./category-resolver";
 import {
   insertPriceHistory,
   loadCategoryIds,
@@ -103,9 +104,19 @@ export async function persistNormalizedListingObservation(listing: NormalizedLis
   try {
     // Categories are never auto-created either; an unknown/absent one is
     // stored as null rather than rejecting an otherwise-valid observation —
-    // identical leniency to processItem()'s own categoryId resolution.
-    const categoryId =
-      validated.categorySlug === undefined ? null : ((await loadCategoryIds()).get(validated.categorySlug) ?? null);
+    // identical leniency to processItem()'s own categoryId resolution. The
+    // shared resolver (category-resolver.ts) prefers an explicit
+    // categorySlug the adapter/caller already supplied, and only falls back
+    // to deterministic title classification when none was given — this is
+    // what lets a new product created here (createProduct() inside
+    // persistListing() only ever runs for a genuinely NEW product, never an
+    // existing one) receive a canonical category automatically, without
+    // ever touching an existing product's category_id.
+    const resolution = resolveCanonicalProductCategory({
+      explicitCategorySlug: validated.categorySlug,
+      title: validated.title,
+    });
+    const categoryId = resolution.slug === null ? null : ((await loadCategoryIds()).get(resolution.slug) ?? null);
 
     const merchantId = await resolveMerchantId({
       marketplaceId,

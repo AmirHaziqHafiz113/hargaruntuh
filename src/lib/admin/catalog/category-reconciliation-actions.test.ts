@@ -62,9 +62,9 @@ describe("runCategoryReconciliationDryRunAction", () => {
       scanned: 5,
       applied: 0,
       candidates: [
-        { productId: "p1", productName: "Razer BlackShark V2 X Gaming Headset", matchedCategorySlug: "gaming" },
-        { productId: "p2", productName: "ASUS ROG Gaming Laptop", matchedCategorySlug: "gaming" },
-        { productId: "p3", productName: "Panasonic Rice Cooker", matchedCategorySlug: "appliances" },
+        { productId: "p1", productName: "Razer BlackShark V2 X Gaming Headset", matchedCategorySlug: "gaming", matchedCategoryName: "Gaming", matchSource: "product-name" },
+        { productId: "p2", productName: "ASUS ROG Gaming Laptop", matchedCategorySlug: "gaming", matchedCategoryName: "Gaming", matchSource: "product-name" },
+        { productId: "p3", productName: "Panasonic Rice Cooker", matchedCategorySlug: "home-living", matchedCategoryName: "Home & Living", matchSource: "listing-title" },
       ],
     });
 
@@ -75,6 +75,12 @@ describe("runCategoryReconciliationDryRunAction", () => {
     expect(state.examples?.[0]).toEqual({
       productName: "Razer BlackShark V2 X Gaming Headset",
       categoryName: "Gaming",
+      source: "title rule",
+    });
+    expect(state.examples?.[2]).toEqual({
+      productName: "Panasonic Rice Cooker",
+      categoryName: "Home & Living",
+      source: "title rule (listing title)",
     });
   });
 
