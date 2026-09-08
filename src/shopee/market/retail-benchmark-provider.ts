@@ -16,7 +16,12 @@
  *   A. existing recent market observations (existing-data-provider.ts)
  *   B+C. known Cheapskit retailer/product pages + retailer sitemap
  *        acquisition (on-demand-retail-acquisition.ts, UNCHANGED)
- *   D. Tavily query #1 — ONLY when A+B+C were still insufficient
+ *   B0. cost-optimization (task Part B section 13/14): retailer URLs
+ *       previously ACCEPTED as evidence for THIS exact product
+ *       (query.knownRetailerUrls, market/known-retailer-urls.ts) — fetched
+ *       and re-verified via the SAME fetchVerifyAndAcceptCandidates Tavily
+ *       candidates use below, tried before ever spending a Tavily search.
+ *   D. Tavily query #1 — ONLY when A+B0+B+C were still insufficient
  *   E. fetch/verify query #1's candidates (retail-fetch.ts's
  *      fetchAndExtractRetailProduct, the SAME primitive B+C already use) —
  *      a search snippet is NEVER trusted as a price; see
@@ -37,7 +42,9 @@ import "server-only";
 import type { FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
 
+import { logCostOptimization } from "../cost-optimization-log";
 import { classifyRetailDomainCredibility } from "./retail-discovery/domain-credibility";
+import { computeCandidateIdentityFingerprint, computeSourceIdentityFingerprint } from "./identity-fingerprint";
 import {
   logAcceptedObservation,
   logCandidateOutcome,
@@ -49,7 +56,7 @@ import { verifyUnknownRetailerCandidate, type IdentityResolution } from "./retai
 import { buildCompactProductPhrase, createTavilyRetailUrlDiscoveryProvider } from "./tavily/tavily-retail-url-discovery";
 import { fetchExistingCheapskitMarketObservations } from "./existing-data-provider";
 import { listActiveRetailerSources, createOnDemandRetailAcquisitionProvider } from "./on-demand-retail-acquisition";
-import { matchRetailCandidate } from "./retail-matching";
+import { matchRetailCandidate, type AiMatchOutcome } from "./retail-matching";
 import { fetchAndExtractRetailProduct } from "./retail-fetch";
 import type { MalaysiaRetailAcquisitionProvider, RetailAcquisitionQuery, RetailCandidate } from "./retail-types";
 import type { DiscoveredUrlCandidate, RetailUrlDiscoveryProvider } from "./retail-url-discovery-types";
@@ -73,7 +80,12 @@ function isCredible(observation: MarketPriceObservation): boolean {
  * explicitly rather than only relying on an upstream layer never producing
  * one.
  */
-function toObservation(candidate: RetailCandidate, identityConfidence: IdentityConfidence, sourceType: MarketEvidenceSourceType): MarketPriceObservation | null {
+function toObservation(
+  candidate: RetailCandidate,
+  identityConfidence: IdentityConfidence,
+  sourceType: MarketEvidenceSourceType,
+  matchDecision?: { aiOutcome: string; sourceIdentityFingerprint: string }
+): MarketPriceObservation | null {
   if (!candidate.url || candidate.url.trim().length === 0) {
     return null;
   }
@@ -91,6 +103,10 @@ function toObservation(candidate: RetailCandidate, identityConfidence: IdentityC
     sourceType,
     observedAt: candidate.capturedAt,
     identityConfidence,
+    // Cost-optimization (task Part B section 16): only ever set for a
+    // MEDIUM, AI-resolved match (aiOutcome !== "NOT_USED") — a deterministic
+    // HIGH match has no AI decision to cache at all.
+    ...(matchDecision ? { aiOutcome: matchDecision.aiOutcome, sourceIdentityFingerprint: matchDecision.sourceIdentityFingerprint } : {}),
   };
 }
 
@@ -311,7 +327,14 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
       identityResolution = verification.identityResolution ?? identityResolutionFromDecision(decision);
     }
 
-    const observation = toObservation(fetched.candidate, decision.identityConfidence, sourceType);
+    const observation = toObservation(
+      fetched.candidate,
+      decision.identityConfidence,
+      sourceType,
+      decision.aiOutcome !== "NOT_USED"
+        ? { aiOutcome: decision.aiOutcome, sourceIdentityFingerprint: computeSourceIdentityFingerprint(ctx.acquisitionQuery) }
+        : undefined
+    );
 
     if (observation) {
       ctx.observations.push(observation);
@@ -401,43 +424,10 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
 
       const shopeeTitle = query.shopeeTitle ?? acquisitionQuery.searchName;
 
-      // Stage B+C — retailer-native (known-page + sitemap) acquisition,
-      // entirely unchanged.
-      try {
-        const acquired = (await acquisitionProvider.acquireCandidates(acquisitionQuery)).candidates;
-
-        for (const candidate of acquired) {
-          if (existingUrls.has(candidate.url)) {
-            continue;
-          }
-
-          const decision = await matchCandidate(shopeeTitle, candidate.title, acquisitionQuery);
-
-          if (!decision.accepted) {
-            continue;
-          }
-
-          const observation = toObservation(candidate, decision.identityConfidence, "ESTABLISHED_RETAILER");
-
-          if (observation) {
-            observations.push(observation);
-            existingUrls.add(observation.url);
-          }
-        }
-      } catch (error) {
-        // Acquisition is an enhancement on top of whatever cache already
-        // had — never a hard dependency the whole benchmark can be broken
-        // by (same fail-open convention as existing-data-provider.ts).
-        console.error("[shopee-retail-benchmark] retailer-native acquisition failed:", error);
-      }
-
-      // Stage D+E vs F+G — Tavily, ONLY when A+B+C were still insufficient,
-      // and query #2 ONLY when query #1 was STILL insufficient (task
-      // section 5: cost control for a credit-metered search API).
-      if (credibleCount() >= MIN_CREDIBLE_OBSERVATIONS) {
-        return { observations };
-      }
-
+      // Hoisted above Stage B+C (unchanged logic below, just declared
+      // earlier) so Stage B0 — known retailer URL reuse, task Part B
+      // section 13/14 — can use the SAME fetch/verify context Tavily's own
+      // stages D/F already share, rather than a second copy.
       const knownRetailerHostnames = await listKnownRetailerHostnames();
       const budget: FetchBudget = { remaining: TAVILY_FETCH_BUDGET };
       const baseFetchContext = {
@@ -458,6 +448,131 @@ export function createMalaysiaRetailBenchmarkProvider(deps: RetailBenchmarkProvi
       // Part B section 10: "query=<safe compact product identity>"), never
       // the raw Shopee SEO title.
       const compactQueryIdentity = buildCompactProductPhrase(acquisitionQuery);
+
+      // Stage B+C — retailer-native (known-page + sitemap) acquisition,
+      // entirely unchanged.
+      try {
+        const acquired = (await acquisitionProvider.acquireCandidates(acquisitionQuery)).candidates;
+
+        for (const candidate of acquired) {
+          if (existingUrls.has(candidate.url)) {
+            continue;
+          }
+
+          const decision = await matchCandidate(shopeeTitle, candidate.title, acquisitionQuery);
+
+          if (!decision.accepted) {
+            continue;
+          }
+
+          const observation = toObservation(
+            candidate,
+            decision.identityConfidence,
+            "ESTABLISHED_RETAILER",
+            decision.aiOutcome !== "NOT_USED"
+              ? { aiOutcome: decision.aiOutcome, sourceIdentityFingerprint: computeSourceIdentityFingerprint(acquisitionQuery) }
+              : undefined
+          );
+
+          if (observation) {
+            observations.push(observation);
+            existingUrls.add(observation.url);
+          }
+        }
+      } catch (error) {
+        // Acquisition is an enhancement on top of whatever cache already
+        // had — never a hard dependency the whole benchmark can be broken
+        // by (same fail-open convention as existing-data-provider.ts).
+        console.error("[shopee-retail-benchmark] retailer-native acquisition failed:", error);
+      }
+
+      // Stage B0 — previously-accepted retailer URLs for THIS exact
+      // product (task Part B section 13/14), tried BEFORE ever spending a
+      // Tavily search. Reuses fetchVerifyAndAcceptCandidates VERBATIM — the
+      // same fetch/verify/classify/accept sequence Tavily candidates go
+      // through below — so a reused URL gets exactly the same scrutiny a
+      // freshly-discovered one would; "this URL was previously useful" is
+      // never trusted as "this price is still true" on its own.
+      if (credibleCount() < MIN_CREDIBLE_OBSERVATIONS && query.knownRetailerUrls && query.knownRetailerUrls.length > 0) {
+        const knownCandidates: DiscoveredUrlCandidate[] = query.knownRetailerUrls
+          .filter((known) => !existingUrls.has(known.url))
+          .map((known) => {
+            let domain = known.merchantName || known.url;
+
+            try {
+              domain = new URL(known.url).hostname;
+            } catch {
+              // Malformed stored URL — keep the best-effort label above;
+              // the fetch step below will simply fail/reject it like any
+              // other bad candidate, never thrown.
+            }
+
+            return { title: known.merchantName, url: known.url, domain, discoveredAt: new Date().toISOString() };
+          });
+
+        if (knownCandidates.length > 0) {
+          // Cost-optimization (task Part B section 16): a known URL whose
+          // stored (source, candidate-title) identity pair was previously
+          // AI-resolved lets matchCandidate skip a SECOND DeepSeek call for
+          // the exact same ambiguous pair — the fresh fetch above still
+          // re-verifies price/availability/identity-shape in full; only the
+          // DeepSeek step itself is what's reused, and only when it was
+          // MEDIUM (a deterministic HIGH/LOW is always recomputed fresh,
+          // it's free either way).
+          const AI_MATCH_OUTCOMES: readonly string[] = ["SAME_PRODUCT", "DIFFERENT_PRODUCT", "UNCERTAIN", "UNAVAILABLE"];
+
+          const knownMatchCache = (sourceFingerprint: string, candidateFingerprint: string): AiMatchOutcome | null => {
+            for (const known of query.knownRetailerUrls ?? []) {
+              if (
+                known.sourceIdentityFingerprint === sourceFingerprint &&
+                known.aiOutcome &&
+                AI_MATCH_OUTCOMES.includes(known.aiOutcome) &&
+                known.productTitle &&
+                computeCandidateIdentityFingerprint(known.productTitle) === candidateFingerprint
+              ) {
+                return known.aiOutcome as AiMatchOutcome;
+              }
+            }
+
+            return null;
+          };
+
+          const cachedMatchCandidate: typeof matchCandidate = (shopeeTitleArg, candidateTitleArg, queryArg, matchOptions = {}) =>
+            matchCandidate(shopeeTitleArg, candidateTitleArg, queryArg, { ...matchOptions, matchCache: knownMatchCache });
+
+          const summary = await fetchVerifyAndAcceptCandidates(knownCandidates, {
+            ...baseFetchContext,
+            matchCandidate: cachedMatchCandidate,
+            stage: "known_retailer_urls",
+          });
+
+          logMarketDiscoverySummary({
+            query: compactQueryIdentity,
+            provider: "known_retailer_urls",
+            resultCount: knownCandidates.length,
+            acceptedCandidateCount: summary.accepted,
+            rejectedCandidateCount: summary.rejected,
+            finalObservationCount: observations.length,
+            finalReason:
+              summary.accepted > 0
+                ? "ACCEPTED"
+                : summary.budgetExhausted
+                  ? "NETWORK_BUDGET_EXHAUSTED"
+                  : toDiscoveryFinalReason(summary.lastRejectionReason),
+          });
+        }
+      }
+
+      // Stage D+E vs F+G — Tavily, ONLY when A+B0+B+C were still
+      // insufficient, and query #2 ONLY when query #1 was STILL
+      // insufficient (task section 5: cost control for a credit-metered
+      // search API).
+      if (credibleCount() >= MIN_CREDIBLE_OBSERVATIONS) {
+        logCostOptimization("market-discovery", "KNOWN_URLS_SUFFICIENT");
+        logCostOptimization("tavily", "SKIPPED_REUSED_SOURCES");
+
+        return { observations };
+      }
 
       try {
         const firstQuery = (await urlDiscoveryProvider.discoverCandidateUrls(acquisitionQuery, { queryIndex: 1 })).candidates;

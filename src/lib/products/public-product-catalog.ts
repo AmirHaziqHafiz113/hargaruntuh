@@ -171,6 +171,8 @@ export async function getPublicProductsPage(
     let query = supabase
       .from("products")
       .select(select)
+      // Admin product lifecycle (Hide/Archive) — never listed publicly.
+      .eq("status", "active")
       .eq("listings.is_active", true)
       .eq("listings.deals.status", "active")
       .order("created_at", { ascending: false })

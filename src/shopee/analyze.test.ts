@@ -59,6 +59,18 @@ function jsonLdHtml(price: number, referencePrice?: number, title = "Haier 20KG 
   }</head></html>`;
 }
 
+/** Same as jsonLdHtml but with an explicit InStock availability — jsonLdHtml itself omits `offers.availability` entirely, which extract-product-facts.ts parses as `null`, not "in_stock". Needed for cost-optimization tests whose reuse gate requires a genuine, explicit in-stock signal. */
+function inStockJsonLdHtml(price: number, referencePrice?: number, title = "Haier 20KG Washer"): string {
+  return `<html><head><script type="application/ld+json">${JSON.stringify({
+    "@type": "Product",
+    name: title,
+    image: ["https://cf.shopee.com.my/file/washer.jpg"],
+    offers: { "@type": "Offer", price: String(price), priceCurrency: "MYR", availability: "https://schema.org/InStock" },
+  })}</script>${
+    referencePrice !== undefined ? `<meta property="product:original_price:amount" content="${referencePrice}" />` : ""
+  }</head></html>`;
+}
+
 function fetcherFor(finalUrl: string, html: string) {
   return async (): Promise<BoundedFetchResult> => ({ ok: true, finalUrl, status: 200, html, hops: [] });
 }
@@ -428,6 +440,108 @@ describe("analyzeShopeeAffiliateLink", () => {
     });
 
     expect(persistNormalizedListingObservation).toHaveBeenCalledWith(expect.objectContaining({ brand: "haier" }));
+  });
+
+  describe("cost-optimization: cross-batch recent-analysis reuse (task Part B section 9, test K)", () => {
+    it("K: same identity, same price, still in stock, fresh (<24h) market benchmark, existing STRONG_DEAL judge cache -> reused, no market qualification, no judge call", async () => {
+      const fetchMarketObservations = vi.fn(async () => ({ observations: [] }));
+      const judge = { evaluate: vi.fn() };
+
+      loadExistingShopeeDealSnapshot.mockResolvedValue({
+        listingId: LISTING_ID,
+        dealId: DEAL_ID,
+        dealStatus: "active",
+        managementSource: "manual",
+        currentPrice: 100,
+        referencePrice: 150,
+        discountPercent: 33.33,
+        savingsAmount: 50,
+        reason: {
+          marketBenchmarkVerifiedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(), // 1h ago
+          aiJudge: { verdict: "STRONG_DEAL", score: 88, reason: "Well below typical Malaysia price.", inputFingerprint: "irrelevant-for-this-shortcut", judgeVersion: "v1" },
+        },
+      });
+
+      const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+        fetcher: fetcherFor(CANONICAL_URL, inStockJsonLdHtml(100, 150)),
+        judge,
+        fetchMarketObservations,
+      });
+
+      expect(result).toMatchObject({ status: "ALREADY_EXISTS", dealId: DEAL_ID, listingId: LISTING_ID, score: 88, recentAnalysisReused: true });
+      expect(fetchMarketObservations).not.toHaveBeenCalled();
+      expect(judge.evaluate).not.toHaveBeenCalled();
+      expect(persistNormalizedListingObservation).not.toHaveBeenCalled();
+      expect(upsertManualShopeeDeal).not.toHaveBeenCalled();
+    });
+
+    it("does not reuse when the market benchmark has gone stale (>=24h) — market qualification AND the judge both run normally even though the Shopee price is unchanged", async () => {
+      // A fresh, newly-found market benchmark (median 140) that DIFFERS from
+      // the stored snapshot's referencePrice (150, Shopee's own reference) —
+      // this both proves qualification genuinely re-ran (not just reused
+      // stale numbers) and avoids the SEPARATE, pre-existing "identical
+      // price+reference" ALREADY_EXISTS short-circuit further down the
+      // pipeline, which would otherwise mask whether the judge itself ran.
+      const fetchMarketObservations = vi.fn(async () => ({
+        observations: [retailObservation(140, "Retailer A"), retailObservation(140, "Retailer B"), retailObservation(140, "Retailer C")],
+      }));
+      const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 90, reason: "Still qualifies after refresh." }) };
+
+      loadExistingShopeeDealSnapshot.mockResolvedValue({
+        listingId: LISTING_ID,
+        dealId: DEAL_ID,
+        dealStatus: "active",
+        managementSource: "manual",
+        currentPrice: 100,
+        referencePrice: 150,
+        discountPercent: 33.33,
+        savingsAmount: 50,
+        reason: {
+          marketBenchmarkVerifiedAt: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString(), // 30h ago — stale
+          aiJudge: { verdict: "STRONG_DEAL", score: 88, reason: "Old verdict.", inputFingerprint: "old-fingerprint", judgeVersion: "v1" },
+        },
+      });
+
+      const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+        fetcher: fetcherFor(CANONICAL_URL, inStockJsonLdHtml(100, 150)),
+        judge,
+        fetchMarketObservations,
+      });
+
+      expect(fetchMarketObservations).toHaveBeenCalled();
+      expect(judge.evaluate).toHaveBeenCalled();
+      expect(result.status).toBe("STRONG_DEAL");
+    });
+
+    it("does not reuse when the price has changed since the last analysis", async () => {
+      const fetchMarketObservations = vi.fn(async () => ({ observations: [] }));
+      const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 90, reason: "New price, re-judged." }) };
+
+      loadExistingShopeeDealSnapshot.mockResolvedValue({
+        listingId: LISTING_ID,
+        dealId: DEAL_ID,
+        dealStatus: "active",
+        managementSource: "manual",
+        currentPrice: 120,
+        referencePrice: 150,
+        discountPercent: 20,
+        savingsAmount: 30,
+        reason: {
+          marketBenchmarkVerifiedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+          aiJudge: { verdict: "STRONG_DEAL", score: 70, reason: "Old verdict.", inputFingerprint: "old-fingerprint", judgeVersion: "v1" },
+        },
+      });
+
+      const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, {
+        fetcher: fetcherFor(CANONICAL_URL, inStockJsonLdHtml(100, 150)), // fresh price 100, not the stored 120
+        judge,
+        fetchMarketObservations,
+      });
+
+      expect(fetchMarketObservations).toHaveBeenCalled();
+      expect(judge.evaluate).toHaveBeenCalled();
+      expect(result.status).toBe("STRONG_DEAL");
+    });
   });
 });
 

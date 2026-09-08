@@ -18,6 +18,8 @@
  * evidence Cheapskit will show an admin or a reader.
  */
 
+import type { KnownRetailerUrl } from "./known-retailer-urls";
+
 /**
  * Evidence priority, highest first. Never treat a random seller's own
  * "original price" as nationwide Malaysian RRP — that is
@@ -57,6 +59,10 @@ export interface MarketPriceObservation {
   observedAt: string;
   /** How confidently this observation was matched to the queried product — never counted toward the benchmark below MEDIUM (task: "Do not compare unrelated products"). */
   identityConfidence: IdentityConfidence;
+  /** Cost-optimization (task Part B section 16): the DeepSeek match outcome that accepted this observation, present ONLY when identityConfidence is MEDIUM (an AI-resolved ambiguous match) — undefined for a deterministic HIGH match, which never called AI at all. Persisted so a FUTURE reuse of this exact URL (market/known-retailer-urls.ts) can skip re-calling DeepSeek when neither identity has materially changed. */
+  aiOutcome?: string;
+  /** Cost-optimization (task Part B section 16): the queried (Shopee-side) product identity's fingerprint at the moment this observation was accepted — see market/identity-fingerprint.ts. Compared against a FUTURE call's own fingerprint before ever reusing `aiOutcome` above; a mismatch means the query identity changed and DeepSeek must run again. */
+  sourceIdentityFingerprint?: string;
 }
 
 export interface MarketPriceQuery {
@@ -80,6 +86,18 @@ export interface MarketPriceQuery {
    */
   possibleBrand?: string | null;
   possibleModel?: string | null;
+  /**
+   * Cost-optimization (task Part B section 13/14): retailer URLs previously
+   * ACCEPTED as evidence for this exact product, extracted from the
+   * product's own last stored `marketBenchmark.observations`
+   * (market/known-retailer-urls.ts). An acquisition-backed provider
+   * (retail-benchmark-provider.ts) tries these FIRST, before ever spending
+   * a Tavily search — "this URL was previously useful," never "this price
+   * is still true," so every reuse still re-fetches and re-verifies the
+   * page. A provider that doesn't support this (e.g. existing-data-
+   * provider.ts) simply ignores the field, same posture as `shopeeTitle`.
+   */
+  knownRetailerUrls?: KnownRetailerUrl[];
 }
 
 export interface MarketPriceProviderResult {

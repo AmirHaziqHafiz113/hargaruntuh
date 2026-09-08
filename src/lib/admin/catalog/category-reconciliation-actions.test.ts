@@ -1,14 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { requireAdminMock, backfillProductCategoriesMock, revalidatePathMock } = vi.hoisted(() => ({
-  requireAdminMock: vi.fn(),
-  backfillProductCategoriesMock: vi.fn(),
-  revalidatePathMock: vi.fn(),
-}));
+const { requireAdminMock, backfillProductCategoriesMock, revalidatePathMock, countChain } = vi.hoisted(() => {
+  const countChain = { select: vi.fn(), not: vi.fn() };
+
+  return {
+    requireAdminMock: vi.fn(),
+    backfillProductCategoriesMock: vi.fn(),
+    revalidatePathMock: vi.fn(),
+    countChain,
+  };
+});
 
 vi.mock("@/lib/auth/admin", () => ({ requireAdmin: requireAdminMock }));
 vi.mock("@/ingestion/category-backfill", () => ({ backfillProductCategories: backfillProductCategoriesMock }));
 vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
+vi.mock("@/lib/supabase-admin", () => ({
+  supabaseAdmin: { from: vi.fn(() => countChain) },
+}));
 
 import { applyCategoryReconciliationAction, runCategoryReconciliationDryRunAction } from "./category-reconciliation-actions";
 import { IDLE_CATEGORY_RECONCILIATION_APPLY_STATE, IDLE_CATEGORY_RECONCILIATION_DRY_RUN_STATE } from "./category-reconciliation-types";
@@ -18,6 +26,8 @@ const EMPTY_FORM_DATA = new FormData();
 beforeEach(() => {
   vi.clearAllMocks();
   requireAdminMock.mockResolvedValue({ userId: "admin-1", email: "a@b.com", role: "admin" });
+  countChain.select.mockReturnValue(countChain);
+  countChain.not.mockResolvedValue({ count: 420, error: null });
 });
 
 describe("runCategoryReconciliationDryRunAction", () => {
@@ -60,12 +70,21 @@ describe("runCategoryReconciliationDryRunAction", () => {
 
     const state = await runCategoryReconciliationDryRunAction(IDLE_CATEGORY_RECONCILIATION_DRY_RUN_STATE, EMPTY_FORM_DATA);
 
-    expect(state).toMatchObject({ status: "ok", scanned: 5, matched: 3, unmatched: 2 });
+    expect(state).toMatchObject({ status: "ok", alreadyCategorized: 420, scanned: 5, matched: 3, unmatched: 2 });
     expect(state.examples).toHaveLength(3);
     expect(state.examples?.[0]).toEqual({
       productName: "Razer BlackShark V2 X Gaming Headset",
       categoryName: "Gaming",
     });
+  });
+
+  it("reports 0 already-categorized (never blocking the dry run) if that count query fails", async () => {
+    countChain.not.mockResolvedValue({ count: null, error: { message: "db unreachable" } });
+    backfillProductCategoriesMock.mockResolvedValue({ dryRun: true, scanned: 1, applied: 0, candidates: [] });
+
+    const state = await runCategoryReconciliationDryRunAction(IDLE_CATEGORY_RECONCILIATION_DRY_RUN_STATE, EMPTY_FORM_DATA);
+
+    expect(state).toMatchObject({ status: "ok", alreadyCategorized: 0 });
   });
 
   it("does not fabricate examples beyond what the mapper actually produced", async () => {

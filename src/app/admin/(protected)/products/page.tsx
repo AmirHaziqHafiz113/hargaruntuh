@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { Metadata } from "next";
 
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
@@ -16,7 +17,8 @@ export const metadata: Metadata = {
 };
 
 /**
- * Read-only operational view — no edit controls yet. Protection and
+ * Product-management view: search/filter/sort, per-row View/Edit/Hide/
+ * Unhide/Archive/Restore, and an "Add Product" entry point. Protection and
  * `dynamic = "force-dynamic"` are inherited from the (protected) route
  * group's layout.
  */
@@ -34,14 +36,23 @@ export default async function AdminProductsPage(props: PageProps<"/admin/product
     filters.categorySlug !== undefined ||
     filters.marketplaceSlug !== undefined ||
     filters.deal !== "all" ||
-    filters.availability !== "all";
+    filters.availability !== "all" ||
+    filters.visibility !== "active";
 
   return (
     <div className="space-y-6">
-      <AdminPageHeader
-        title="Products"
-        description="Every canonical product tracked — including those with no active listing."
-      />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <AdminPageHeader
+          title="Products"
+          description="Every canonical product tracked — including those with no active listing."
+        />
+        <Link
+          href="/admin/products/new"
+          className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600"
+        >
+          Add Product
+        </Link>
+      </div>
 
       <MetricCardGroup
         title="Summary"
@@ -50,6 +61,7 @@ export default async function AdminProductsPage(props: PageProps<"/admin/product
           { label: "Has Active Listing", metric: metrics.productsWithActiveListing },
           { label: "Has Active Deal", metric: metrics.productsWithActiveDeal },
           { label: "No Active Listing", metric: metrics.productsWithNoActiveListing },
+          { label: "Archived", metric: metrics.archivedProducts },
         ]}
       />
 

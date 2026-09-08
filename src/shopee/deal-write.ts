@@ -25,6 +25,8 @@ import { findExistingDeal, type ExistingDealRow } from "@/deals/repository";
 import type { ManagementSource } from "@/deals/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
+import { JUDGE_CACHE_VERSION } from "./judge-cache";
+
 const UNIQUE_VIOLATION = "23505";
 
 function isUniqueViolation(error: unknown): boolean {
@@ -54,6 +56,10 @@ export interface ExistingShopeeDealSnapshot {
   managementSource: ManagementSource | null;
   currentPrice: number | null;
   referencePrice: number | null;
+  discountPercent: number | null;
+  savingsAmount: number | null;
+  /** The stored `reason` JSONB — carries `aiJudge` (incl. the fingerprint cache), `marketBenchmark` (incl. previously-accepted retailer URLs), and `marketBenchmarkVerifiedAt`/`marketBenchmarkRefreshAttemptedAt`. Cost-optimization (task Part B) reads this to decide whether a fresh analyze/recheck call can skip Tavily/DeepSeek entirely — never mutated here, read-only. */
+  reason: unknown;
 }
 
 /**
@@ -89,7 +95,7 @@ export async function loadExistingShopeeDealSnapshot(
 
   const { data: dealRow, error: dealError } = await supabaseAdmin
     .from("deals")
-    .select("id, status, management_source, current_price, reference_price")
+    .select("id, status, management_source, current_price, reference_price, discount_percent, savings_amount, reason")
     .eq("listing_id", listingId)
     .in("status", ["active", "candidate"])
     .order("detected_at", { ascending: false })
@@ -106,6 +112,9 @@ export async function loadExistingShopeeDealSnapshot(
     management_source: ManagementSource;
     current_price: number | string;
     reference_price: number | string | null;
+    discount_percent: number | string | null;
+    savings_amount: number | string | null;
+    reason: unknown;
   } | null;
 
   return {
@@ -115,6 +124,9 @@ export async function loadExistingShopeeDealSnapshot(
     managementSource: deal?.management_source ?? null,
     currentPrice: deal ? Number(deal.current_price) : null,
     referencePrice: deal && deal.reference_price !== null ? Number(deal.reference_price) : null,
+    discountPercent: deal && deal.discount_percent !== null ? Number(deal.discount_percent) : null,
+    savingsAmount: deal && deal.savings_amount !== null ? Number(deal.savings_amount) : null,
+    reason: deal?.reason ?? null,
   };
 }
 
@@ -129,6 +141,8 @@ export interface UpsertManualShopeeDealInput {
   aiVerdict: string;
   aiScore: number;
   aiReason: string;
+  /** Cost-optimization (task Part B section 11/12): the fingerprint of the facts this verdict was judged from, plus the judge/prompt version — stored alongside verdict/score/reason inside `reason.aiJudge` so a FUTURE analysis of the same listing can detect "nothing judge-relevant has changed" and skip DeepSeek entirely. Optional so a caller that bypasses the judge (tests, options.judge overrides) is never forced to fabricate one. */
+  aiJudgeInputFingerprint?: string;
   /** Which evidence actually qualified this Shopee deal (task: "Malaysia retail benchmark is now PRIMARY") — `RETAILER_REFERENCE` here is the legacy fallback (Shopee's own reference price), used only when no retail benchmark could be computed at all. Not to be confused with the fixed `evidenceType` field above, which is the website-shared vocabulary `passesCheapDealFilter` itself always reports. */
   marketEvidenceType: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE";
   /**
@@ -150,7 +164,17 @@ export interface UpsertManualShopeeDealInput {
     lowestRetailPrice: number | null;
     retailerCount: number;
     confidence: string;
-    observations: Array<{ merchantName: string; price: number; url: string; observedAt: string; identityConfidence: string }>;
+    observations: Array<{
+      merchantName: string;
+      price: number;
+      url: string;
+      observedAt: string;
+      identityConfidence: string;
+      /** Cost-optimization (task Part B section 13/16) — see market/known-retailer-urls.ts and market/identity-fingerprint.ts. */
+      productTitle?: string;
+      aiOutcome?: string;
+      sourceIdentityFingerprint?: string;
+    }>;
   } | null;
   /** Derived comparison metrics — present exactly when marketBenchmark is. */
   comparison?: {
@@ -350,7 +374,18 @@ export async function upsertManualShopeeDeal(
         ? { marketBenchmarkVerifiedAt: preservedMarketBenchmarkVerifiedAt }
         : {}),
     ...(input.comparison ? { comparison: input.comparison } : {}),
-    aiJudge: { verdict: input.aiVerdict, score: input.aiScore, reason: input.aiReason, judgedAt: now },
+    aiJudge: {
+      verdict: input.aiVerdict,
+      score: input.aiScore,
+      reason: input.aiReason,
+      judgedAt: now,
+      // Cost-optimization cache fields (task Part B) — see judge-cache.ts.
+      // Omitted (not merely undefined) whenever the caller has no
+      // fingerprint to offer, so extractStoredJudgeCache's strict shape
+      // check correctly treats this row as "no usable cache" rather than a
+      // false match against `undefined === undefined`.
+      ...(input.aiJudgeInputFingerprint ? { inputFingerprint: input.aiJudgeInputFingerprint, judgeVersion: JUDGE_CACHE_VERSION } : {}),
+    },
   };
 
   const evaluated = {

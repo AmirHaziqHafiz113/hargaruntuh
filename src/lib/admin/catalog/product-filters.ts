@@ -13,13 +13,16 @@ import {
   ADMIN_PRODUCT_AVAILABILITY_FILTERS,
   ADMIN_PRODUCT_DEAL_FILTERS,
   ADMIN_PRODUCT_SORT_MODES,
+  ADMIN_PRODUCT_VISIBILITY_FILTERS,
   ADMIN_PRODUCTS_PAGE_SIZE,
   ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS,
   DEFAULT_ADMIN_PRODUCT_SORT,
+  DEFAULT_ADMIN_PRODUCT_VISIBILITY,
   type AdminProductAvailabilityFilter,
   type AdminProductDealFilter,
   type AdminProductFilters,
   type AdminProductSort,
+  type AdminProductVisibilityFilter,
 } from "./types";
 
 function firstValue(value: string | string[] | undefined): string | undefined {
@@ -48,6 +51,14 @@ function readAvailability(raw: string | string[] | undefined): AdminProductAvail
     : "all";
 }
 
+function readVisibility(raw: string | string[] | undefined): AdminProductVisibilityFilter {
+  const value = firstValue(raw);
+
+  return (ADMIN_PRODUCT_VISIBILITY_FILTERS as readonly string[]).includes(value ?? "")
+    ? (value as AdminProductVisibilityFilter)
+    : DEFAULT_ADMIN_PRODUCT_VISIBILITY;
+}
+
 function readSort(raw: string | string[] | undefined): AdminProductSort {
   const value = firstValue(raw);
 
@@ -70,6 +81,7 @@ export function parseAdminProductFilters(searchParams: RawSearchParams): AdminPr
     marketplaceSlug: readSlug(searchParams.marketplace),
     deal: readDeal(searchParams.deal),
     availability: readAvailability(searchParams.availability),
+    visibility: readVisibility(searchParams.visibility),
     sort: readSort(searchParams.sort),
     page: readPage(searchParams.page),
     pageSize: parsePageSize(searchParams.pageSize, ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS, ADMIN_PRODUCTS_PAGE_SIZE),

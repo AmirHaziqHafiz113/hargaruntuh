@@ -179,6 +179,11 @@ async function fetchPublicDeals(
       .from("deals")
       .select(buildDealSelect(false))
       .eq("status", "active")
+      // Admin product lifecycle (Hide/Archive) — a hidden/archived product's
+      // deal must never appear on any public surface, even if its own deal
+      // row is otherwise "active". `product:products!inner` above makes this
+      // a real row filter, not just a narrowed embed.
+      .eq("listing.product.status", "active")
       .order(order.column, { ascending: order.ascending })
       .limit(limit);
 
@@ -237,7 +242,9 @@ export async function getActiveDealCountsByCategory(): Promise<PublicCategoryDea
       .select(
         "listing:listings!inner ( product:products!inner ( category:categories!inner ( slug ) ) )"
       )
-      .eq("status", "active");
+      .eq("status", "active")
+      // Admin product lifecycle (Hide/Archive) — never count a hidden/archived product's deal.
+      .eq("listing.product.status", "active");
 
     if (error) {
       console.error("[public-deals] category count query failed:", error.message);
@@ -321,7 +328,9 @@ export async function getPublicDealsPage(
     let countQuery = supabase
       .from("deals")
       .select(select, { count: "exact", head: true })
-      .eq("status", "active");
+      .eq("status", "active")
+      // Admin product lifecycle (Hide/Archive) — never counted/shown publicly.
+      .eq("listing.product.status", "active");
 
     if (filters.marketplaceSlug !== undefined) {
       countQuery = countQuery.eq("listing.marketplace.slug", filters.marketplaceSlug);
@@ -358,7 +367,11 @@ export async function getPublicDealsPage(
     const from = (page - 1) * DEALS_PAGE_SIZE;
     const to = from + DEALS_PAGE_SIZE - 1;
 
-    let dataQuery = supabase.from("deals").select(select).eq("status", "active");
+    let dataQuery = supabase
+      .from("deals")
+      .select(select)
+      .eq("status", "active")
+      .eq("listing.product.status", "active");
 
     if (filters.marketplaceSlug !== undefined) {
       dataQuery = dataQuery.eq("listing.marketplace.slug", filters.marketplaceSlug);

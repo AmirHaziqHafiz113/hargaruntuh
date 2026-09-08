@@ -53,8 +53,11 @@ import { persistNormalizedListingObservation } from "@/ingestion/observe-listing
 import { loadMarketplaceIds } from "@/ingestion/repository";
 import { DEFAULT_VARIANT_ID, type NormalizedListing } from "@/ingestion/types";
 import { passesCheapDealFilter, type DealFilterRejectionReason } from "@/watcher/deal-filter";
-import type { DealJudge, DealJudgeInput } from "@/watcher/types";
+import type { DealJudge, DealJudgeInput, DealJudgeVerdict } from "@/watcher/types";
 
+import { computeAnalysisFingerprint } from "./analysis-fingerprint";
+import { canReuseRecentAnalysis } from "./analysis-reuse";
+import { logCostOptimization } from "./cost-optimization-log";
 import {
   expireManualShopeeDeal,
   findExistingDeal,
@@ -64,7 +67,9 @@ import {
 } from "./deal-write";
 import { extractShopeeProductFacts } from "./extract-product-facts";
 import type { BoundedFetchResult } from "./http";
+import { extractStoredJudgeCache, resolveJudgeCache } from "./judge-cache";
 import { buildShopeeMarketJudge } from "./market-deal-judge";
+import { extractKnownRetailerUrls } from "./market/known-retailer-urls";
 import type { MarketPriceProviderResult, MarketPriceQuery } from "./market/types";
 import { qualifyShopeeDealAgainstMarket, type ShopeeMarketQualification } from "./market-qualify";
 import { resolveShopeeAffiliateLink } from "./resolve-link";
@@ -168,6 +173,15 @@ function buildMarketBenchmark(qualification: ShopeeMarketQualification): ShopeeD
       url: observation.url,
       observedAt: observation.observedAt,
       identityConfidence: observation.identityConfidence,
+      // Cost-optimization (task Part B section 13/16): persisted so a
+      // FUTURE analysis of this exact listing can (a) re-try this URL
+      // directly before ever calling Tavily again (market/known-retailer-
+      // urls.ts), and (b) skip re-calling DeepSeek for the SAME
+      // (source-identity, candidate-title) pair if neither has materially
+      // changed (market/identity-fingerprint.ts + market/match-cache.ts).
+      ...(observation.productTitle ? { productTitle: observation.productTitle } : {}),
+      ...(observation.aiOutcome ? { aiOutcome: observation.aiOutcome } : {}),
+      ...(observation.sourceIdentityFingerprint ? { sourceIdentityFingerprint: observation.sourceIdentityFingerprint } : {}),
     })),
   };
 }
@@ -216,18 +230,16 @@ export async function runShopeeDealPipeline(
 ): Promise<AnalyzeShopeeLinkResult> {
   const { currentPrice } = facts;
 
-  // Malaysia retail benchmark computed ONCE, BEFORE the deterministic
-  // filter — it decides what reference price qualification is even judged
-  // against (task: "Malaysia retail benchmark is now PRIMARY").
-  const qualification = await qualifyShopeeDealAgainstMarket(
-    { productTitle: facts.title, shopeePrice: currentPrice, sellerOriginalPrice: facts.referencePrice },
-    { fetchMarketObservations: options.fetchMarketObservations }
-  );
-
-  // Resolved BEFORE the deterministic filter (rather than only once it
-  // passes) so every outcome below — including the two early rejections
-  // right after this — can look up whether this exact listing already has
-  // a previously-active manual deal to expire (task section 11).
+  // Resolved BEFORE market qualification (rather than only once the
+  // deterministic filter passes) so every outcome below — including the
+  // two early rejections right after the filter — can look up whether this
+  // exact listing already has a previously-active manual deal to expire
+  // (task section 11), AND so the cross-batch recent-analysis-reuse
+  // short-circuit immediately below (task Part B section 9) can decide
+  // whether to skip market qualification (hence Tavily) and DealJudge
+  // entirely — something the OLD ordering could never do, since
+  // qualification used to run unconditionally before this snapshot was
+  // ever loaded.
   const marketplaceIds = await loadMarketplaceIds();
   const marketplaceId = marketplaceIds.get(SHOPEE_MARKETPLACE_SLUG);
 
@@ -242,6 +254,66 @@ export async function runShopeeDealPipeline(
   // reanalysed listing that no longer qualifies must not leave a stale
   // active public deal").
   const snapshot = await loadExistingShopeeDealSnapshot(marketplaceId, facts.itemId, DEFAULT_VARIANT_ID);
+  const storedJudge = snapshot ? extractStoredJudgeCache(snapshot.reason) : null;
+
+  // -----------------------------------------------------------------------
+  // Cost-saver: cross-batch recent-analysis reuse (task Part B section 9)
+  // -----------------------------------------------------------------------
+  // src/shopee/recheck.ts already has this exact "price unchanged + still
+  // in stock + market benchmark not yet due -> skip Tavily/DeepSeek" gate
+  // for its OWN scheduled-recheck flow, but that only ever fires on a
+  // ~3h due window. Applying the SAME gate here means a brand-new
+  // analyzeShopeeAffiliateLink call — a re-pasted link, a bulk-queue
+  // re-run, a fresh admin session in a SEPARATE batch — benefits from it
+  // too, without waiting for the due window. The factual capture itself
+  // (facts.currentPrice/facts.availability) is NEVER skipped — only the
+  // market-qualification + DealJudge work that would otherwise follow it.
+  if (
+    snapshot?.dealId &&
+    snapshot.dealStatus === "active" &&
+    snapshot.managementSource === "manual" &&
+    storedJudge &&
+    canReuseRecentAnalysis({
+      currentPrice,
+      storedCurrentPrice: snapshot.currentPrice,
+      availability: facts.availability,
+      reason: snapshot.reason,
+    })
+  ) {
+    logCostOptimization("deal-analysis", "RECENT_ANALYSIS_REUSED");
+    logCostOptimization("market-discovery", "SKIPPED_RECENT_ANALYSIS");
+    logCostOptimization("tavily", "SKIPPED_RECENT_ANALYSIS");
+    logCostOptimization("deal-judge", "SKIPPED_RECENT_ANALYSIS");
+
+    return {
+      status: "ALREADY_EXISTS",
+      facts,
+      discountPercent: snapshot.discountPercent ?? 0,
+      savingsAmount: snapshot.savingsAmount ?? 0,
+      score: storedJudge.score,
+      verdictReason: "Recent analysis reused — Shopee price and market comparison are both still fresh.",
+      dealId: snapshot.dealId,
+      listingId: snapshot.listingId,
+      recentAnalysisReused: true,
+    };
+  }
+
+  // Malaysia retail benchmark computed ONCE, BEFORE the deterministic
+  // filter — it decides what reference price qualification is even judged
+  // against (task: "Malaysia retail benchmark is now PRIMARY"). Cost-saver
+  // (task Part B section 13): previously-accepted retailer URLs for this
+  // exact listing are threaded straight through, so the acquisition-backed
+  // provider can re-verify them directly before ever spending a Tavily
+  // search.
+  const qualification = await qualifyShopeeDealAgainstMarket(
+    {
+      productTitle: facts.title,
+      shopeePrice: currentPrice,
+      sellerOriginalPrice: facts.referencePrice,
+      knownRetailerUrls: extractKnownRetailerUrls(snapshot?.reason),
+    },
+    { fetchMarketObservations: options.fetchMarketObservations }
+  );
 
   const filterResult = passesCheapDealFilter({
     currentPrice,
@@ -369,19 +441,65 @@ export async function runShopeeDealPipeline(
     eventType,
   };
 
-  // Default judge is the Malaysia-market-aware adapter, reusing the SAME
-  // qualification computed above — never a second market-data fetch.
-  // `options.judge` (tests, and any future evidence path that wants a
-  // plain judge) bypasses this entirely.
-  const judge: DealJudge =
-    options.judge ??
-    buildShopeeMarketJudge(
-      facts.title,
-      { price: currentPrice, qualifier: facts.priceQualifier, sellerOriginalPrice: facts.referencePrice },
-      qualification
-    );
+  // -----------------------------------------------------------------------
+  // Cost-saver: DealJudge fingerprint cache (task Part B section 10/11/20)
+  // -----------------------------------------------------------------------
+  // A deterministic fingerprint of every fact that could change DealJudge's
+  // verdict — if it matches the fingerprint the PREVIOUSLY stored verdict
+  // was judged from (same judge/prompt version too), that verdict is reused
+  // verbatim and DeepSeek is never called again for it. This is the
+  // fallback path a stale-benchmark MARKET_REFRESHED recheck (or a fresh
+  // analysis whose facts simply landed on identical numbers) takes when the
+  // cross-batch short-circuit above didn't already apply.
+  const inputFingerprint = computeAnalysisFingerprint({
+    marketplaceSlug: SHOPEE_MARKETPLACE_SLUG,
+    externalProductId: facts.itemId,
+    externalMerchantId: facts.shopId,
+    variantId: DEFAULT_VARIANT_ID,
+    currentPrice,
+    availability: facts.availability,
+    medianRetailPrice: qualification.marketEvidence.status === "ok" ? qualification.marketEvidence.medianRetailPrice : null,
+    lowestRetailPrice: qualification.marketEvidence.status === "ok" ? qualification.marketEvidence.lowestRetailPrice : null,
+    sellerListedOriginalPrice: facts.referencePrice,
+    marketConfidence: qualification.marketEvidence.status === "ok" ? qualification.marketEvidence.confidence : "NONE",
+    acceptedRetailerEvidence:
+      qualification.marketEvidence.status === "ok"
+        ? qualification.marketEvidence.observations.map((o) => ({
+            merchantName: o.merchantName,
+            url: o.url,
+            price: o.price,
+            identityConfidence: o.identityConfidence,
+          }))
+        : [],
+    cheaperElsewhere: Boolean(comparison && ((comparison.vsLowestRetailSavings ?? 0) > 0 || (comparison.vsRrpSavings ?? 0) > 0)),
+    discountPercent,
+    savingsAmount,
+  });
 
-  const verdict = await judge.evaluate(judgeInput);
+  const judgeCacheDecision = resolveJudgeCache(storedJudge, inputFingerprint);
+
+  let verdict: DealJudgeVerdict;
+
+  if (judgeCacheDecision.reuse) {
+    logCostOptimization("deal-judge", "FINGERPRINT_CACHE_HIT");
+    verdict = { verdict: judgeCacheDecision.verdict, score: judgeCacheDecision.score, reason: judgeCacheDecision.reason };
+  } else {
+    logCostOptimization("deal-judge", "DEEPSEEK_CALLED");
+
+    // Default judge is the Malaysia-market-aware adapter, reusing the SAME
+    // qualification computed above — never a second market-data fetch.
+    // `options.judge` (tests, and any future evidence path that wants a
+    // plain judge) bypasses this entirely.
+    const judge: DealJudge =
+      options.judge ??
+      buildShopeeMarketJudge(
+        facts.title,
+        { price: currentPrice, qualifier: facts.priceQualifier, sellerOriginalPrice: facts.referencePrice },
+        qualification
+      );
+
+    verdict = await judge.evaluate(judgeInput);
+  }
 
   if (verdict.score === 0 && verdict.reason.startsWith(AI_UNAVAILABLE_REASON_PREFIX)) {
     return { status: "AI_UNAVAILABLE", reason: verdict.reason };
@@ -418,6 +536,7 @@ export async function runShopeeDealPipeline(
         aiVerdict: verdict.verdict,
         aiScore: verdict.score,
         aiReason: verdict.reason,
+        aiJudgeInputFingerprint: inputFingerprint,
         marketEvidenceType: evidenceType,
         evidenceSource: options.dealMetadata?.evidenceSource,
         sellerProductDiscount: options.dealMetadata?.sellerProductDiscount,

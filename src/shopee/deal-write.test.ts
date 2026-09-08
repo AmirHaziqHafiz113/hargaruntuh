@@ -82,6 +82,9 @@ describe("loadExistingShopeeDealSnapshot", () => {
       managementSource: null,
       currentPrice: null,
       referencePrice: null,
+      discountPercent: null,
+      savingsAmount: null,
+      reason: null,
     });
   });
 
@@ -90,7 +93,16 @@ describe("loadExistingShopeeDealSnapshot", () => {
       .mockReturnValueOnce(makeChain({ data: { id: "listing-1" }, error: null }))
       .mockReturnValueOnce(
         makeChain({
-          data: { id: "deal-1", status: "active", management_source: "manual", current_price: 100, reference_price: 150 },
+          data: {
+            id: "deal-1",
+            status: "active",
+            management_source: "manual",
+            current_price: 100,
+            reference_price: 150,
+            discount_percent: 33.3,
+            savings_amount: 50,
+            reason: { aiJudge: { verdict: "STRONG_DEAL", score: 90, reason: "ok" } },
+          },
           error: null,
         })
       );
@@ -104,6 +116,9 @@ describe("loadExistingShopeeDealSnapshot", () => {
       managementSource: "manual",
       currentPrice: 100,
       referencePrice: 150,
+      discountPercent: 33.3,
+      savingsAmount: 50,
+      reason: { aiJudge: { verdict: "STRONG_DEAL", score: 90, reason: "ok" } },
     });
   });
 });

@@ -159,6 +159,8 @@ export interface ShopeeJudgedResult {
   /** Present only for STRONG_DEAL/ALREADY_EXISTS — the deal now visible in Admin -> Deals Worth Publishing. */
   dealId?: string;
   listingId?: string;
+  /** Cost-optimization (task Part B section 9) — true only when this ALREADY_EXISTS result was produced by the cross-batch recent-analysis-reuse short-circuit (no qualifyShopeeDealAgainstMarket/Tavily/DeepSeek call at all this run), as opposed to the plain "identical price+reference after a fresh qualification" case. Admin/queue UI display only — never changes the deal itself. */
+  recentAnalysisReused?: boolean;
   /**
    * Which evidence qualified this deal (task: "Malaysia retail benchmark is
    * now PRIMARY"). `RETAILER_REFERENCE` is the legacy fallback — Shopee's

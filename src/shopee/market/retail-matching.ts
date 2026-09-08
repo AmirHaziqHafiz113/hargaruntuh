@@ -19,6 +19,8 @@ import "server-only";
 
 import { callDeepSeekChatJSON } from "@/ai/deepseek/client";
 
+import { logCostOptimization } from "../cost-optimization-log";
+import { computeCandidateIdentityFingerprint, computeSourceIdentityFingerprint } from "./identity-fingerprint";
 import type { IdentityConfidence, MarketPriceQuery } from "./types";
 import { classifyIdentityConfidence } from "./existing-data-provider";
 import type { RetailAcquisitionQuery } from "./retail-types";
@@ -208,6 +210,35 @@ export interface RetailMatchDecision {
 export interface MatchRetailCandidateOptions {
   /** Injectable for tests. Defaults to the real DeepSeek resolver. */
   resolveAmbiguous?: (shopeeTitle: string, candidateTitle: string, query: RetailAcquisitionQuery) => Promise<AiMatchOutcome>;
+  /**
+   * Cost-optimization (task Part B section 16): given THIS call's own
+   * source+candidate identity fingerprints, return a previously-observed
+   * DeepSeek outcome to reuse, or null for "no cached decision — call
+   * DeepSeek normally." Only ever consulted for the MEDIUM/ambiguous tier —
+   * a deterministic HIGH or LOW result never reaches this at all, matching
+   * the task's own "Keep that" instruction for the deterministic gate.
+   */
+  matchCache?: (sourceIdentityFingerprint: string, candidateIdentityFingerprint: string) => AiMatchOutcome | null;
+}
+
+function decisionFromOutcome(outcome: AiMatchOutcome): RetailMatchDecision {
+  if (outcome === "SAME_PRODUCT") {
+    // MEDIUM + AI-confirmed SAME_PRODUCT is an explicit, successful identity
+    // verification — accepted here, and this SAME signal (identityConfidence
+    // "MEDIUM" + aiOutcome "SAME_PRODUCT") must be honored by every
+    // downstream gate, never re-rejected merely because the ORIGINAL
+    // deterministic confidence was MEDIUM.
+    return { accepted: true, identityConfidence: "MEDIUM", aiOutcome: "SAME_PRODUCT", reason: "AI-resolved ambiguous title match (SAME_PRODUCT)." };
+  }
+
+  const reason =
+    outcome === "DIFFERENT_PRODUCT"
+      ? "AI-resolved ambiguous title match: DIFFERENT_PRODUCT."
+      : outcome === "UNAVAILABLE"
+        ? "AI unavailable — rejected, never accepted without proof."
+        : "AI match UNCERTAIN — rejected, never accepted on unproven evidence.";
+
+  return { accepted: false, identityConfidence: "LOW", aiOutcome: outcome, reason };
 }
 
 /**
@@ -237,24 +268,20 @@ export async function matchRetailCandidate(
     };
   }
 
+  if (options.matchCache) {
+    const sourceFingerprint = computeSourceIdentityFingerprint(query);
+    const candidateFingerprint = computeCandidateIdentityFingerprint(candidateTitle);
+    const cached = options.matchCache(sourceFingerprint, candidateFingerprint);
+
+    if (cached !== null) {
+      logCostOptimization("product-match", "IDENTITY_CACHE_HIT");
+
+      return decisionFromOutcome(cached);
+    }
+  }
+
   const resolveAmbiguous = options.resolveAmbiguous ?? resolveAmbiguousRetailMatchWithAI;
   const outcome = await resolveAmbiguous(shopeeTitle, candidateTitle, query);
 
-  if (outcome === "SAME_PRODUCT") {
-    // MEDIUM + AI-confirmed SAME_PRODUCT is an explicit, successful identity
-    // verification — accepted here, and this SAME signal (identityConfidence
-    // "MEDIUM" + aiOutcome "SAME_PRODUCT") must be honored by every
-    // downstream gate, never re-rejected merely because the ORIGINAL
-    // deterministic confidence was MEDIUM.
-    return { accepted: true, identityConfidence: "MEDIUM", aiOutcome: "SAME_PRODUCT", reason: "AI-resolved ambiguous title match (SAME_PRODUCT)." };
-  }
-
-  const reason =
-    outcome === "DIFFERENT_PRODUCT"
-      ? "AI-resolved ambiguous title match: DIFFERENT_PRODUCT."
-      : outcome === "UNAVAILABLE"
-        ? "AI unavailable — rejected, never accepted without proof."
-        : "AI match UNCERTAIN — rejected, never accepted on unproven evidence.";
-
-  return { accepted: false, identityConfidence: "LOW", aiOutcome: outcome, reason };
+  return decisionFromOutcome(outcome);
 }

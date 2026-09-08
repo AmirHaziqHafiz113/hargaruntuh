@@ -42,6 +42,8 @@ export interface QualifyShopeeDealInput {
   shopeePrice: number;
   /** Shopee's own declared reference/"original" price, when one was captured — OPTIONAL (task: "Shopee seller Original Price is OPTIONAL information only"). */
   sellerOriginalPrice: number | null;
+  /** Cost-optimization (task Part B section 13) — previously-accepted retailer URLs for this exact listing, passed straight through to the acquisition-backed provider. See market/known-retailer-urls.ts. */
+  knownRetailerUrls?: Array<{ url: string; merchantName: string }>;
 }
 
 export interface QualifyShopeeDealOptions {
@@ -105,6 +107,7 @@ export async function qualifyShopeeDealAgainstMarket(
               shopeeTitle: input.productTitle,
               possibleBrand: identity.possibleBrand,
               possibleModel: identity.possibleModel,
+              knownRetailerUrls: input.knownRetailerUrls,
             })
           ).observations
         );

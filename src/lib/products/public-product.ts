@@ -404,6 +404,10 @@ export async function getPublicProductBySlug(
       .from("products")
       .select(PRODUCT_SELECT)
       .eq("slug", slug)
+      // Admin product lifecycle (Hide/Archive) — a hidden/archived product
+      // behaves as not_found to a public visitor, the same as a slug that
+      // never existed. See migration 0025_product_lifecycle_status.sql.
+      .eq("status", "active")
       .eq("listings.is_active", true)
       .eq("listings.deals.status", "active")
       .maybeSingle();
@@ -451,6 +455,8 @@ export async function getPublicProductSitemapEntries(): Promise<SitemapProductEn
       .from("products")
       .select("slug, created_at, listings:listings!inner ( updated_at )")
       .not("slug", "is", null)
+      // Admin product lifecycle (Hide/Archive) — never indexed.
+      .eq("status", "active")
       .eq("listings.is_active", true)
       .limit(SITEMAP_PRODUCT_LIMIT);
 

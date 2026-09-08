@@ -4,6 +4,7 @@ vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 
 import { extractShopeeProductIdentity } from "../product-identity";
 import { computeMarketBenchmark } from "./benchmark";
+import { computeSourceIdentityFingerprint } from "./identity-fingerprint";
 import { createMalaysiaRetailBenchmarkProvider } from "./retail-benchmark-provider";
 import { matchRetailCandidate, type RetailMatchDecision } from "./retail-matching";
 import type { FetchRetailProductParams, FetchRetailProductResult } from "./retail-fetch";
@@ -1171,5 +1172,205 @@ describe("createMalaysiaRetailBenchmarkProvider — production incident fix: MED
     expect(loggedPayload.domain).toBe("coolgadgets.com.my");
 
     logSpy.mockRestore();
+  });
+});
+
+describe("createMalaysiaRetailBenchmarkProvider — known retailer URL reuse (task Part B section 13/14, tests L/M/N)", () => {
+  const knownUrl = "https://machines.com.my/razer-barracuda-x";
+
+  it("M: previously-accepted known URLs alone already reach 3 credible observations -> Tavily is never called", async () => {
+    const knownUrls = [1, 2, 3].map((i) => `https://retailer${i}.com.my/razer-barracuda-x`);
+    const discoverCandidateUrls = vi.fn(async () => ({ candidates: [] }));
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: { providerName: "fake-discovery", discoverCandidateUrls },
+      fetchCandidatePage: makeFetchCandidatePage(Object.fromEntries(knownUrls.map((u) => [u, 319]))),
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(knownUrls.map((u) => new URL(u).hostname)),
+    });
+
+    const result = await provider.fetchObservations({
+      ...RAZER_QUERY,
+      knownRetailerUrls: knownUrls.map((u) => ({ url: u, merchantName: new URL(u).hostname })),
+    });
+
+    expect(discoverCandidateUrls).not.toHaveBeenCalled();
+    expect(result.observations).toHaveLength(3);
+  });
+
+  it("N: known URLs alone are insufficient -> Tavily fallback still runs to make up the shortfall", async () => {
+    const tavilyUrl = "https://gamerstore.com.my/razer-barracuda-x";
+    const discoverCandidateUrls = vi.fn(async () => ({ candidates: [discoveredUrl(tavilyUrl)] }));
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: { providerName: "fake-discovery", discoverCandidateUrls },
+      fetchCandidatePage: makeFetchCandidatePage({ [knownUrl]: 319, [tavilyUrl]: 329 }),
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(["machines.com.my", "gamerstore.com.my"]),
+    });
+
+    const result = await provider.fetchObservations({
+      ...RAZER_QUERY,
+      knownRetailerUrls: [{ url: knownUrl, merchantName: "machines.com.my" }],
+    });
+
+    expect(discoverCandidateUrls).toHaveBeenCalled();
+    expect(result.observations.map((o) => o.url)).toEqual(expect.arrayContaining([knownUrl, tavilyUrl]));
+  });
+
+  it("a known URL that now fails to fetch is simply dropped, never blocking the rest of the cascade", async () => {
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([]),
+      fetchCandidatePage: async () => ({ ok: false, reason: "fetch_failed" }),
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    const result = await provider.fetchObservations({
+      ...RAZER_QUERY,
+      knownRetailerUrls: [{ url: knownUrl, merchantName: "machines.com.my" }],
+    });
+
+    expect(result.observations).toHaveLength(0);
+  });
+
+  it("known URLs already present in the cache are not re-fetched a second time", async () => {
+    const fetchCandidatePage = vi.fn(makeFetchCandidatePage({ [knownUrl]: 319 }));
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({
+        observations: [
+          {
+            merchantName: "Machines",
+            productTitle: "Razer Barracuda X Wireless Gaming Headset",
+            price: 319,
+            url: knownUrl,
+            availability: "in_stock",
+            sourceType: "AUTHORIZED_RETAILER",
+            observedAt: "2026-01-01T00:00:00.000Z",
+            identityConfidence: "HIGH",
+          },
+        ],
+      }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([]),
+      fetchCandidatePage,
+      matchCandidate: acceptAllMatcher("HIGH"),
+      listKnownRetailerHostnames: async () => new Set(["machines.com.my"]),
+    });
+
+    await provider.fetchObservations({
+      ...RAZER_QUERY,
+      knownRetailerUrls: [{ url: knownUrl, merchantName: "machines.com.my" }],
+    });
+
+    expect(fetchCandidatePage).not.toHaveBeenCalled();
+  });
+});
+
+describe("createMalaysiaRetailBenchmarkProvider — DeepSeek product-match cache (task Part B section 16, tests S/T/U)", () => {
+  const ambiguousUrl = "https://coolgadgets.com.my/product/razer-barracuda-x";
+  // Deliberately brand-only (no literal "barracuda x" substring) so the
+  // deterministic classifier lands on MEDIUM, not HIGH — otherwise this
+  // candidate would never reach the AI/cache branch at all, and the test
+  // would pass for the wrong reason.
+  const ambiguousTitle = "Razer Wireless Gaming Headset - Malaysia Edition";
+
+  it("T: a known URL whose title is unchanged and was previously AI-confirmed SAME_PRODUCT skips a second DeepSeek call", async () => {
+    const resolveAmbiguous = vi.fn(async () => "SAME_PRODUCT" as const);
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([]),
+      fetchCandidatePage: makeFetchCandidatePage({ [ambiguousUrl]: 329 }, { [ambiguousUrl]: ambiguousTitle }),
+      matchCandidate: (shopeeTitle, candidateTitle, q, options) => matchRetailCandidate(shopeeTitle, candidateTitle, q, { ...options, resolveAmbiguous }),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    const sourceIdentityFingerprint = computeSourceIdentityFingerprint({ brand: RAZER_QUERY.brand, model: RAZER_QUERY.model });
+
+    const result = await provider.fetchObservations({
+      ...RAZER_QUERY,
+      knownRetailerUrls: [
+        {
+          url: ambiguousUrl,
+          merchantName: "coolgadgets.com.my",
+          productTitle: ambiguousTitle,
+          aiOutcome: "SAME_PRODUCT",
+          sourceIdentityFingerprint,
+        },
+      ],
+    });
+
+    expect(resolveAmbiguous).not.toHaveBeenCalled();
+    expect(result.observations).toHaveLength(1);
+    expect(result.observations[0].url).toBe(ambiguousUrl);
+  });
+
+  it("U: the same known URL with a CHANGED fetched title (retailer identity changed) does not reuse the cached decision — DeepSeek runs again", async () => {
+    const resolveAmbiguous = vi.fn(async () => "SAME_PRODUCT" as const);
+    // Still MEDIUM (brand only, no literal "barracuda x") but a DIFFERENT
+    // title than what was cached — the candidate identity fingerprint must
+    // change, forcing a real DeepSeek call rather than reusing the stale
+    // cached decision.
+    const changedTitle = "Razer Wireless Gaming Headset - Global Edition (Refurbished)";
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([]),
+      fetchCandidatePage: makeFetchCandidatePage({ [ambiguousUrl]: 329 }, { [ambiguousUrl]: changedTitle }),
+      matchCandidate: (shopeeTitle, candidateTitle, q, options) => matchRetailCandidate(shopeeTitle, candidateTitle, q, { ...options, resolveAmbiguous }),
+      listKnownRetailerHostnames: async () => new Set(),
+    });
+
+    const sourceIdentityFingerprint = computeSourceIdentityFingerprint({ brand: RAZER_QUERY.brand, model: RAZER_QUERY.model });
+
+    await provider.fetchObservations({
+      ...RAZER_QUERY,
+      knownRetailerUrls: [
+        {
+          // The cached title differs from what the fresh fetch just returned
+          // (changedTitle) — the fingerprint comparison must fail, and
+          // DeepSeek must be consulted again rather than trusting the stale
+          // cached decision.
+          url: ambiguousUrl,
+          merchantName: "coolgadgets.com.my",
+          productTitle: ambiguousTitle,
+          aiOutcome: "SAME_PRODUCT",
+          sourceIdentityFingerprint,
+        },
+      ],
+    });
+
+    expect(resolveAmbiguous).toHaveBeenCalled();
+  });
+
+  it("S: a deterministic HIGH match never consults the product-match cache or DeepSeek at all", async () => {
+    const resolveAmbiguous = vi.fn(async () => "SAME_PRODUCT" as const);
+    const highConfidenceUrl = "https://machines.com.my/razer-barracuda-x";
+
+    const provider = createMalaysiaRetailBenchmarkProvider({
+      fetchCached: async () => ({ observations: [] }),
+      acquisitionProvider: { providerName: "fake", acquireCandidates: async () => ({ candidates: [] }) },
+      urlDiscoveryProvider: fakeUrlDiscoveryProvider([]),
+      fetchCandidatePage: makeFetchCandidatePage({ [highConfidenceUrl]: 319 }, { [highConfidenceUrl]: "Razer Barracuda X Wireless Gaming Headset" }),
+      matchCandidate: (shopeeTitle, candidateTitle, q, options) => matchRetailCandidate(shopeeTitle, candidateTitle, q, { ...options, resolveAmbiguous }),
+      listKnownRetailerHostnames: async () => new Set(["machines.com.my"]),
+    });
+
+    await provider.fetchObservations({
+      ...RAZER_QUERY,
+      knownRetailerUrls: [{ url: highConfidenceUrl, merchantName: "machines.com.my" }],
+    });
+
+    expect(resolveAmbiguous).not.toHaveBeenCalled();
   });
 });

@@ -44,3 +44,18 @@ describe("parseAdminProductFilters — params preserved alongside pageSize", () 
     expect(filters.pageSize).toBe(100);
   });
 });
+
+describe("parseAdminProductFilters — visibility", () => {
+  it("defaults to 'active' (excludes archived, includes hidden) when missing", () => {
+    expect(parseAdminProductFilters({}).visibility).toBe("active");
+  });
+
+  it("accepts 'archived' and 'all'", () => {
+    expect(parseAdminProductFilters({ visibility: "archived" }).visibility).toBe("archived");
+    expect(parseAdminProductFilters({ visibility: "all" }).visibility).toBe("all");
+  });
+
+  it("falls back to the default for an unrecognized value", () => {
+    expect(parseAdminProductFilters({ visibility: "bogus" }).visibility).toBe("active");
+  });
+});

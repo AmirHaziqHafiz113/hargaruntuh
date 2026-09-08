@@ -24,6 +24,7 @@ import { revalidatePath } from "next/cache";
 import { categories } from "@/config/categories";
 import { backfillProductCategories, type CategoryBackfillResult } from "@/ingestion/category-backfill";
 import { requireAdmin } from "@/lib/auth/admin";
+import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import {
   type CategoryReconciliationApplyState,
@@ -44,6 +45,28 @@ function toExamples(result: CategoryBackfillResult): CategoryReconciliationExamp
 }
 
 /**
+ * Cheap display-only context for the confirmation summary ("Already
+ * categorized: N") — never used to decide what Apply touches, purely so the
+ * admin sees the full picture (already-categorized + uncategorized) before
+ * confirming. A failed count degrades to 0 rather than blocking the dry run
+ * itself.
+ */
+async function countAlreadyCategorizedProducts(): Promise<number> {
+  const { count, error } = await supabaseAdmin
+    .from("products")
+    .select("id", { count: "exact", head: true })
+    .not("category_id", "is", null);
+
+  if (error) {
+    console.error("[admin-catalog] already-categorized count failed:", error.message);
+
+    return 0;
+  }
+
+  return count ?? 0;
+}
+
+/**
  * Read-only — scans uncategorized products and reports what the existing
  * mapper would do, without writing anything. Safe to call as often as
  * needed; calling it twice in a row produces the same result (no state is
@@ -56,10 +79,14 @@ export async function runCategoryReconciliationDryRunAction(
   await requireAdmin();
 
   try {
-    const result = await backfillProductCategories({ dryRun: true });
+    const [result, alreadyCategorized] = await Promise.all([
+      backfillProductCategories({ dryRun: true }),
+      countAlreadyCategorizedProducts(),
+    ]);
 
     return {
       status: "ok",
+      alreadyCategorized,
       scanned: result.scanned,
       matched: result.candidates.length,
       unmatched: result.scanned - result.candidates.length,

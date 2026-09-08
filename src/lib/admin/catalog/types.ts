@@ -21,6 +21,21 @@ export const ADMIN_PRODUCT_AVAILABILITY_FILTERS = [
 ] as const;
 export type AdminProductAvailabilityFilter = (typeof ADMIN_PRODUCT_AVAILABILITY_FILTERS)[number];
 
+/**
+ * Product-level lifecycle status (migration 0025_product_lifecycle_status.sql)
+ * — independent of a listing's `is_active` or a deal's `status`. "active" is
+ * the normal admin view default and includes "hidden" products (an admin
+ * must still see a hidden product in the normal list — only "archived" is
+ * excluded from the default view, per this task's Hide vs. Archive
+ * distinction).
+ */
+export const ADMIN_PRODUCT_VISIBILITY_FILTERS = ["active", "archived", "all"] as const;
+export type AdminProductVisibilityFilter = (typeof ADMIN_PRODUCT_VISIBILITY_FILTERS)[number];
+export const DEFAULT_ADMIN_PRODUCT_VISIBILITY: AdminProductVisibilityFilter = "active";
+
+export const PRODUCT_STATUSES = ["active", "hidden", "archived"] as const;
+export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
+
 export const ADMIN_PRODUCT_SORT_MODES = [
   "newest",
   "name",
@@ -44,6 +59,7 @@ export interface AdminProductFilters {
   marketplaceSlug?: string;
   deal: AdminProductDealFilter;
   availability: AdminProductAvailabilityFilter;
+  visibility: AdminProductVisibilityFilter;
   sort: AdminProductSort;
   page: number;
   /** One of ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS. Applied as a JS array slice size against the bounded candidate set — see products.ts's own architecture doc; this does not change how many candidates are FETCHED (still capped at MAX_PRODUCT_CANDIDATES), only how many of them are shown per page. */
@@ -61,6 +77,8 @@ export interface AdminProductRow {
   productSlug: string;
   productName: string;
   brand: string | null;
+  imageUrl: string | null;
+  status: ProductStatus;
   categoryName: string | null;
   categorySlug: string | null;
   /** Every listing regardless of is_active. */
@@ -93,6 +111,7 @@ export interface AdminProductMetrics {
   productsWithActiveListing: MetricValue;
   productsWithActiveDeal: MetricValue;
   productsWithNoActiveListing: MetricValue;
+  archivedProducts: MetricValue;
 }
 
 // -----------------------------------------------------------------------------

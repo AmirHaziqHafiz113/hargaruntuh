@@ -45,6 +45,7 @@ import {
   type AdminProductMetrics,
   type AdminProductRow,
   type AdminProductsPageResult,
+  type ProductStatus,
 } from "./types";
 
 export { ADMIN_PRODUCTS_PAGE_SIZE };
@@ -172,6 +173,8 @@ const ADMIN_PRODUCT_SELECT = `
   slug,
   name,
   brand,
+  image_url,
+  status,
   created_at,
   category:categories ( name, slug ),
   listings:listings (
@@ -205,9 +208,15 @@ interface RawAdminProductRow {
   slug: string;
   name: string;
   brand: string | null;
+  image_url: string | null;
+  status: string;
   created_at: string;
   category: { name: string; slug: string } | null;
   listings: RawProductListing[] | null;
+}
+
+function toProductStatus(value: string): ProductStatus {
+  return value === "hidden" || value === "archived" ? value : "active";
 }
 
 /** Internal-only shape used for filtering before the public AdminProductRow is returned — `marketplaceSlugs` isn't part of the public row. */
@@ -269,6 +278,8 @@ function summarizeProduct(row: RawAdminProductRow, now: Date): AdminProductSumma
     productSlug: row.slug,
     productName: row.name,
     brand: row.brand,
+    imageUrl: row.image_url,
+    status: toProductStatus(row.status),
     categoryName: row.category?.name ?? null,
     categorySlug: row.category?.slug ?? null,
     listingCount: listings.length,
@@ -433,6 +444,17 @@ export async function getAdminProductsPage(
     items = items.filter((product) => product.activeListingCount === 0);
   }
 
+  // Product lifecycle (Hide/Archive): "active" (the default) shows both
+  // active AND hidden products — an admin must still see a hidden product
+  // in the normal view, per this task's Hide vs. Archive distinction — and
+  // only excludes archived ones. "archived" shows ONLY archived products.
+  // "all" applies no filter at all.
+  if (filters.visibility === "active") {
+    items = items.filter((product) => product.status !== "archived");
+  } else if (filters.visibility === "archived") {
+    items = items.filter((product) => product.status === "archived");
+  }
+
   items = [...items].sort((a, b) => compareProducts(a, b, filters.sort));
 
   const total = items.length;
@@ -467,6 +489,7 @@ export async function getAdminProductMetrics(): Promise<AdminProductMetrics> {
       productsWithActiveListing: failed,
       productsWithActiveDeal: failed,
       productsWithNoActiveListing: failed,
+      archivedProducts: failed,
     };
   }
 
@@ -484,5 +507,103 @@ export async function getAdminProductMetrics(): Promise<AdminProductMetrics> {
       status: "ok",
       value: summaries.filter((product) => product.activeListingCount === 0).length,
     },
+    archivedProducts: {
+      status: "ok",
+      value: summaries.filter((product) => product.status === "archived").length,
+    },
   };
+}
+
+export interface AdminProductDetail {
+  productId: string;
+  productSlug: string;
+  productName: string;
+  brand: string | null;
+  description: string | null;
+  imageUrl: string | null;
+  status: ProductStatus;
+  categoryId: string | null;
+  categorySlug: string | null;
+  listings: Array<{
+    listingId: string;
+    marketplaceSlug: string;
+    marketplaceName: string;
+    productUrl: string;
+    affiliateUrl: string | null;
+  }>;
+}
+
+export type AdminProductDetailResult = { status: "ok"; product: AdminProductDetail } | { status: "not_found" } | { status: "error" };
+
+/** One product's full editable detail, for /admin/products/[id]/edit. Not part of the bounded-candidate list architecture above — a single-row lookup by primary key. */
+export async function getAdminProductById(productId: string): Promise<AdminProductDetailResult> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("products")
+      .select(
+        `
+        id, slug, name, brand, description, image_url, status, category_id,
+        category:categories ( slug ),
+        listings:listings ( id, product_url, affiliate_url, marketplace:marketplaces!inner ( slug, name ) )
+      `
+      )
+      .eq("id", productId)
+      .maybeSingle();
+
+    if (error) {
+      console.error("[admin-products] product detail query failed:", error.message);
+
+      return { status: "error" };
+    }
+
+    if (!data) {
+      return { status: "not_found" };
+    }
+
+    const row = data as unknown as {
+      id: string;
+      slug: string;
+      name: string;
+      brand: string | null;
+      description: string | null;
+      image_url: string | null;
+      status: string;
+      category_id: string | null;
+      category: { slug: string } | null;
+      listings: Array<{
+        id: string;
+        product_url: string;
+        affiliate_url: string | null;
+        marketplace: { slug: string; name: string } | null;
+      }> | null;
+    };
+
+    return {
+      status: "ok",
+      product: {
+        productId: row.id,
+        productSlug: row.slug,
+        productName: row.name,
+        brand: row.brand,
+        description: row.description,
+        imageUrl: row.image_url,
+        status: toProductStatus(row.status),
+        categoryId: row.category_id,
+        categorySlug: row.category?.slug ?? null,
+        listings: (row.listings ?? [])
+          .filter((listing): listing is typeof listing & { marketplace: { slug: string; name: string } } => listing.marketplace !== null)
+          .map((listing) => ({
+            listingId: listing.id,
+            marketplaceSlug: listing.marketplace.slug,
+            marketplaceName: listing.marketplace.name,
+            productUrl: listing.product_url,
+            affiliateUrl: listing.affiliate_url,
+          })),
+      },
+    };
+  } catch (error) {
+    console.error("[admin-products] product detail query threw:", error);
+
+    return { status: "error" };
+  }
 }

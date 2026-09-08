@@ -6,11 +6,13 @@ import {
   ADMIN_PRODUCT_AVAILABILITY_FILTERS,
   ADMIN_PRODUCT_DEAL_FILTERS,
   ADMIN_PRODUCT_SORT_MODES,
+  ADMIN_PRODUCT_VISIBILITY_FILTERS,
   ADMIN_PRODUCTS_PAGE_SIZE_OPTIONS,
   type AdminProductAvailabilityFilter,
   type AdminProductDealFilter,
   type AdminProductFilters,
   type AdminProductSort,
+  type AdminProductVisibilityFilter,
 } from "@/lib/admin/catalog/types";
 
 const DEAL_LABELS: Record<AdminProductDealFilter, string> = {
@@ -23,6 +25,12 @@ const AVAILABILITY_LABELS: Record<AdminProductAvailabilityFilter, string> = {
   all: "All",
   "active-listings": "Has Active Listing",
   "no-active-listings": "No Active Listing",
+};
+
+const VISIBILITY_LABELS: Record<AdminProductVisibilityFilter, string> = {
+  active: "Active (default)",
+  archived: "Archived",
+  all: "All (incl. archived)",
 };
 
 const SORT_LABELS: Record<AdminProductSort, string> = {
@@ -44,7 +52,7 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
     <form
       method="get"
       action="/admin/products"
-      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:grid-cols-6 lg:items-end"
+      className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-3 lg:grid-cols-7 lg:items-end"
     >
       <div className="col-span-2 sm:col-span-1">
         <label htmlFor="admin-products-q" className="mb-1 block text-xs font-medium text-ink-500">
@@ -135,6 +143,24 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
       </div>
 
       <div>
+        <label htmlFor="admin-products-visibility" className="mb-1 block text-xs font-medium text-ink-500">
+          Visibility
+        </label>
+        <select
+          id="admin-products-visibility"
+          name="visibility"
+          defaultValue={filters.visibility}
+          className="h-10 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink-900"
+        >
+          {ADMIN_PRODUCT_VISIBILITY_FILTERS.map((value) => (
+            <option key={value} value={value}>
+              {VISIBILITY_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
         <label htmlFor="admin-products-sort" className="mb-1 block text-xs font-medium text-ink-500">
           Sort By
         </label>
@@ -170,7 +196,7 @@ export function AdminProductFilterForm({ filters }: AdminProductFilterFormProps)
         </select>
       </div>
 
-      <div className="col-span-2 flex items-center gap-3 sm:col-span-3 lg:col-span-6">
+      <div className="col-span-2 flex items-center gap-3 sm:col-span-3 lg:col-span-7">
         <button
           type="submit"
           className="inline-flex h-10 items-center justify-center rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-600"

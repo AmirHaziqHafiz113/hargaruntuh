@@ -13,6 +13,8 @@ export interface CategoryReconciliationExample {
 
 export interface CategoryReconciliationDryRunState {
   status: "idle" | "ok" | "error";
+  /** Products that already have a category assigned — display context only, never touched by Apply. */
+  alreadyCategorized?: number;
   scanned?: number;
   matched?: number;
   unmatched?: number;

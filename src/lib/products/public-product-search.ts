@@ -71,7 +71,7 @@ const MAX_TOTAL_CANDIDATES = 500;
 /** Product ids whose `name` contains every word (chained `.ilike()` = implicit AND). */
 async function findCandidateIdsByProductName(words: string[]): Promise<string[]> {
   try {
-    let query = supabase.from("products").select("id").limit(PER_SOURCE_CANDIDATE_LIMIT);
+    let query = supabase.from("products").select("id").eq("status", "active").limit(PER_SOURCE_CANDIDATE_LIMIT);
 
     for (const word of words) {
       query = query.ilike("name", buildContainsPattern(word));
@@ -96,7 +96,7 @@ async function findCandidateIdsByProductName(words: string[]): Promise<string[]>
 /** Product ids whose `brand` contains every word. ILIKE against a NULL brand simply never matches — no extra null-check needed. */
 async function findCandidateIdsByProductBrand(words: string[]): Promise<string[]> {
   try {
-    let query = supabase.from("products").select("id").limit(PER_SOURCE_CANDIDATE_LIMIT);
+    let query = supabase.from("products").select("id").eq("status", "active").limit(PER_SOURCE_CANDIDATE_LIMIT);
 
     for (const word of words) {
       query = query.ilike("brand", buildContainsPattern(word));
@@ -123,8 +123,12 @@ async function findCandidateIdsByListingTitle(words: string[]): Promise<string[]
   try {
     let query = supabase
       .from("listings")
-      .select("product_id")
+      .select("product_id, product:products!inner ( status )")
       .eq("is_active", true)
+      // Admin product lifecycle (Hide/Archive) — a listing whose product is
+      // hidden/archived must never surface a product id for search, even via
+      // its listing title.
+      .eq("product.status", "active")
       .limit(PER_SOURCE_CANDIDATE_LIMIT);
 
     for (const word of words) {
@@ -159,8 +163,10 @@ async function findCandidateIdsByMerchantName(words: string[]): Promise<string[]
   try {
     let query = supabase
       .from("listings")
-      .select("product_id, merchant:merchants!inner ( name )")
+      .select("product_id, merchant:merchants!inner ( name ), product:products!inner ( status )")
       .eq("is_active", true)
+      // Admin product lifecycle (Hide/Archive) — see findCandidateIdsByListingTitle above.
+      .eq("product.status", "active")
       .limit(PER_SOURCE_CANDIDATE_LIMIT);
 
     for (const word of words) {
@@ -256,6 +262,9 @@ export async function searchPublicProducts(
       .from("products")
       .select(PRODUCT_SELECT)
       .in("id", Array.from(candidateIds))
+      // Admin product lifecycle (Hide/Archive) — defense-in-depth even
+      // though the discovery queries above already exclude these.
+      .eq("status", "active")
       .eq("listings.is_active", true)
       .eq("listings.deals.status", "active");
 
