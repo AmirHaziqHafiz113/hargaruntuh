@@ -10,8 +10,7 @@ import { describe, expect, it } from "vitest";
  * touch), so its correctness is verified the same way
  * src/operations/scheduler/wrangler-cron.test.ts already verifies
  * wrangler.jsonc: read the file, assert the exact statements/clauses it
- * must contain. This is what "the backfill concept is represented/testable"
- * means for a plain SQL migration with no TypeScript counterpart.
+ * must contain.
  */
 function readMigrationSql(): string {
   return readFileSync(
@@ -28,13 +27,13 @@ describe("0026_social_posts_product_uniqueness.sql", () => {
     expect(sql).toMatch(/DO NOT RUN AGAINST THE PRODUCTION SUPABASE PROJECT/);
   });
 
-  it("A: adds a nullable product_id column referencing products, additively", () => {
+  it("adds a nullable product_id column referencing products, additively", () => {
     const sql = readMigrationSql();
 
     expect(sql).toMatch(/add column if not exists product_id uuid references public\.products/i);
   });
 
-  it("A: backfills existing rows by resolving deal_id -> deals.listing_id -> listings.product_id, guarded to only touch unresolved rows", () => {
+  it("backfills existing rows by resolving deal_id -> deals.listing_id -> listings.product_id, guarded to only touch unresolved rows", () => {
     const sql = readMigrationSql();
     const updateStatement = sql.match(/^update public\.social_posts[\s\S]*?;/im)?.[0] ?? "";
 
@@ -60,14 +59,32 @@ describe("0026_social_posts_product_uniqueness.sql", () => {
     expect(sql).toMatch(/create index if not exists social_posts_product_id_idx on public\.social_posts \(product_id\)/i);
   });
 
-  it("the partial unique index is GLOBAL by product_id alone — never scoped to (product_id, platform) — for exactly the app's blocking statuses (including failed)", () => {
+  it("adds nullable campaign_id and sale_event_key columns, additively", () => {
     const sql = readMigrationSql();
-    const indexStatement = sql.match(/^create unique index[\s\S]*?;/im)?.[0] ?? "";
+
+    expect(sql).toMatch(/add column if not exists campaign_id uuid/i);
+    expect(sql).toMatch(/add column if not exists sale_event_key text/i);
+  });
+
+  it("adds a plain lookup index on campaign_id", () => {
+    const sql = readMigrationSql();
+
+    expect(sql).toMatch(/create index if not exists social_posts_campaign_id_idx on public\.social_posts \(campaign_id\)/i);
+  });
+
+  it("removes the ORIGINAL permanent, global per-product unique index", () => {
+    const sql = readMigrationSql();
+
+    expect(sql).toMatch(/drop index if exists public\.social_posts_one_blocking_per_product_idx/i);
+  });
+
+  it("the new partial unique index is scoped to (sale_event_key, platform) — never product_id alone, and never global — for exactly the app's blocking statuses (including failed)", () => {
+    const sql = readMigrationSql();
+    const indexStatement = sql.match(/^create unique index social_posts_one_blocking_per_sale_event_platform_idx[\s\S]*?;/im)?.[0] ?? "";
 
     expect(indexStatement).not.toBe("");
-    expect(indexStatement).toMatch(/on public\.social_posts \(product_id\)/i);
-    expect(indexStatement).not.toMatch(/\(product_id,\s*platform\)/i);
-    expect(indexStatement).toMatch(/where product_id is not null/i);
+    expect(indexStatement).toMatch(/on public\.social_posts \(sale_event_key, platform\)/i);
+    expect(indexStatement).toMatch(/where sale_event_key is not null/i);
 
     const statusList = indexStatement.match(/status in \(([^)]+)\)/i)?.[1] ?? "";
     const statuses = statusList.split(",").map((value) => value.trim().replace(/'/g, ""));
@@ -77,28 +94,26 @@ describe("0026_social_posts_product_uniqueness.sql", () => {
     );
   });
 
-  it("D/E: rejected and cancelled are deliberately excluded from the blocking status list — they remain eligible for regeneration", () => {
+  it("rejected and cancelled are deliberately excluded from the blocking status list — they remain eligible for regeneration", () => {
     const sql = readMigrationSql();
-    const indexStatement = sql.match(/^create unique index[\s\S]*?;/im)?.[0] ?? "";
+    const indexStatement = sql.match(/^create unique index social_posts_one_blocking_per_sale_event_platform_idx[\s\S]*?;/im)?.[0] ?? "";
 
     expect(indexStatement).not.toMatch(/'rejected'/i);
     expect(indexStatement).not.toMatch(/'cancelled'/i);
   });
 
-  it("re-running the index creation is safe — the old index is dropped (if present) before being recreated", () => {
+  it("a product may have MULTIPLE distinct sale_event_key values over time — the new index is never scoped to product_id at all, only sale_event_key", () => {
     const sql = readMigrationSql();
+    const indexStatement = sql.match(/^create unique index social_posts_one_blocking_per_sale_event_platform_idx[\s\S]*?;/im)?.[0] ?? "";
 
-    expect(sql).toMatch(/drop index if exists public\.social_posts_one_blocking_per_product_idx/i);
+    expect(indexStatement).not.toMatch(/\(product_id\)/i);
+    expect(indexStatement).not.toMatch(/\(product_id,\s*platform\)/i);
   });
 
-  it("A cross-platform example: Product A can never have a blocking row on both X and Threads — the index's own column list proves this, since 'platform' does not participate in it at all", () => {
+  it("does not create a second migration file (0027) — this is still 0026, edited in place", () => {
     const sql = readMigrationSql();
-    const indexStatement = sql.match(/^create unique index[\s\S]*?;/im)?.[0] ?? "";
 
-    // The index is declared as `(product_id)` — a single-column index —
-    // so Postgres treats any two rows sharing a product_id as duplicates
-    // regardless of what their `platform` column holds.
-    expect(indexStatement).toMatch(/social_posts_one_blocking_per_product_idx\s*\n?\s*on public\.social_posts \(product_id\)/i);
+    expect(sql).toMatch(/still-unapplied 0026, edited in place/i);
   });
 
   it("is wrapped in a single transaction", () => {
@@ -106,5 +121,17 @@ describe("0026_social_posts_product_uniqueness.sql", () => {
 
     expect(sql).toMatch(/^begin;$/im);
     expect(sql.trimEnd()).toMatch(/^commit;$/im);
+  });
+
+  it("deliberately never backfills campaign_id or sale_event_key for pre-existing rows — no UPDATE statement ever sets either column (legacy-history backward-compatibility audit: 'prefer truthful legacy handling over inventing campaign grouping')", () => {
+    const sql = readMigrationSql();
+    const updateStatements = sql.match(/^update[\s\S]*?;/gim) ?? [];
+
+    expect(updateStatements.length).toBeGreaterThan(0);
+
+    for (const statement of updateStatements) {
+      expect(statement).not.toMatch(/\bcampaign_id\s*=/i);
+      expect(statement).not.toMatch(/\bsale_event_key\s*=/i);
+    }
   });
 });

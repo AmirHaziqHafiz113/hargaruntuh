@@ -116,6 +116,25 @@ describe("processDueSocialPosts — successful publish transition", () => {
     );
     expect(recordOperationalEventMock).not.toHaveBeenCalled();
   });
+
+  it("H: the assembled publish payload contains BOTH the caption and the candidate's image URL — media-ready", async () => {
+    const publisher = { platform: "x", publish: vi.fn().mockResolvedValue({
+      success: true,
+      externalPostId: "ext-1",
+      externalPostUrl: null,
+      retryable: false,
+      providerErrorCode: null,
+      safeErrorSummary: null,
+    }) };
+    getSocialPublisherMock.mockReturnValue(publisher);
+    loadDueSocialPostCandidatesMock.mockResolvedValue([{ ...CANDIDATE, imageUrl: "https://cdn.example.com/product.jpg" }]);
+
+    await processDueSocialPosts(NOW);
+
+    expect(publisher.publish).toHaveBeenCalledWith(
+      expect.objectContaining({ caption: "caption", imageUrl: "https://cdn.example.com/product.jpg" })
+    );
+  });
 });
 
 describe("processDueSocialPosts — failed retryable publish", () => {

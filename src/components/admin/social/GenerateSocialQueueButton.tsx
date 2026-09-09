@@ -47,10 +47,17 @@ export function GenerateSocialQueueButton() {
 
       {state.status === "ok" ? (
         <p className="text-xs font-semibold text-save-600">
-          {state.createdCount} post{state.createdCount === 1 ? "" : "s"} created
+          {state.createdCount} campaign{state.createdCount === 1 ? "" : "s"} created
           {state.skippedForDuplicateProduct > 0
-            ? ` — ${state.skippedForDuplicateProduct} skipped because no additional unique products were eligible.`
-            : "."}
+            ? ` — ${state.skippedForDuplicateProduct} skipped because no additional unique products were eligible`
+            : ""}
+          {state.skippedForIneligibleSaleEvent > 0
+            ? ` — ${state.skippedForIneligibleSaleEvent} skipped: no new sale event yet (cooldown or price not materially lower)`
+            : ""}
+          {state.skippedForMissingImage > 0
+            ? ` — ${state.skippedForMissingImage} skipped: image missing (not ready — product image required)`
+            : ""}
+          .
         </p>
       ) : null}
       {state.status === "error" ? <p className="text-xs text-danger-600">{state.message}</p> : null}

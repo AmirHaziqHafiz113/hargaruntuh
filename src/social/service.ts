@@ -25,10 +25,26 @@ import {
 } from "./candidate-decision";
 import { buildSocialDestinationUrl } from "./destination";
 import { defaultSocialEligibilityPolicy, type SocialEligibilityPolicy } from "./eligibility";
-import { resolveSocialImageUrl } from "./media";
+import { resolveSocialImageCandidates } from "./media";
+import { buildSaleEventKey } from "./sale-event";
 import { isSocialPlatform, type SocialGenerationSource, type SocialPlatform } from "./types";
 
 const DEFAULT_PLATFORMS: readonly SocialPlatform[] = ["facebook"];
+
+/**
+ * Product-image requirement (task: "Every social post should contain...
+ * product image... Do not create a normal automatic social post as
+ * text-only when a usable product image exists" — read together with
+ * section 4's "if no usable image exists, do NOT silently publish a
+ * text-only automatic post; mark it Image missing / Not ready"). A stable
+ * reason string, checked by src/social/queue-generation.ts to report a
+ * missing-image skip distinctly from a duplicate-product skip, and shown
+ * verbatim to an admin via the existing generateSocialPostForDeal action's
+ * ineligible -> error-message mapping (src/lib/admin/social/actions.ts) —
+ * no new status value, no new UI component, reusing the existing
+ * "ineligible" result shape this function already had.
+ */
+export const IMAGE_MISSING_REASON = "Not ready: product image required. No canonical product or listing image is available yet.";
 
 export interface CreateSocialCandidatesOptions {
   /** Defaults to ["facebook"] — this task deliberately does not auto-select every channel; the admin action always passes an explicit platform. */
@@ -79,9 +95,19 @@ interface DealContextRow {
   starts_at: string;
   expires_at: string | null;
   listing: {
+    id: string;
     image_url: string | null;
     marketplace: { name: string } | null;
-    product: { id: string; name: string; slug: string | null; image_url: string | null } | null;
+    product:
+      | {
+          id: string;
+          name: string;
+          slug: string | null;
+          image_url: string | null;
+          /** EVERY listing belonging to this product (task section 1's fallback tier 3: "another valid listing image fallback") — never just the one listing this deal happens to be on. */
+          listings: Array<{ id: string; image_url: string | null }>;
+        }
+      | null;
   } | null;
 }
 
@@ -114,9 +140,10 @@ async function loadDealContext(dealId: string): Promise<DealContextRow | null> {
         starts_at,
         expires_at,
         listing:listings!inner (
+          id,
           image_url,
           marketplace:marketplaces!inner ( name ),
-          product:products!inner ( id, name, slug, image_url )
+          product:products!inner ( id, name, slug, image_url, listings ( id, image_url ) )
         )
       `
     )
@@ -162,32 +189,50 @@ async function loadExistingCandidates(
   }));
 }
 
-/** Postgres' unique-violation SQLSTATE — used to recognize a collision on 0026_social_posts_product_uniqueness.sql's GLOBAL `product_id` partial unique index (or, in principle, the pre-existing `social_posts_dedupe_idx`) without guessing from an error message string. */
+/** Postgres' unique-violation SQLSTATE — used to recognize a collision on 0026_social_posts_product_uniqueness.sql's `(sale_event_key, platform)` partial unique index (or, in principle, the pre-existing `social_posts_dedupe_idx`) without guessing from an error message string. */
 const UNIQUE_VIOLATION_SQLSTATE = "23505";
 
 /**
- * The blocking row (if any) that already claims this product — GLOBALLY,
- * across every platform, never scoped to the platform this particular
- * insert attempt was for. The user's own rule is explicit: "EVERY SOCIAL
- * POST MUST USE A DIFFERENT CANONICAL PRODUCT" — once Product A has a
- * blocking post on ANY channel (X, Threads, or any future one), it may
- * never be automatically selected for another, on that same channel OR a
- * different one. Consulted ONLY after an insert has already lost a race to
- * it (see the unique-violation handling in createOneCandidate below).
- * Reusing PRODUCT_BLOCKING_SOCIAL_STATUSES here, not ACTIVE_CANDIDATE_STATUSES,
+ * Every existing platform-delivery row for this exact DEAL (any platform)
+ * — used ONLY to find a campaign_id already assigned by an earlier call for
+ * the SAME deal (e.g. an admin created the X delivery first, and is now
+ * adding Threads to the same campaign), so every delivery of one campaign
+ * shares the same campaign_id (task section 1). Returns null when this
+ * deal has no rows yet at all — the caller then mints a fresh campaign_id.
+ */
+async function loadExistingCampaignIdForDeal(dealId: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin
+    .from("social_posts")
+    .select("campaign_id")
+    .eq("deal_id", dealId)
+    .not("campaign_id", "is", null)
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !data) {
+    return null;
+  }
+
+  return (data as { campaign_id: string | null }).campaign_id;
+}
+
+/**
+ * The blocking row (if any) that already claims this exact sale event on
+ * this exact platform — 0026_social_posts_product_uniqueness.sql's
+ * `(sale_event_key, platform)` partial unique index, unlike this file's
+ * previous product-global version, is ALREADY platform-scoped, so this
+ * lookup can simply match on both. Consulted ONLY after an insert has
+ * already lost a race to it (see the unique-violation handling in
+ * createOneCandidate below). Reusing PRODUCT_BLOCKING_SOCIAL_STATUSES here
  * keeps this in sync with exactly what 0026's own partial unique index
  * enforces at the database layer.
  */
-interface BlockingProductRow extends ExistingCandidateRow {
-  /** The blocking row's OWN actual platform — may differ from whichever platform THIS insert attempt was for (that is the entire point of a GLOBAL, cross-platform constraint). Never assumed to match the caller's requested platform. */
-  platform: string;
-}
-
-async function findBlockingPostForProduct(productId: string): Promise<BlockingProductRow | null> {
+async function findBlockingPostForSaleEvent(saleEventKey: string, platform: SocialPlatform): Promise<ExistingCandidateRow | null> {
   const { data, error } = await supabaseAdmin
     .from("social_posts")
-    .select("id, status, content_version, platform")
-    .eq("product_id", productId)
+    .select("id, status, content_version")
+    .eq("sale_event_key", saleEventKey)
+    .eq("platform", platform)
     .in("status", PRODUCT_BLOCKING_SOCIAL_STATUSES as unknown as string[])
     .limit(1)
     .maybeSingle();
@@ -196,7 +241,7 @@ async function findBlockingPostForProduct(productId: string): Promise<BlockingPr
     return null;
   }
 
-  return data as BlockingProductRow;
+  return data as ExistingCandidateRow;
 }
 
 async function createOneCandidate(
@@ -205,7 +250,10 @@ async function createOneCandidate(
   context: DealContextRow,
   forceRegenerate: boolean,
   generationSource: SocialGenerationSource,
-  captionVariant: number
+  captionVariant: number,
+  imageUrl: string | null,
+  campaignId: string,
+  saleEventKey: string
 ): Promise<CreatedSocialPostSummary | { error: string }> {
   const existing = await loadExistingCandidates(dealId, platform);
 
@@ -254,7 +302,12 @@ async function createOneCandidate(
     captionVariant
   );
 
-  const imageUrl = resolveSocialImageUrl(listing.image_url, product.image_url);
+  // `imageUrl` is resolved ONCE by the caller (createSocialCandidatesForDeal,
+  // via resolveSocialImageCandidates) — the same image applies to every
+  // platform's row for this one product/deal (task section 6: "The image
+  // comes from that same canonical product"), never re-resolved per
+  // platform here.
+  //
   // Social Publishing Queue: the canonical product this deal belongs to,
   // obtained ONCE here from the already-loaded deal/listing/product chain
   // and included on every insert this function makes — the one place a
@@ -278,6 +331,8 @@ async function createOneCandidate(
       generation_source: generationSource,
       source_current_price: currentPrice,
       source_reference_price: referencePrice,
+      campaign_id: campaignId,
+      sale_event_key: saleEventKey,
     })
     .select("id, status, content_version")
     .single();
@@ -286,27 +341,21 @@ async function createOneCandidate(
     // Social Publishing Queue race handling: two concurrent requests can
     // both pass the loadExistingCandidates/decideSocialCandidateAction
     // check above (a classic TOCTOU window) and both attempt to insert —
-    // 0026's own `social_posts_one_blocking_per_product_idx (product_id)`
-    // partial unique index (GLOBAL across every platform — see
-    // findBlockingPostForProduct's own doc) is what actually decides the
-    // race at the database layer, rejecting the SECOND insert, even when
-    // the two attempts were for two DIFFERENT platforms of the same
-    // product. Rather than surfacing that as a generic failure (a 500 the
-    // admin would see as "something went wrong"), the loser looks up
-    // whichever row WON the race and returns it exactly like the
-    // "reuse" branch above — the same safe, idempotent shape a caller
-    // already knows how to handle. Never thrown, never a 500.
+    // 0026's own `social_posts_one_blocking_per_sale_event_platform_idx
+    // (sale_event_key, platform)` partial unique index is what actually
+    // decides the race at the database layer, rejecting the SECOND insert
+    // for the SAME sale event on the SAME platform (task section 10/K).
+    // Rather than surfacing that as a generic failure (a 500 the admin
+    // would see as "something went wrong"), the loser looks up whichever
+    // row WON the race for this exact (sale_event_key, platform) pair and
+    // returns it exactly like the "reuse" branch above — the same safe,
+    // idempotent shape a caller already knows how to handle. Never thrown,
+    // never a 500.
     if (error.code === UNIQUE_VIOLATION_SQLSTATE) {
-      const blocking = await findBlockingPostForProduct(productId);
+      const blocking = await findBlockingPostForSaleEvent(saleEventKey, platform);
 
       if (blocking) {
-        // The winning row's OWN platform — may differ from `platform`
-        // (the one THIS losing attempt was for): the whole point of a
-        // global, cross-platform constraint is that Product A's one
-        // blocking post might be on X while this attempt was for Threads.
-        const blockingPlatform = isSocialPlatform(blocking.platform) ? blocking.platform : platform;
-
-        return { id: blocking.id, platform: blockingPlatform, status: blocking.status, contentVersion: blocking.content_version, alreadyExisted: true };
+        return { id: blocking.id, platform, status: blocking.status, contentVersion: blocking.content_version, alreadyExisted: true };
       }
     }
 
@@ -382,9 +431,66 @@ export async function createSocialCandidatesForDeal(
     return { status: "ineligible", reason: verdict.reason ?? "Deal is not eligible." };
   }
 
+  // Product-image requirement (task section 1/4) — resolved ONCE for the
+  // whole call, before touching any platform: the image is a property of
+  // the canonical PRODUCT, not of an individual platform row, so every
+  // platform this call creates shares the exact same resolved URL (task
+  // section 6). Priority: canonical product image -> the deal's own
+  // listing image -> every other listing's image, deterministically
+  // ordered (listingId ascending, matching selectProductImageCandidates'
+  // own tiebreak convention in src/lib/products/selection.ts).
+  const listing = context.listing;
+  const product = listing?.product;
+  const otherListingImageUrls = product
+    ? product.listings
+        .filter((candidate) => candidate.id !== listing?.id)
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map((candidate) => candidate.image_url)
+    : [];
+  const imageCandidates = resolveSocialImageCandidates(
+    product?.image_url ?? null,
+    listing?.image_url ?? null,
+    otherListingImageUrls
+  );
+
+  if (imageCandidates.length === 0) {
+    // Never a silent text-only automatic post — this deal simply is not
+    // ready yet. The product remains fully eligible for a LATER generation
+    // call once an image exists (no blocking row was ever created), and
+    // src/social/queue-generation.ts's batch generator treats this as a
+    // normal, reportable skip that never blocks any OTHER eligible product
+    // in the same batch (task section 4's own "do not block generation of
+    // other eligible products").
+    return { status: "ineligible", reason: IMAGE_MISSING_REASON };
+  }
+
+  const imageUrl = imageCandidates[0];
+
+  if (!product) {
+    // A listing image could exist even without a resolved product (the
+    // image-candidate check above only requires SOME image, not a product)
+    // — but a social post always needs the canonical product (for its id,
+    // slug, and destination URL), so this is checked explicitly here
+    // before computing the campaign/sale-event identity below, matching
+    // the same "chain did not resolve" error createOneCandidate itself
+    // already returns once it reaches its own listing/product check.
+    return { status: "error", message: "Deal's listing/product chain did not resolve." };
+  }
+
   const generationSource = options.generationSource ?? "manual";
   const captionVariant = options.captionVariant ?? 0;
   const created: CreatedSocialPostSummary[] = [];
+
+  // Campaign model ("ONE PRODUCT + ONE SALE EVENT = ONE SOCIAL CAMPAIGN",
+  // task section 1): every platform row this call creates shares the same
+  // campaignId/saleEventKey, computed ONCE here rather than per platform.
+  // campaignId is reused across separate calls for the SAME deal (e.g. an
+  // admin adding a Threads delivery to a deal that already has an X one)
+  // via loadExistingCampaignIdForDeal; otherwise a fresh one is minted.
+  const currentPriceForSaleEvent = toNumber(context.current_price);
+  const existingCampaignId = await loadExistingCampaignIdForDeal(dealId);
+  const campaignId = existingCampaignId ?? crypto.randomUUID();
+  const saleEventKey = buildSaleEventKey(product.id, dealId, currentPriceForSaleEvent);
 
   for (const platform of platforms) {
     const result = await createOneCandidate(
@@ -393,7 +499,10 @@ export async function createSocialCandidatesForDeal(
       context,
       options.forceRegenerate ?? false,
       generationSource,
-      captionVariant
+      captionVariant,
+      imageUrl,
+      campaignId,
+      saleEventKey
     );
 
     if ("error" in result) {

@@ -21,11 +21,11 @@ import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
-import { PRODUCT_BLOCKING_SOCIAL_STATUSES } from "./candidate-decision";
 import { CAPTION_VARIANT_COUNT, normalizeCaptionVariant } from "./caption";
 import { defaultSocialEligibilityPolicy } from "./eligibility";
 import { selectDealsForUniqueProductSocialQueue, type ProductQueueCandidate } from "./product-queue-selection";
-import { createSocialCandidatesForDeal } from "./service";
+import { evaluateSaleEventEligibility, summarizeProductSaleHistory, type SocialPostHistoryRow } from "./sale-event";
+import { createSocialCandidatesForDeal, IMAGE_MISSING_REASON } from "./service";
 import type { SocialPlatform } from "./types";
 
 /** The channels this batch generator prepares queue items for (task section 5: "Prepare queue items for X, Threads"). */
@@ -35,6 +35,7 @@ interface ActiveDealCandidateRow {
   id: string;
   status: string;
   score: number | string;
+  current_price: number | string;
   discount_percent: number | string | null;
   savings_amount: number | string | null;
   starts_at: string;
@@ -76,6 +77,7 @@ async function loadActiveDealCandidates(now: Date): Promise<ProductQueueCandidat
         id,
         status,
         score,
+        current_price,
         discount_percent,
         savings_amount,
         starts_at,
@@ -114,24 +116,30 @@ async function loadActiveDealCandidates(now: Date): Promise<ProductQueueCandidat
       score: toNumber(row.score),
       discountPercent: toNullableNumber(row.discount_percent),
       savingsAmount: toNullableNumber(row.savings_amount),
+      currentPrice: toNumber(row.current_price),
     });
   }
 
   return candidates;
 }
 
+interface SocialPostHistoryQueryRow {
+  product_id: string | null;
+  deal_id: string | null;
+  campaign_id: string | null;
+  status: string;
+  source_current_price: number | string | null;
+  published_at: string | null;
+}
+
 /**
- * Every canonical product that already has a social_posts row in a
- * "blocking" status (task sections 2/12): draft, pending_review, approved,
- * scheduled, publishing, published, or failed — reusing
- * PRODUCT_BLOCKING_SOCIAL_STATUSES verbatim from
- * src/social/candidate-decision.ts, the SAME set 0026's own partial unique
- * index enforces at the database layer, rather than risking two
- * independently-maintained status lists drifting apart. `rejected` and
- * `cancelled` are the only statuses NOT in that set — a rejected/cancelled
- * draft never blocks a fresh attempt for its product (task section 12: "A
- * rejected social draft MAY be regenerated... because it was never
- * published").
+ * Every social_posts row that has a resolved product_id — the raw material
+ * src/social/sale-event.ts's summarizeProductSaleHistory reduces into one
+ * eligibility summary per product (task 13, section 6). Replaces this
+ * file's earlier `loadBlockedProductIds` (a simple "already used, forever"
+ * Set) now that a product may legitimately have MULTIPLE sale events over
+ * time — the raw history, not just a blocked/not-blocked flag, is what the
+ * cooldown/materially-cheaper eligibility rule needs to evaluate.
  *
  * Reads `social_posts.product_id` directly (0026_social_posts_product_uniqueness.sql
  * + createOneCandidate in src/social/service.ts, which populates it on
@@ -140,28 +148,36 @@ async function loadActiveDealCandidates(now: Date): Promise<ProductQueueCandidat
  * product_id (a manual post, or a pre-0026 row before its backfill runs)
  * is simply excluded, never treated as a false match.
  */
-async function loadBlockedProductIds(): Promise<Set<string> | null> {
+async function loadProductSaleHistoryRows(): Promise<SocialPostHistoryRow[] | null> {
   const { data, error } = await supabaseAdmin
     .from("social_posts")
-    .select("product_id")
-    .not("product_id", "is", null)
-    .in("status", PRODUCT_BLOCKING_SOCIAL_STATUSES as unknown as string[]);
+    .select("product_id, deal_id, campaign_id, status, source_current_price, published_at")
+    .not("product_id", "is", null);
 
   if (error) {
-    console.error("[social-queue-generation] blocked-product lookup failed:", error.message);
+    console.error("[social-queue-generation] social post history lookup failed:", error.message);
 
     return null;
   }
 
-  const blocked = new Set<string>();
+  const rows: SocialPostHistoryRow[] = [];
 
-  for (const row of (data ?? []) as Array<{ product_id: string | null }>) {
-    if (row.product_id) {
-      blocked.add(row.product_id);
+  for (const row of (data ?? []) as SocialPostHistoryQueryRow[]) {
+    if (!row.product_id) {
+      continue;
     }
+
+    rows.push({
+      productId: row.product_id,
+      dealId: row.deal_id,
+      campaignId: row.campaign_id,
+      status: row.status,
+      sourceCurrentPrice: toNullableNumber(row.source_current_price),
+      publishedAt: row.published_at,
+    });
   }
 
-  return blocked;
+  return rows;
 }
 
 export interface GeneratedSocialQueueItem {
@@ -173,47 +189,60 @@ export type GenerateUniqueProductSocialQueueResult =
   | {
       status: "ok";
       created: GeneratedSocialQueueItem[];
-      /** How many additional eligible active deals existed but were skipped purely because their product was already used (either by this batch or by existing social history) — never because of an unrelated failure. */
+      /** How many additional eligible active deals existed but were skipped purely because their product was already selected earlier IN THIS SAME BATCH (task section 2: one campaign per product per call) — never because of an unrelated failure. Cross-call/sale-event blocking is reported separately, via skippedForIneligibleSaleEvent. */
       skippedForDuplicateProduct: number;
+      /** How many otherwise-eligible active deals were skipped because their product's sale-event eligibility check (src/social/sale-event.ts's evaluateSaleEventEligibility — task section 6: a campaign already in progress, or the 7-day cooldown / materially-cheaper-price rule not yet satisfied) said "not yet". */
+      skippedForIneligibleSaleEvent: number;
+      /** How many SELECTED products (task section 4: "do not block generation of other eligible products" — this never prevents a later, different product from being selected/created in the same call) were skipped because no usable product/listing image exists yet (src/social/service.ts's IMAGE_MISSING_REASON) — reported distinctly from a duplicate-product skip so an admin can tell "go fix this product's image" apart from "nothing left to pick". */
+      skippedForMissingImage: number;
       requestedCount: number;
     }
   | { status: "error"; message: string };
 
 /**
  * The one entry point the "Generate Social Posts" admin action calls (task
- * section 10). Steps:
+ * 13, section 2: "Generate 5 Social Posts = 5 unique PRODUCT CAMPAIGNS").
+ * Steps:
  *   1. load every currently-active, policy-eligible deal, with its
- *      canonical product id (loadActiveDealCandidates)
- *   2. load every product id already blocked by existing social history
- *      (loadBlockedProductIds)
- *   3. select up to `requestedCount` deals, at most ONE per distinct
- *      product, highest-ranked first (selectDealsForUniqueProductSocialQueue
- *      — pure, unit-tested on its own)
- *   4. for each selected deal, create X + Threads candidates via the
- *      EXISTING createSocialCandidatesForDeal (src/social/service.ts),
+ *      canonical product id and current price (loadActiveDealCandidates)
+ *   2. load every existing social_posts row with a resolved product_id
+ *      (loadProductSaleHistoryRows) and reduce it to one sale-event summary
+ *      per product (src/social/sale-event.ts's summarizeProductSaleHistory)
+ *   3. filter out any candidate whose product is not yet eligible for a NEW
+ *      sale event (evaluateSaleEventEligibility — a campaign already in
+ *      progress, or the 7-day cooldown / >=10% materially-cheaper-price
+ *      rule not yet satisfied); DeepSeek/Tavily are never called for this —
+ *      every input is an already-stored fact (task section 12)
+ *   4. select up to `requestedCount` of the remaining, eligible deals, at
+ *      most ONE per distinct product, highest-ranked first
+ *      (selectDealsForUniqueProductSocialQueue — pure, unit-tested on its
+ *      own; its own blocked-product-id parameter is now always an empty
+ *      Set, since eligibility filtering already happened in step 3)
+ *   5. for each selected deal, create ONE CAMPAIGN — a delivery row for
+ *      EVERY currently supported platform (SOCIAL_QUEUE_GENERATION_PLATFORMS)
+ *      sharing one campaign_id/sale_event_key — via the EXISTING
+ *      createSocialCandidatesForDeal (src/social/service.ts),
  *      generationSource "manual", with a rotating caption variant so
- *      consecutive posts do not all share the same opening structure
- *      (task section 7) — product uniqueness (already guaranteed by step 3)
- *      always takes priority over template variety, exactly as the task
- *      requires.
+ *      consecutive campaigns do not all share the same opening structure
+ *      (task section 7 of the original queue task) — product/sale-event
+ *      uniqueness (already guaranteed by steps 3/4) always takes priority
+ *      over template variety, exactly as the task requires.
  *
  * Processes selected deals SEQUENTIALLY (never in parallel) specifically so
  * a single "Generate Social Posts" click cannot race against itself. A
- * concurrent SECOND click cannot create a duplicate for the SAME deal id
- * (the existing `social_posts_dedupe_idx (deal_id, platform,
- * content_version)`, 0013_social_post_queue.sql) NOR for the same product
- * via two DIFFERENT deal ids, or even two DIFFERENT platforms of the SAME
- * deal (0026_social_posts_product_uniqueness.sql's
- * `social_posts_one_blocking_per_product_idx (product_id)`, once applied —
- * GLOBAL across every platform, never scoped to (product_id, platform):
- * the uniqueness rule is "one blocking post per product, full stop," not
- * "one per product per channel") — both are real database-level unique
- * constraints, not merely this function's own pre-check. When the second,
- * losing insert hits either constraint, createSocialCandidatesForDeal
- * (src/social/service.ts) catches the unique-violation and returns the
- * ALREADY-EXISTING row as `alreadyExisted: true` rather than surfacing a
- * database error — so a genuine race here degrades to "already queued,"
- * never a 500.
+ * concurrent SECOND click cannot create a duplicate campaign for the SAME
+ * sale event (the existing `social_posts_dedupe_idx (deal_id, platform,
+ * content_version)`, 0013_social_post_queue.sql, NOR
+ * 0026_social_posts_product_uniqueness.sql's
+ * `social_posts_one_blocking_per_sale_event_platform_idx
+ * (sale_event_key, platform)` — the SAME sale event can never get two
+ * blocking delivery rows on the SAME platform, task section 10/K) — both
+ * are real database-level unique constraints, not merely this function's
+ * own pre-check. When the second, losing insert hits either constraint,
+ * createSocialCandidatesForDeal (src/social/service.ts) catches the
+ * unique-violation and returns the ALREADY-EXISTING row as
+ * `alreadyExisted: true` rather than surfacing a database error — so a
+ * genuine race here degrades to "already queued," never a 500.
  */
 export async function generateUniqueProductSocialQueue(
   requestedCount: number,
@@ -229,19 +258,41 @@ export async function generateUniqueProductSocialQueue(
     return { status: "error", message: "Could not load active deals right now." };
   }
 
-  const blockedProductIds = await loadBlockedProductIds();
+  const historyRows = await loadProductSaleHistoryRows();
 
-  if (blockedProductIds === null) {
+  if (historyRows === null) {
     return { status: "error", message: "Could not check existing social history right now." };
   }
 
+  const saleHistoryByProduct = summarizeProductSaleHistory(historyRows);
+  const eligibleCandidates: ProductQueueCandidate[] = [];
+  let skippedForIneligibleSaleEvent = 0;
+
+  for (const candidate of candidates) {
+    const history = saleHistoryByProduct.get(candidate.productId) ?? { hasBlockingCampaign: false, lastPublishedCampaign: null };
+    const verdict = evaluateSaleEventEligibility({
+      hasBlockingCampaign: history.hasBlockingCampaign,
+      lastPublishedCampaign: history.lastPublishedCampaign,
+      candidateDealId: candidate.dealId,
+      candidatePrice: candidate.currentPrice,
+      now,
+    });
+
+    if (verdict.eligible) {
+      eligibleCandidates.push(candidate);
+    } else {
+      skippedForIneligibleSaleEvent += 1;
+    }
+  }
+
   const { selected, skippedForDuplicateProduct } = selectDealsForUniqueProductSocialQueue(
-    candidates,
-    blockedProductIds,
+    eligibleCandidates,
+    new Set(),
     requestedCount
   );
 
   const created: GeneratedSocialQueueItem[] = [];
+  let skippedForMissingImage = 0;
 
   for (const [index, candidate] of selected.entries()) {
     const result = await createSocialCandidatesForDeal(candidate.dealId, {
@@ -253,13 +304,18 @@ export async function generateUniqueProductSocialQueue(
 
     if (result.status === "ok") {
       created.push({ dealId: candidate.dealId, productId: candidate.productId });
+    } else if (result.status === "ineligible" && result.reason === IMAGE_MISSING_REASON) {
+      // Task section 4: never silently created as text-only, and never
+      // blocks any OTHER selected product in this same batch — the loop
+      // simply continues to the next candidate.
+      skippedForMissingImage += 1;
     }
-    // "ineligible"/"not_found"/"error" for one candidate is a normal race
-    // (the deal changed between selection and now) or a per-deal data
-    // issue — never aborts the rest of the batch, matching this task's own
-    // "6 created, 4 skipped" partial-success framing rather than an
+    // Any other "ineligible"/"not_found"/"error" is a normal race (the
+    // deal changed between selection and now) or a per-deal data issue —
+    // never aborts the rest of the batch, matching this task's own "6
+    // created, 4 skipped" partial-success framing rather than an
     // all-or-nothing transaction.
   }
 
-  return { status: "ok", created, skippedForDuplicateProduct, requestedCount };
+  return { status: "ok", created, skippedForDuplicateProduct, skippedForIneligibleSaleEvent, skippedForMissingImage, requestedCount };
 }

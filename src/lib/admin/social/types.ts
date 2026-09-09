@@ -86,11 +86,16 @@ export interface AdminSocialPostRow {
   id: string;
   /** Null for an admin-authored manual post with no deal reference (task's own "Create Manual Post" feature). */
   dealId: string | null;
+  /** Groups every platform-delivery row created together for ONE product's ONE sale event (task 13's campaign model — src/social/service.ts assigns this once per createSocialCandidatesForDeal call). Null for a pre-campaign-model row or a manual post — such a row is simply not grouped into any campaign card. */
+  campaignId: string | null;
   platform: string;
   status: SocialPostStatus;
   caption: string;
   destinationUrl: string | null;
   imageUrl: string | null;
+  /** The deal's price snapshot at the moment this row's caption was generated (social_posts.source_current_price/source_reference_price — 0016_social_automation.sql). Shown on the campaign card's "Price / Savings" (task 13, section 3); every platform row of one campaign shares the same snapshot. */
+  currentPrice: number | null;
+  referencePrice: number | null;
   scheduledAt: string | null;
   publishedAt: string | null;
   contentVersion: number;
@@ -149,13 +154,25 @@ export const IDLE_SOCIAL_ACTION_STATE: SocialActionState = { status: "idle" };
 
 /**
  * Result of "Generate Social Posts" (Social Publishing Queue, task section
- * 10) — richer than SocialActionState because the admin needs to see BOTH
- * how many were created and how many were skipped for lack of an
- * additional unique product, e.g. "6 posts created, 4 skipped because no
- * additional unique products were eligible."
+ * 10) — richer than SocialActionState because the admin needs to see how
+ * many were created, how many were skipped for lack of an additional
+ * unique product, and how many were skipped because the product has no
+ * usable image yet (task: "Image missing" / "Not ready: product image
+ * required" — reported distinctly so an admin can tell "go add a product
+ * image" apart from "nothing left to pick"), e.g. "6 posts created, 3
+ * skipped because no additional unique products were eligible, 1 skipped
+ * because a product image is required."
  */
 export type GenerateSocialQueueActionState =
   | { status: "idle" }
-  | { status: "ok"; createdCount: number; skippedForDuplicateProduct: number; requestedCount: number }
+  | {
+      status: "ok";
+      createdCount: number;
+      skippedForDuplicateProduct: number;
+      /** How many otherwise-eligible products were skipped because their sale-event eligibility check (7-day cooldown / materially-cheaper-price rule, task 13 section 6) said "not yet". */
+      skippedForIneligibleSaleEvent: number;
+      skippedForMissingImage: number;
+      requestedCount: number;
+    }
   | { status: "error"; message: string };
 export const IDLE_GENERATE_SOCIAL_QUEUE_STATE: GenerateSocialQueueActionState = { status: "idle" };

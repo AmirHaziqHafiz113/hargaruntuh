@@ -22,6 +22,8 @@ import { rankQueueCandidates, type QueueCandidateInput } from "./automation/sche
 
 export interface ProductQueueCandidate extends QueueCandidateInput {
   productId: string;
+  /** The deal's current price — needed by src/social/sale-event.ts's eligibility check (the "materially cheaper" repost rule), not used by this module's own ranking/selection logic. */
+  currentPrice: number;
 }
 
 export interface ProductQueueSelectionResult {

@@ -41,6 +41,32 @@ describe("createThreadsContainer — successful container creation", () => {
   });
 });
 
+describe("createThreadsContainer — with an image URL (Social Publishing Queue, task section 5)", () => {
+  it("H: sends media_type=IMAGE, image_url, AND text together when an image URL is supplied", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(200, { id: "container-1" }));
+
+    await createThreadsContainer(USER_ID, TOKEN, "my caption", "https://cdn.example.com/product.jpg");
+
+    const [, init] = fetchSpy.mock.calls[0];
+    const params = new URLSearchParams(init?.body as string);
+
+    expect(params.get("media_type")).toBe("IMAGE");
+    expect(params.get("image_url")).toBe("https://cdn.example.com/product.jpg");
+    expect(params.get("text")).toBe("my caption");
+  });
+
+  it("omitting the image URL (or passing null explicitly) keeps the original TEXT-only behaviour unchanged", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(200, { id: "container-1" }));
+
+    await createThreadsContainer(USER_ID, TOKEN, "my caption", null);
+
+    const params = new URLSearchParams(fetchSpy.mock.calls[0][1]?.body as string);
+
+    expect(params.get("media_type")).toBe("TEXT");
+    expect(params.has("image_url")).toBe(false);
+  });
+});
+
 describe("publishThreadsContainer — successful publish", () => {
   it("returns ok:true with the published post id", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(200, { id: "published-1" }));

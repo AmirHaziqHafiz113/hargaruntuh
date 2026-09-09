@@ -1,15 +1,18 @@
 import Link from "next/link";
 
 import {
+  approveSocialCampaign,
   approveSocialPost,
   cancelSocialPost,
   cancelSocialPostSchedule,
+  rejectSocialCampaign,
   rejectSocialPost,
   retrySocialPost,
   returnSocialPostToDraft,
   returnSocialPostToReview,
   submitSocialPostForReview,
 } from "@/lib/admin/social/actions";
+import { groupSocialPostsByCampaign } from "@/lib/admin/social/campaign-grouping";
 import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminSocialPostRow } from "@/lib/admin/social/types";
 import { formatDateTime } from "@/lib/format";
@@ -138,12 +141,100 @@ function PublishingCell({ post }: { post: AdminSocialPostRow }) {
  * (src/lib/admin/social/queries.ts), shown here as "Manual Post" / "No
  * linked deal" rather than blank cells.
  */
+/**
+ * Task 13, section 3's campaign summary card, rendered as one header `<tr>`
+ * above its member platform-delivery rows: Product/Image/Price/Savings/
+ * Score/Platforms + status-per-platform, and ONE Approve/ONE Reject button
+ * pair that fans out to every eligible delivery in the campaign
+ * (src/lib/admin/social/actions.ts's approveSocialCampaign/
+ * rejectSocialCampaign) — no separate per-platform approve/reject for a
+ * grouped row (those buttons are omitted below, in the member rows
+ * themselves, via `renderRow`'s own `hideApproveReject`).
+ */
+function CampaignHeaderRow({ campaignId, posts }: { campaignId: string; posts: AdminSocialPostRow[] }) {
+  const first = posts[0];
+  const savings =
+    first.currentPrice !== null && first.referencePrice !== null && first.referencePrice > first.currentPrice
+      ? first.referencePrice - first.currentPrice
+      : null;
+  const canApproveAny = posts.some((post) => getAvailableSocialActions(post.status).includes("approve"));
+  const canRejectAny = posts.some((post) => {
+    const actions = getAvailableSocialActions(post.status);
+
+    return actions.includes("reject") || actions.includes("cancel");
+  });
+
+  return (
+    <tr className="border-b border-line/60 bg-canvas/40 align-top">
+      <td className="py-2.5 pr-4">
+        {first.imageUrl ? (
+          <img src={first.imageUrl} alt="" className="h-12 w-12 rounded-lg border border-line object-cover" />
+        ) : (
+          <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-dashed border-line text-[9px] text-ink-400">
+            No image
+          </div>
+        )}
+      </td>
+
+      <td className="py-2.5 pr-4" colSpan={2}>
+        {first.productSlug ? (
+          <Link
+            href={`/products/${first.productSlug}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block max-w-56 truncate font-semibold text-ink-900 hover:text-brand-600"
+          >
+            {first.productName}
+          </Link>
+        ) : (
+          <p className="max-w-56 truncate font-semibold text-ink-900">{first.productName ?? "Campaign"}</p>
+        )}
+        <p className="truncate text-xs text-ink-500">
+          {first.currentPrice !== null ? `RM ${first.currentPrice.toFixed(2)}` : "—"}
+          {savings !== null ? ` · Save RM ${savings.toFixed(2)}` : ""}
+          {first.dealScore !== null ? ` · Score ${first.dealScore.toFixed(0)}` : ""}
+        </p>
+        <div className="mt-1 flex flex-wrap gap-1">
+          {posts.map((post) => (
+            <Badge key={post.id} tone={statusBadgeTone(post.status)}>
+              {post.platform}: {STATUS_LABELS[post.status]}
+            </Badge>
+          ))}
+        </div>
+      </td>
+
+      <td className="py-2.5 pr-4 text-xs text-ink-500" colSpan={5}>
+        Campaign
+      </td>
+
+      <td className="py-2.5">
+        <div className="flex flex-col gap-1.5">
+          {canApproveAny ? <SocialActionButton id={campaignId} action={approveSocialCampaign} label="Approve Campaign" /> : null}
+          {canRejectAny ? (
+            <SocialActionButton
+              id={campaignId}
+              action={rejectSocialCampaign}
+              label="Reject Campaign"
+              confirmMessage="Reject/cancel every unpublished delivery in this campaign?"
+              tone="danger"
+            />
+          ) : null}
+          {!canApproveAny && !canRejectAny ? <span className="text-xs text-ink-400">No campaign-level actions</span> : null}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
 export function AdminSocialTable({ posts }: AdminSocialTableProps) {
+  const groups = groupSocialPostsByCampaign(posts);
+
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[1500px] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs text-ink-500">
+            <th scope="col" className="py-2 pr-4 font-medium">Image</th>
             <th scope="col" className="py-2 pr-4 font-medium">Product / Deal</th>
             <th scope="col" className="py-2 pr-4 font-medium">Platform</th>
             <th scope="col" className="py-2 pr-4 font-medium">Source</th>
@@ -156,13 +247,55 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
           </tr>
         </thead>
         <tbody>
-          {posts.map((post) => {
-            const actions = getAvailableSocialActions(post.status);
-            const canSchedule = actions.includes("schedule");
-            const canEditCaption = isCaptionEditable(post.status);
+          {groups.map((group) => (
+            <SocialCampaignGroupRows key={group.campaignId ?? group.posts[0].id} group={group} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
-            return (
-              <tr key={post.id} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
+/**
+ * One campaign group's rows: a CampaignHeaderRow (only when this group is a
+ * REAL campaign, i.e. campaignId is non-null — a pre-campaign-model/manual
+ * row with campaignId null renders with no header at all, and keeps its own
+ * full per-row action set, exactly as before this task) followed by every
+ * member platform-delivery row. A grouped row hides its own approve/reject
+ * buttons (task section 3: "No separate X/Threads approval") — every other
+ * per-row action (retry, schedule, cancel-schedule, caption edit) stays
+ * fully independent per platform (task section 4).
+ */
+function SocialCampaignGroupRows({ group }: { group: ReturnType<typeof groupSocialPostsByCampaign>[number] }) {
+  const isRealCampaign = group.campaignId !== null;
+
+  return (
+    <>
+      {isRealCampaign ? <CampaignHeaderRow campaignId={group.campaignId as string} posts={group.posts} /> : null}
+      {group.posts.map((post) => (
+        <SocialPostRow key={post.id} post={post} hideApproveReject={isRealCampaign} />
+      ))}
+    </>
+  );
+}
+
+function SocialPostRow({ post, hideApproveReject }: { post: AdminSocialPostRow; hideApproveReject: boolean }) {
+  const actions = getAvailableSocialActions(post.status);
+  const canSchedule = actions.includes("schedule");
+  const canEditCaption = isCaptionEditable(post.status);
+
+  return (
+    <tr className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
+                <td className="py-2.5 pr-4">
+                  {post.imageUrl ? (
+                    <img src={post.imageUrl} alt="" className="h-12 w-12 rounded-lg border border-line object-cover" />
+                  ) : (
+                    <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-dashed border-line text-[9px] text-ink-400">
+                      No image
+                    </div>
+                  )}
+                </td>
+
                 <td className="py-2.5 pr-4">
                   {post.productSlug ? (
                     <Link
@@ -226,6 +359,7 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
                   <div className="flex flex-col gap-1.5">
                     {actions
                       .filter((action) => action !== "schedule")
+                      .filter((action) => !hideApproveReject || (action !== "approve" && action !== "reject"))
                       .map((action) => {
                         const config = SIMPLE_ACTION_CONFIG[action];
 
@@ -244,14 +378,11 @@ export function AdminSocialTable({ posts }: AdminSocialTableProps) {
                           />
                         );
                       })}
-                    {actions.length === 0 ? <span className="text-xs text-ink-400">No actions</span> : null}
+                    {actions.length === 0 || (hideApproveReject && actions.every((action) => action === "approve" || action === "reject")) ? (
+                      <span className="text-xs text-ink-400">No actions</span>
+                    ) : null}
                   </div>
                 </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    </tr>
   );
 }

@@ -157,11 +157,14 @@ function buildAdminSocialSelect(filterByMarketplace: boolean): string {
   return `
     id,
     deal_id,
+    campaign_id,
     platform,
     status,
     caption,
     destination_url,
     image_url,
+    source_current_price,
+    source_reference_price,
     scheduled_at,
     published_at,
     content_version,
@@ -190,11 +193,15 @@ interface RawAdminSocialRow {
   id: string;
   /** Null for an admin-authored manual post with no deal reference (task's own "Create Manual Post" feature — supabase/migrations/0019_manual_social_posts.sql). */
   deal_id: string | null;
+  /** Null for a pre-campaign-model row or a manual post — see AdminSocialPostRow.campaignId's own doc. */
+  campaign_id: string | null;
   platform: string;
   status: SocialPostStatus;
   caption: string;
   destination_url: string | null;
   image_url: string | null;
+  source_current_price: number | string | null;
+  source_reference_price: number | string | null;
   scheduled_at: string | null;
   published_at: string | null;
   content_version: number;
@@ -236,11 +243,14 @@ function mapAdminSocialRow(row: RawAdminSocialRow, now: Date): AdminSocialPostRo
   return {
     id: row.id,
     dealId: row.deal_id,
+    campaignId: row.campaign_id,
     platform: row.platform,
     status: row.status,
     caption: row.caption,
     destinationUrl: row.destination_url,
     imageUrl: row.image_url,
+    currentPrice: row.source_current_price === null ? null : toNumber(row.source_current_price),
+    referencePrice: row.source_reference_price === null ? null : toNumber(row.source_reference_price),
     scheduledAt: row.scheduled_at,
     publishedAt: row.published_at,
     contentVersion: row.content_version,

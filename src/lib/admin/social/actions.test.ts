@@ -9,10 +9,11 @@ vi.mock("@/lib/auth/admin", () => ({ requireAdmin: requireAdminMock }));
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
-import { createManualSocialPostAction, retrySocialPost } from "./actions";
+import { approveSocialCampaign, createManualSocialPostAction, rejectSocialCampaign, retrySocialPost } from "./actions";
 import { IDLE_SOCIAL_ACTION_STATE } from "./types";
 
 const POST_ID = "11111111-1111-1111-1111-111111111111";
+const CAMPAIGN_ID = "99999999-9999-9999-9999-999999999999";
 
 let updateSpy: ReturnType<typeof vi.fn<(payload: Record<string, unknown>) => void>>;
 
@@ -340,5 +341,97 @@ describe("createManualSocialPostAction — DB failure", () => {
     expect(result.status).toBe("error");
 
     consoleErrorSpy.mockRestore();
+  });
+});
+
+/** Every row sharing `campaignId`, and a spy recording every update() payload+target-id, for the campaign-level approve/reject actions (task 13, section 3). */
+function mockCampaignRows(rows: Array<{ id: string; status: string }>) {
+  requireAdminMock.mockResolvedValue({ userId: "admin-1", email: "a@b.com", role: "admin" });
+  updateSpy = vi.fn<(payload: Record<string, unknown>) => void>();
+  const byId = new Map(rows.map((row) => [row.id, row]));
+
+  fromSpy.mockImplementation(() => ({
+    select: () => ({
+      eq: () => Promise.resolve({ data: rows, error: null }),
+    }),
+    update: (payload: Record<string, unknown>) => {
+      updateSpy(payload);
+
+      return {
+        eq: (_col: string, id: string) => ({
+          eq: (_statusCol: string, expectedStatus: string) => ({
+            select: () => {
+              const row = byId.get(id);
+              const matches = row && row.status === expectedStatus;
+
+              return Promise.resolve({ data: matches ? [{ id }] : [], error: null });
+            },
+          }),
+        }),
+      };
+    },
+  }));
+}
+
+describe("approveSocialCampaign — approves every eligible platform delivery in the campaign, never a separate per-platform approval (task 13, section 3)", () => {
+  it("approves every pending_review row sharing the campaignId", async () => {
+    mockCampaignRows([
+      { id: "post-x", status: "pending_review" },
+      { id: "post-threads", status: "pending_review" },
+    ]);
+
+    const result = await approveSocialCampaign(CAMPAIGN_ID, IDLE_SOCIAL_ACTION_STATE, new FormData());
+
+    expect(result.status).toBe("ok");
+    expect(updateSpy).toHaveBeenCalledTimes(2);
+    expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ status: "approved" }));
+  });
+
+  it("a row already published/rejected is simply skipped, never re-approved or erroring the whole campaign", async () => {
+    mockCampaignRows([
+      { id: "post-x", status: "pending_review" },
+      { id: "post-threads", status: "published" },
+    ]);
+
+    const result = await approveSocialCampaign(CAMPAIGN_ID, IDLE_SOCIAL_ACTION_STATE, new FormData());
+
+    expect(result.status).toBe("ok");
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns not-found for an unknown/invalid campaign id", async () => {
+    requireAdminMock.mockResolvedValue({ userId: "admin-1", email: "a@b.com", role: "admin" });
+
+    const result = await approveSocialCampaign("not-a-uuid", IDLE_SOCIAL_ACTION_STATE, new FormData());
+
+    expect(result.status).toBe("error");
+  });
+});
+
+describe("rejectSocialCampaign — rejects/cancels every unpublished platform delivery, never a published one (task 13, section 3)", () => {
+  it("rejects a pending_review row and cancels an already-approved row in the SAME campaign", async () => {
+    mockCampaignRows([
+      { id: "post-x", status: "pending_review" },
+      { id: "post-threads", status: "approved" },
+    ]);
+
+    const result = await rejectSocialCampaign(CAMPAIGN_ID, IDLE_SOCIAL_ACTION_STATE, new FormData());
+
+    expect(result.status).toBe("ok");
+    expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ status: "rejected" }));
+    expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ status: "cancelled" }));
+  });
+
+  it("never touches an already-PUBLISHED row — a successful delivery is never resent or undone", async () => {
+    mockCampaignRows([
+      { id: "post-x", status: "published" },
+      { id: "post-threads", status: "pending_review" },
+    ]);
+
+    const result = await rejectSocialCampaign(CAMPAIGN_ID, IDLE_SOCIAL_ACTION_STATE, new FormData());
+
+    expect(result.status).toBe("ok");
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ status: "rejected" }));
   });
 });

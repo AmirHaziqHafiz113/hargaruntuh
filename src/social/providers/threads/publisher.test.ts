@@ -91,7 +91,7 @@ describe("ThreadsPublisher — successful publish", () => {
     });
   });
 
-  it("passes the user id, token, and caption to the client", async () => {
+  it("passes the user id, token, caption, and image URL to the client", async () => {
     isThreadsPublisherConfiguredMock.mockReturnValue(true);
     getThreadsUserIdMock.mockReturnValue("17841400000000000");
     publishThreadsPostMock.mockResolvedValue({ ok: true, id: "1" });
@@ -99,10 +99,26 @@ describe("ThreadsPublisher — successful publish", () => {
 
     await publisher.publish(SAMPLE_POST);
 
-    expect(publishThreadsPostMock).toHaveBeenCalledWith("17841400000000000", "the-token", "hello world");
+    expect(publishThreadsPostMock).toHaveBeenCalledWith("17841400000000000", "the-token", "hello world", null);
   });
 
-  it("a manual post with destinationUrl: null still publishes — the caption sent is unchanged, and only the caption is ever sent", async () => {
+  it("H: forwards a non-null image URL through to the client alongside the caption — the payload is media-ready", async () => {
+    isThreadsPublisherConfiguredMock.mockReturnValue(true);
+    getThreadsUserIdMock.mockReturnValue("17841400000000000");
+    publishThreadsPostMock.mockResolvedValue({ ok: true, id: "1" });
+    const publisher = new ThreadsPublisher(fakeTokenProvider("the-token"));
+
+    await publisher.publish({ ...SAMPLE_POST, imageUrl: "https://cdn.example.com/product.jpg" });
+
+    expect(publishThreadsPostMock).toHaveBeenCalledWith(
+      "17841400000000000",
+      "the-token",
+      "hello world",
+      "https://cdn.example.com/product.jpg"
+    );
+  });
+
+  it("a manual post with destinationUrl: null still publishes — the caption sent is unchanged", async () => {
     isThreadsPublisherConfiguredMock.mockReturnValue(true);
     getThreadsUserIdMock.mockReturnValue("17841400000000000");
     publishThreadsPostMock.mockResolvedValue({ ok: true, id: "1" });
@@ -111,7 +127,7 @@ describe("ThreadsPublisher — successful publish", () => {
     const result = await publisher.publish({ ...SAMPLE_POST, caption: "Cheapskit is getting ready.", destinationUrl: null });
 
     expect(result.success).toBe(true);
-    expect(publishThreadsPostMock).toHaveBeenCalledWith("17841400000000000", "the-token", "Cheapskit is getting ready.");
+    expect(publishThreadsPostMock).toHaveBeenCalledWith("17841400000000000", "the-token", "Cheapskit is getting ready.", null);
     expect(publishThreadsPostMock).toHaveBeenCalledTimes(1);
   });
 });

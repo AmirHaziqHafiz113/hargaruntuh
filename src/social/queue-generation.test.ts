@@ -6,7 +6,11 @@ const { fromSpy, createSocialCandidatesForDealMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
-vi.mock("./service", () => ({ createSocialCandidatesForDeal: createSocialCandidatesForDealMock }));
+vi.mock("./service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./service")>();
+
+  return { ...actual, createSocialCandidatesForDeal: createSocialCandidatesForDealMock };
+});
 
 import { generateUniqueProductSocialQueue, SOCIAL_QUEUE_GENERATION_PLATFORMS } from "./queue-generation";
 
@@ -16,6 +20,7 @@ interface DealRowInput {
   id: string;
   productId: string;
   score?: number;
+  currentPrice?: number;
   discountPercent?: number | null;
   savingsAmount?: number | null;
   status?: string;
@@ -28,6 +33,7 @@ function dealRow(input: DealRowInput) {
     id: input.id,
     status: input.status ?? "active",
     score: input.score ?? 80,
+    current_price: input.currentPrice ?? 100,
     discount_percent: input.discountPercent ?? 20,
     savings_amount: input.savingsAmount ?? 50,
     starts_at: input.startsAt ?? "2026-01-01T00:00:00.000Z",
@@ -36,7 +42,37 @@ function dealRow(input: DealRowInput) {
   };
 }
 
-function mockChain(dealRows: unknown[], blockedProductIds: string[], dealsError = false, socialPostsError = false) {
+interface HistoryRowInput {
+  productId: string;
+  dealId?: string;
+  campaignId?: string;
+  status?: string;
+  currentPrice?: number;
+  publishedAt?: string | null;
+}
+
+/** A raw social_posts row shape, as loadProductSaleHistoryRows reads it. Defaults to a currently-blocking (pending_review) row — the common "this product already has a campaign in progress" case most tests below need. */
+function historyRow(input: HistoryRowInput) {
+  return {
+    product_id: input.productId,
+    deal_id: input.dealId ?? "prior-deal",
+    campaign_id: input.campaignId ?? "prior-campaign",
+    status: input.status ?? "pending_review",
+    source_current_price: input.currentPrice ?? 100,
+    published_at: input.publishedAt === undefined ? null : input.publishedAt,
+  };
+}
+
+/** `blockingProductIds` is a convenience shortcut for "this product has an in-progress (pending_review) campaign" — the common case; pass raw `historyRows` for anything more specific (a published campaign, a cooldown scenario, etc). */
+function mockChain(
+  dealRows: unknown[],
+  blockingProductIds: string[],
+  dealsError = false,
+  socialPostsError = false,
+  historyRows: ReturnType<typeof historyRow>[] = []
+) {
+  const allHistoryRows = [...blockingProductIds.map((productId) => historyRow({ productId })), ...historyRows];
+
   fromSpy.mockImplementation((table: string) => {
     if (table === "deals") {
       return {
@@ -49,15 +85,8 @@ function mockChain(dealRows: unknown[], blockedProductIds: string[], dealsError 
     if (table === "social_posts") {
       return {
         select: () => ({
-          not: () => ({
-            in: () =>
-              socialPostsError
-                ? Promise.resolve({ data: null, error: { message: "boom" } })
-                : Promise.resolve({
-                    data: blockedProductIds.map((productId) => ({ product_id: productId })),
-                    error: null,
-                  }),
-          }),
+          not: () =>
+            socialPostsError ? Promise.resolve({ data: null, error: { message: "boom" } }) : Promise.resolve({ data: allHistoryRows, error: null }),
         }),
       };
     }
@@ -122,21 +151,7 @@ describe("generateUniqueProductSocialQueue", () => {
     }
   });
 
-  it("D: a product with an already-PUBLISHED social post is skipped entirely", async () => {
-    mockChain([dealRow({ id: "deal-1", productId: "product-published", score: 99 })], ["product-published"]);
-
-    const result = await generateUniqueProductSocialQueue(5, NOW);
-
-    expect(result.status).toBe("ok");
-    if (result.status === "ok") {
-      expect(result.created).toHaveLength(0);
-      expect(result.skippedForDuplicateProduct).toBe(1);
-    }
-
-    expect(createSocialCandidatesForDealMock).not.toHaveBeenCalled();
-  });
-
-  it("E: a product with an already-QUEUED (pending_review) social post is skipped entirely", async () => {
+  it("D: a product with an already-QUEUED (pending_review) campaign in progress is skipped entirely (task section 6 CASE: hasBlockingCampaign)", async () => {
     mockChain([dealRow({ id: "deal-1", productId: "product-queued", score: 99 })], ["product-queued"]);
 
     const result = await generateUniqueProductSocialQueue(5, NOW);
@@ -144,15 +159,76 @@ describe("generateUniqueProductSocialQueue", () => {
     expect(result.status).toBe("ok");
     if (result.status === "ok") {
       expect(result.created).toHaveLength(0);
+      expect(result.skippedForIneligibleSaleEvent).toBe(1);
+    }
+
+    expect(createSocialCandidatesForDealMock).not.toHaveBeenCalled();
+  });
+
+  it("E/F: a product whose only PUBLISHED campaign is still within the 7-day cooldown is skipped, even with a big price drop", async () => {
+    mockChain(
+      [dealRow({ id: "deal-1", productId: "product-cooldown", score: 99, currentPrice: 10 })],
+      [],
+      false,
+      false,
+      [historyRow({ productId: "product-cooldown", status: "published", currentPrice: 100, publishedAt: "2026-09-05T00:00:00.000Z" })]
+    );
+
+    // NOW is 2026-09-09 — 4 days after publishedAt, short of the 7-day cooldown.
+    const result = await generateUniqueProductSocialQueue(5, NOW);
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.created).toHaveLength(0);
+      expect(result.skippedForIneligibleSaleEvent).toBe(1);
     }
   });
 
-  it("F: a product whose only social post was REJECTED is NOT in the blocked set and may be regenerated", async () => {
-    // The blocked-product query only ever returns products with a
-    // BLOCKING status (see loadBlockedProductIds' own doc) — a rejected
-    // post is deliberately excluded from that result, simulated here by
-    // simply not including it in blockedProductIds at all.
-    mockChain([dealRow({ id: "deal-1", productId: "product-rejected", score: 90 })], []);
+  it("G: a product whose only PUBLISHED campaign is past cooldown AND at least 10% cheaper on the SAME deal is eligible for a new campaign", async () => {
+    mockChain(
+      [dealRow({ id: "same-deal", productId: "product-repost", score: 99, currentPrice: 89 })],
+      [],
+      false,
+      false,
+      [historyRow({ productId: "product-repost", dealId: "same-deal", status: "published", currentPrice: 100, publishedAt: "2026-08-01T00:00:00.000Z" })]
+    );
+
+    const result = await generateUniqueProductSocialQueue(5, NOW);
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.created).toHaveLength(1);
+      expect(result.created[0].productId).toBe("product-repost");
+      expect(result.skippedForIneligibleSaleEvent).toBe(0);
+    }
+  });
+
+  it("H: a product whose PUBLISHED campaign's deal is gone and a DIFFERENT deal now qualifies, past cooldown, is eligible for a new campaign regardless of price direction", async () => {
+    mockChain(
+      [dealRow({ id: "new-deal", productId: "product-new-episode", score: 99, currentPrice: 150 })],
+      [],
+      false,
+      false,
+      [historyRow({ productId: "product-new-episode", dealId: "old-deal", status: "published", currentPrice: 100, publishedAt: "2026-08-01T00:00:00.000Z" })]
+    );
+
+    const result = await generateUniqueProductSocialQueue(5, NOW);
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.created).toHaveLength(1);
+      expect(result.created[0].productId).toBe("product-new-episode");
+    }
+  });
+
+  it("I: a product whose only campaign was REJECTED/CANCELLED is NOT blocking and may be regenerated for the SAME sale event", async () => {
+    mockChain(
+      [dealRow({ id: "deal-1", productId: "product-rejected", score: 90 })],
+      [],
+      false,
+      false,
+      [historyRow({ productId: "product-rejected", status: "rejected", publishedAt: null })]
+    );
 
     const result = await generateUniqueProductSocialQueue(5, NOW);
 
@@ -163,8 +239,8 @@ describe("generateUniqueProductSocialQueue", () => {
     }
   });
 
-  it("G: a later call, once the first call's write is reflected in existing social history, cannot select the same product twice", async () => {
-    // First "concurrent" call: product-1 is not blocked yet.
+  it("cannot select the same product twice once the DB reflects an in-progress campaign from a prior call — the second call's eligibility filter, re-reading history, now excludes it", async () => {
+    // First "concurrent" call: product-1 has no history yet.
     mockChain([dealRow({ id: "deal-1", productId: "product-1", score: 90 })], []);
     const first = await generateUniqueProductSocialQueue(5, NOW);
 
@@ -183,7 +259,7 @@ describe("generateUniqueProductSocialQueue", () => {
     expect(second.status).toBe("ok");
     if (second.status === "ok") {
       expect(second.created).toHaveLength(0);
-      expect(second.skippedForDuplicateProduct).toBe(1);
+      expect(second.skippedForIneligibleSaleEvent).toBe(1);
     }
   });
 
@@ -280,7 +356,7 @@ describe("generateUniqueProductSocialQueue", () => {
     expect(result.status).toBe("error");
   });
 
-  it("reports an error, without throwing, when the blocked-product query fails", async () => {
+  it("reports an error, without throwing, when the social post history query fails", async () => {
     mockChain([dealRow({ id: "deal-1", productId: "product-1" })], [], false, true);
 
     const result = await generateUniqueProductSocialQueue(5, NOW);
@@ -307,6 +383,34 @@ describe("generateUniqueProductSocialQueue", () => {
     if (result.status === "ok") {
       expect(result.created).toHaveLength(1);
       expect(result.created[0].productId).toBe("product-ok");
+    }
+  });
+
+  it("G: a product skipped for missing image does not cause other eligible unique products to be skipped, and is reported distinctly from a duplicate-product skip", async () => {
+    mockChain(
+      [
+        dealRow({ id: "deal-no-image", productId: "product-no-image", score: 99 }),
+        dealRow({ id: "deal-ok-1", productId: "product-ok-1", score: 90 }),
+        dealRow({ id: "deal-ok-2", productId: "product-ok-2", score: 80 }),
+      ],
+      []
+    );
+
+    createSocialCandidatesForDealMock.mockImplementation((dealId: string) =>
+      Promise.resolve(
+        dealId === "deal-no-image"
+          ? { status: "ineligible", reason: "Not ready: product image required. No canonical product or listing image is available yet." }
+          : { status: "ok", created: [] }
+      )
+    );
+
+    const result = await generateUniqueProductSocialQueue(5, NOW);
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.created.map((item) => item.productId).sort()).toEqual(["product-ok-1", "product-ok-2"]);
+      expect(result.skippedForMissingImage).toBe(1);
+      expect(result.skippedForDuplicateProduct).toBe(0);
     }
   });
 });

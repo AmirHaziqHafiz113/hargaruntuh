@@ -437,6 +437,115 @@ export async function generateSocialQueueAction(
     status: "ok",
     createdCount: result.created.length,
     skippedForDuplicateProduct: result.skippedForDuplicateProduct,
+    skippedForIneligibleSaleEvent: result.skippedForIneligibleSaleEvent,
+    skippedForMissingImage: result.skippedForMissingImage,
     requestedCount: result.requestedCount,
   };
+}
+
+/**
+ * Campaign-level approve/reject (task 13, section 3: "ONE Approve button —
+ * approves ALL eligible platform deliveries in that campaign... No separate
+ * X/Threads approval"). Deliberately NOT a new lifecycle — loops over every
+ * social_posts row sharing `campaignId` and applies the EXISTING per-row
+ * isSocialActionAllowed/nextStatusForAction/applyUpdate machinery to each
+ * one individually, exactly as if an admin had clicked each platform's own
+ * approve/reject button in turn. A row whose current status does not allow
+ * the action (e.g. already published, or already rejected) is simply
+ * skipped — one row's ineligible state never blocks another platform's row
+ * in the same campaign from being approved/rejected (task section 4: X and
+ * Threads remain independent after approval).
+ */
+async function applyCampaignAction(campaignId: string, resolveAction: (status: string) => SocialAdminAction | null): Promise<SocialActionState> {
+  await requireAdmin();
+
+  if (!isValidUuid(campaignId)) {
+    return NOT_FOUND;
+  }
+
+  const { data, error } = await supabaseAdmin.from("social_posts").select("id, status").eq("campaign_id", campaignId);
+
+  if (error) {
+    console.error("[admin-social] campaign row lookup failed:", error.message);
+
+    return SAVE_FAILED;
+  }
+
+  const rows = (data ?? []) as Array<{ id: string; status: string }>;
+
+  if (rows.length === 0) {
+    return NOT_FOUND;
+  }
+
+  let appliedAny = false;
+
+  for (const row of rows) {
+    const action = resolveAction(row.status);
+
+    if (!action || !isSocialActionAllowed(row.status as never, action)) {
+      continue;
+    }
+
+    const { data: updated, error: updateError } = await supabaseAdmin
+      .from("social_posts")
+      .update({ status: nextStatusForAction(action), updated_at: new Date().toISOString() })
+      .eq("id", row.id)
+      .eq("status", row.status)
+      .select("id");
+
+    if (updateError) {
+      console.error("[admin-social] campaign row update failed:", updateError.message);
+
+      continue;
+    }
+
+    if (updated && updated.length > 0) {
+      appliedAny = true;
+    }
+  }
+
+  if (!appliedAny) {
+    return NOT_ALLOWED;
+  }
+
+  revalidateSocialSurfaces();
+
+  return OK;
+}
+
+export async function approveSocialCampaign(
+  campaignId: string,
+  _prevState: SocialActionState,
+  _formData: FormData
+): Promise<SocialActionState> {
+  return applyCampaignAction(campaignId, () => "approve");
+}
+
+/**
+ * "Reject campaign → rejects/cancels all unpublished platform deliveries"
+ * (task section 3): a row still in `pending_review` is REJECTED; a row
+ * that already moved on to `approved`/`scheduled` (e.g. X was approved
+ * before Threads finished review) is CANCELLED instead — `reject` itself
+ * is only a legal transition from `pending_review` (src/social/lifecycle.ts).
+ * A row that is already `published`/`rejected`/`cancelled`/`publishing`/
+ * `failed` has no resolved action here and is simply left untouched — a
+ * PUBLISHED delivery is never rejected/cancelled retroactively (task
+ * section 4: successful deliveries are never resent or undone).
+ */
+export async function rejectSocialCampaign(
+  campaignId: string,
+  _prevState: SocialActionState,
+  _formData: FormData
+): Promise<SocialActionState> {
+  return applyCampaignAction(campaignId, (status) => {
+    if (status === "pending_review") {
+      return "reject";
+    }
+
+    if (status === "draft" || status === "approved" || status === "scheduled") {
+      return "cancel";
+    }
+
+    return null;
+  });
 }

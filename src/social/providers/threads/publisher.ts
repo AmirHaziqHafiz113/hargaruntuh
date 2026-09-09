@@ -56,7 +56,7 @@ export class ThreadsPublisher implements SocialPublisher {
       });
     }
 
-    const result = await publishThreadsPost(userId, accessToken, post.caption);
+    const result = await publishThreadsPost(userId, accessToken, post.caption, post.imageUrl);
 
     if (result.ok) {
       return publishSuccess({ externalPostId: result.id, externalPostUrl: null });

@@ -8,6 +8,8 @@ import { createSocialCandidatesForDeal } from "./service";
 
 const DEAL_ID = "11111111-1111-1111-1111-111111111111";
 const PRODUCT_ID = "44444444-4444-4444-4444-444444444444";
+const LISTING_ID = "66666666-6666-6666-6666-666666666666";
+const PRODUCT_IMAGE_URL = "https://cdn.example.com/product.jpg";
 
 const DEAL_CONTEXT_ROW = {
   id: DEAL_ID,
@@ -20,17 +22,70 @@ const DEAL_CONTEXT_ROW = {
   starts_at: "2026-08-29T00:00:00.000Z",
   expires_at: null,
   listing: {
+    id: LISTING_ID,
     image_url: null,
     marketplace: { name: "Shopee" },
-    product: { id: PRODUCT_ID, name: "Gaming Monitor", slug: "gaming-monitor", image_url: null },
+    product: {
+      id: PRODUCT_ID,
+      name: "Gaming Monitor",
+      slug: "gaming-monitor",
+      image_url: PRODUCT_IMAGE_URL,
+      listings: [{ id: LISTING_ID, image_url: null }],
+    },
   },
 };
 
 let insertedPayload: Record<string, unknown> | null = null;
 
-/** The normal, no-conflict path: no existing (deal, platform) candidate, insert succeeds. */
+/**
+ * A chainable query-builder stub supporting every method the campaign-model
+ * queries in service.ts use in some combination (eq/not/in/limit, then
+ * either .maybeSingle() explicitly or a direct await of the chain itself)
+ * — resolves to `result` however it's ultimately consumed.
+ */
+function chainable(result: { data: unknown; error: unknown }) {
+  const obj: Record<string, unknown> = {};
+
+  obj.eq = () => obj;
+  obj.not = () => obj;
+  obj.in = () => obj;
+  obj.limit = () => obj;
+  obj.maybeSingle = () => Promise.resolve(result);
+  obj.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve(result).then(resolve, reject);
+
+  return obj;
+}
+
+/**
+ * social_posts' `.select(...)` is called by three different queries in
+ * order per createSocialCandidatesForDeal call: loadExistingCampaignIdForDeal
+ * (once, before the platform loop), then loadExistingCandidates (once per
+ * platform). The first call gets `campaignLookupResult` (no existing
+ * campaign_id by default — a fresh one is minted); every call after that
+ * gets `candidatesResult` (no existing candidate by default).
+ */
+function socialPostsSelectDispatcher(
+  campaignLookupResult: { data: unknown; error: unknown } = { data: null, error: null },
+  candidatesResult: { data: unknown; error: unknown } = { data: [], error: null }
+) {
+  let callCount = 0;
+
+  return () => {
+    callCount += 1;
+
+    return chainable(callCount === 1 ? campaignLookupResult : candidatesResult);
+  };
+}
+
+/** The normal, no-conflict path: no existing campaign/candidate, insert succeeds. */
 function mockChain() {
   insertedPayload = null;
+  // Created ONCE, outside mockImplementation, so its callCount persists
+  // across the several separate `.from("social_posts")` calls one
+  // createSocialCandidatesForDeal invocation makes (mockImplementation
+  // itself re-runs, and would otherwise return a fresh dispatcher with a
+  // reset counter, on every single `.from()` call).
+  const socialPostsSelect = socialPostsSelectDispatcher();
 
   fromSpy.mockImplementation((table: string) => {
     if (table === "deals") {
@@ -39,7 +94,7 @@ function mockChain() {
 
     if (table === "social_posts") {
       return {
-        select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) }),
+        select: socialPostsSelect,
         insert: (payload: Record<string, unknown>) => {
           insertedPayload = payload;
 
@@ -62,16 +117,13 @@ function mockChain() {
 
 /**
  * Simulates a concurrent duplicate: a second request's insert loses the
- * race and hits 0026_social_posts_product_uniqueness.sql's own GLOBAL
- * `product_id` partial unique index (Postgres SQLSTATE 23505) — a
- * cross-PLATFORM collision, exactly the user's own rule ("EVERY SOCIAL POST
- * MUST USE A DIFFERENT CANONICAL PRODUCT", global by product_id, never
- * scoped to (product_id, platform)). The FIRST `social_posts` call is
- * loadExistingCandidates (no reuse — this is genuinely a race between two
- * callers that both saw nothing yet), the SECOND is the losing insert
- * attempt, the THIRD is findBlockingPostForProduct's own lookup of
- * whichever row actually won (which may be for a DIFFERENT platform than
- * this losing attempt's own).
+ * race and hits 0026_social_posts_product_uniqueness.sql's own
+ * `(sale_event_key, platform)` partial unique index (Postgres SQLSTATE
+ * 23505). Call order on `social_posts`: (1) loadExistingCampaignIdForDeal
+ * (no existing campaign), (2) loadExistingCandidates (no reuse — this is
+ * genuinely a race between two callers that both saw nothing yet), (3) the
+ * losing insert attempt, (4) findBlockingPostForSaleEvent's own lookup of
+ * whichever row actually won.
  */
 function mockChainWithConcurrentDuplicate(blockingRow: { id: string; status: string; content_version: number; platform: string }) {
   insertedPayload = null;
@@ -87,10 +139,14 @@ function mockChainWithConcurrentDuplicate(blockingRow: { id: string; status: str
       const callNumber = socialPostsCallCount;
 
       if (callNumber === 1) {
-        return { select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) }) };
+        return { select: () => chainable({ data: null, error: null }) };
       }
 
       if (callNumber === 2) {
+        return { select: () => chainable({ data: [], error: null }) };
+      }
+
+      if (callNumber === 3) {
         return {
           insert: (payload: Record<string, unknown>) => {
             insertedPayload = payload;
@@ -100,7 +156,7 @@ function mockChainWithConcurrentDuplicate(blockingRow: { id: string; status: str
                 single: () =>
                   Promise.resolve({
                     data: null,
-                    error: { code: "23505", message: 'duplicate key value violates unique constraint "social_posts_one_blocking_per_product_idx"' },
+                    error: { code: "23505", message: 'duplicate key value violates unique constraint "social_posts_one_blocking_per_sale_event_platform_idx"' },
                   }),
               }),
             };
@@ -108,17 +164,7 @@ function mockChainWithConcurrentDuplicate(blockingRow: { id: string; status: str
         };
       }
 
-      return {
-        select: () => ({
-          eq: () => ({
-            in: () => ({
-              limit: () => ({
-                maybeSingle: () => Promise.resolve({ data: blockingRow, error: null }),
-              }),
-            }),
-          }),
-        }),
-      };
+      return { select: () => chainable({ data: blockingRow, error: null }) };
     }
 
     throw new Error(`unexpected table: ${table}`);
@@ -126,6 +172,7 @@ function mockChainWithConcurrentDuplicate(blockingRow: { id: string; status: str
 }
 
 beforeEach(() => {
+  fromSpy.mockClear();
   mockChain();
 });
 
@@ -165,13 +212,126 @@ describe("createSocialCandidatesForDeal — product_id population (0026_social_p
   });
 });
 
-describe("createSocialCandidatesForDeal — GLOBAL cross-platform product uniqueness (task: 'EVERY SOCIAL POST MUST USE A DIFFERENT CANONICAL PRODUCT')", () => {
-  it("A: Product A already queued (pending_review) on X -> attempting Product A on Threads resolves to the SAME existing X row, never a second insert", async () => {
+describe("createSocialCandidatesForDeal — product image (task: 'every automatically generated social post includes that product's existing saved image')", () => {
+  it("D: the generated social candidate stores the resolved image URL", async () => {
+    await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });
+
+    expect(insertedPayload).toMatchObject({ image_url: PRODUCT_IMAGE_URL });
+  });
+
+  it("prefers the canonical product image over the listing image when both exist", async () => {
+    const socialPostsSelect = socialPostsSelectDispatcher();
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "deals") {
+        const rowWithBothImages = {
+          ...DEAL_CONTEXT_ROW,
+          listing: {
+            ...DEAL_CONTEXT_ROW.listing,
+            image_url: "https://cdn.example.com/listing.jpg",
+            product: { ...DEAL_CONTEXT_ROW.listing.product, image_url: PRODUCT_IMAGE_URL },
+          },
+        };
+
+        return { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: rowWithBothImages, error: null }) }) }) };
+      }
+
+      if (table === "social_posts") {
+        return {
+          select: socialPostsSelect,
+          insert: (payload: Record<string, unknown>) => {
+            insertedPayload = payload;
+
+            return { select: () => ({ single: () => Promise.resolve({ data: { id: "post-1", status: "pending_review", content_version: 1 }, error: null }) }) };
+          },
+        };
+      }
+
+      throw new Error(`unexpected table: ${table}`);
+    });
+
+    await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });
+
+    expect(insertedPayload).toMatchObject({ image_url: PRODUCT_IMAGE_URL });
+  });
+
+  it("F: no usable image anywhere in the chain -> ineligible (Not ready: product image required), never a silent text-only insert", async () => {
+    const noImageRow = {
+      ...DEAL_CONTEXT_ROW,
+      listing: {
+        ...DEAL_CONTEXT_ROW.listing,
+        image_url: null,
+        product: { ...DEAL_CONTEXT_ROW.listing.product, image_url: null, listings: [{ id: LISTING_ID, image_url: null }] },
+      },
+    };
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "deals") {
+        return { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: noImageRow, error: null }) }) }) };
+      }
+
+      throw new Error(`unexpected table: ${table}`);
+    });
+
+    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });
+
+    expect(result).toEqual({ status: "ineligible", reason: expect.stringContaining("product image required") });
+    // Never even reached a social_posts query/insert — the eligibility
+    // gate is checked before any platform is touched.
+    expect(fromSpy).not.toHaveBeenCalledWith("social_posts");
+  });
+
+  it("falls back to another listing's image when the product image and the deal's own listing image are both missing", async () => {
+    const otherListingImage = "https://cdn.example.com/sibling-listing.jpg";
+    const fallbackRow = {
+      ...DEAL_CONTEXT_ROW,
+      listing: {
+        ...DEAL_CONTEXT_ROW.listing,
+        image_url: null,
+        product: {
+          ...DEAL_CONTEXT_ROW.listing.product,
+          image_url: null,
+          listings: [
+            { id: LISTING_ID, image_url: null },
+            { id: "77777777-7777-7777-7777-777777777777", image_url: otherListingImage },
+          ],
+        },
+      },
+    };
+
+    const socialPostsSelect = socialPostsSelectDispatcher();
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "deals") {
+        return { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: fallbackRow, error: null }) }) }) };
+      }
+
+      if (table === "social_posts") {
+        return {
+          select: socialPostsSelect,
+          insert: (payload: Record<string, unknown>) => {
+            insertedPayload = payload;
+
+            return { select: () => ({ single: () => Promise.resolve({ data: { id: "post-1", status: "pending_review", content_version: 1 }, error: null }) }) };
+          },
+        };
+      }
+
+      throw new Error(`unexpected table: ${table}`);
+    });
+
+    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });
+
+    expect(result.status).toBe("ok");
+    expect(insertedPayload).toMatchObject({ image_url: otherListingImage });
+  });
+});
+
+describe("createSocialCandidatesForDeal — sale-event uniqueness (0026's (sale_event_key, platform) partial index, task 13)", () => {
+  it("A/K: a losing insert for the SAME sale event on the SAME platform resolves to the winning row, never a second insert (concurrent-generation convergence)", async () => {
     mockChainWithConcurrentDuplicate({ id: "x-post-id", status: "pending_review", content_version: 1, platform: "x" });
 
-    // This attempt is explicitly for "threads" — the blocking row is for
-    // "x". Global uniqueness means this must still be blocked.
-    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["threads"] });
+    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });
 
     expect(result.status).toBe("ok");
     if (result.status === "ok") {
@@ -180,10 +340,10 @@ describe("createSocialCandidatesForDeal — GLOBAL cross-platform product unique
     }
   });
 
-  it("B: Product A already PUBLISHED on Threads -> attempting Product A on X resolves to the SAME existing Threads row, never a second insert", async () => {
+  it("B: a losing insert on a PUBLISHED blocking row for the same sale event/platform resolves to that same row", async () => {
     mockChainWithConcurrentDuplicate({ id: "threads-post-id", status: "published", content_version: 1, platform: "threads" });
 
-    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });
+    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["threads"] });
 
     expect(result.status).toBe("ok");
     if (result.status === "ok") {
@@ -194,7 +354,7 @@ describe("createSocialCandidatesForDeal — GLOBAL cross-platform product unique
   it("a unique-violation is recognized purely by SQLSTATE 23505, not by guessing from the error message text", async () => {
     mockChainWithConcurrentDuplicate({ id: "winning-post-id", status: "approved", content_version: 2, platform: "x" });
 
-    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["threads"] });
+    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });
 
     expect(result.status).toBe("ok");
     if (result.status === "ok") {
@@ -203,19 +363,14 @@ describe("createSocialCandidatesForDeal — GLOBAL cross-platform product unique
     }
   });
 
-  it("E: two concurrent attempts for the SAME product on different platforms (X then Threads) — only one truly inserts, the other safely resolves as already-queued, never a 500", async () => {
-    // Modeled exactly like A/B above: the second (losing) attempt is what
-    // this test exercises — the DB-level unique-violation path is the
-    // actual mechanism providing this guarantee for two genuinely
-    // concurrent requests, not merely an in-process check.
-    mockChainWithConcurrentDuplicate({ id: "first-winner-id", status: "pending_review", content_version: 1, platform: "x" });
+  it("A/L: one campaign creates delivery rows for MULTIPLE platforms (X and Threads) of the SAME sale event without colliding — the (sale_event_key, platform) index only blocks the SAME platform twice, never a second, different platform of the same campaign", async () => {
+    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x", "threads"] });
 
-    const losingAttempt = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["threads"] });
-
-    expect(losingAttempt.status).toBe("ok");
-    if (losingAttempt.status === "ok") {
-      expect(losingAttempt.created[0].alreadyExisted).toBe(true);
-      expect(losingAttempt.created[0].id).toBe("first-winner-id");
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.created).toHaveLength(2);
+      expect(result.created.map((row) => row.platform).sort()).toEqual(["threads", "x"]);
+      expect(result.created.every((row) => row.alreadyExisted === false)).toBe(true);
     }
   });
 
@@ -252,7 +407,7 @@ describe("createSocialCandidatesForDeal — GLOBAL cross-platform product unique
 
       if (table === "social_posts") {
         return {
-          select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) }),
+          select: socialPostsSelectDispatcher(),
           insert: (payload: Record<string, unknown>) => {
             insertedPayload = payload;
 

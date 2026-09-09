@@ -9,6 +9,7 @@ function candidate(overrides: Partial<ProductQueueCandidate> = {}): ProductQueue
     score: 80,
     discountPercent: 20,
     savingsAmount: 50,
+    currentPrice: 100,
     ...overrides,
   };
 }

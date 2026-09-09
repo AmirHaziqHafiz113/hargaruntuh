@@ -15,6 +15,25 @@
  * would only ever be a redundant, potentially stale second opinion (it is
  * a synchronous, DB-unaware plausibility check — see config.ts's own
  * doc — not the real-time truth).
+ *
+ * -----------------------------------------------------------------------------
+ * Image / media — X posts publish the product image WITH the caption
+ * -----------------------------------------------------------------------------
+ * When `post.imageUrl` is present, this is no longer optional: the image
+ * is fetched (fetchImageForUpload, ../x/media.ts — Cheapskit's own
+ * already-stored product image, never generated/cropped/re-hosted),
+ * uploaded to X's media endpoint (uploadXMedia, ./client.ts), and the
+ * resulting media id is attached to the tweet (createXPost's own
+ * `media.media_ids`). ANY failure in that chain — fetch or upload — is a
+ * genuine publish FAILURE, routed through the exact same
+ * publishFailure()/outbox retry path as any other failure; there is no
+ * fallback to a text-only tweet. `post.imageUrl` is null ONLY for a
+ * manual, deliberately text-only post today (createManualSocialPostAction
+ * never sets image_url) — that path is completely unchanged from before.
+ *
+ * Reuses the SAME OAuth 2.0 Bearer token this class already obtains for
+ * tweet creation — X's media-upload endpoint accepts the identical
+ * credential, so no new auth surface/provider is introduced.
  */
 
 import "server-only";
@@ -27,7 +46,8 @@ import {
   type SocialPublisher,
 } from "@/social/publisher";
 
-import { createXPost } from "./client";
+import { createXPost, uploadXMedia } from "./client";
+import { fetchImageForUpload } from "./media";
 import { DurableXAccessTokenProvider, type XAccessTokenProvider } from "./token-provider";
 
 /**
@@ -60,12 +80,59 @@ export class XPublisher implements SocialPublisher {
       });
     }
 
-    const result = await createXPost(post.caption, accessToken);
+    let mediaId: string | null = null;
+
+    if (post.imageUrl) {
+      const fetched = await fetchImageForUpload(post.imageUrl);
+
+      if (!fetched.ok) {
+        // Image fetch failed — never falls back to a text-only tweet
+        // (task: "The requirement is image + text together"). Routed
+        // through the exact same failure/retry path as any other publish
+        // failure — a transient fetch problem is retryable, a structural
+        // one (bad content type, too large) is not; see
+        // fetchImageForUpload's own doc for the exact classification.
+        return publishFailure({
+          retryable: fetched.retryable,
+          providerErrorCode: fetched.providerErrorCode,
+          safeErrorSummary: fetched.safeErrorSummary,
+        });
+      }
+
+      const uploaded = await uploadXMedia(fetched.image.bytes, fetched.image.contentType, accessToken);
+
+      if (!uploaded.ok) {
+        // Media upload failed — same "no text-only fallback" rule. No
+        // tweet has been created at this point (createXPost is never
+        // reached), so a later retry of this same post safely re-attempts
+        // fetch+upload+create from scratch; it can never produce a
+        // duplicate tweet, because none exists yet.
+        return publishFailure({
+          retryable: uploaded.retryable,
+          providerErrorCode: uploaded.providerErrorCode,
+          safeErrorSummary: uploaded.safeErrorSummary,
+        });
+      }
+
+      mediaId = uploaded.id;
+    }
+
+    const result = await createXPost(post.caption, accessToken, mediaId);
 
     if (result.ok) {
       return publishSuccess({ externalPostId: result.id, externalPostUrl: buildXPostUrl(result.id) });
     }
 
+    // Media upload (if any) already succeeded by this point, but tweet
+    // creation itself failed — no tweet exists on X, so this is a genuine,
+    // safely-retryable failure (or non-retryable, per result.retryable):
+    // the uploaded media is simply abandoned (X expires unattached media
+    // uploads on its own side), the SAME "abandon rather than guess at
+    // reuse" precedent Threads' own container/publish flow already
+    // establishes (see ../threads/client.ts's own module doc) — never a
+    // second social lifecycle, never an attempt to reuse a stale media id
+    // on retry (a fresh retry re-fetches and re-uploads, exactly like a
+    // first attempt).
     return publishFailure({
       retryable: result.retryable,
       providerErrorCode: result.providerErrorCode,
