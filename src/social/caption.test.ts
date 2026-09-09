@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { generateCaption, type CaptionFacts } from "./caption";
+import { CAPTION_VARIANT_COUNT, generateCaption, normalizeCaptionVariant, type CaptionFacts } from "./caption";
 
 function facts(overrides: Partial<CaptionFacts> = {}): CaptionFacts {
   return {
@@ -231,5 +231,74 @@ describe("generateCaption — Threads (conversational, length-bounded)", () => {
     expect(caption).not.toMatch(/limited stock|in stock|available now/i);
     expect(caption).not.toMatch(/lowest ever|all[- ]time low/i);
     expect(caption).not.toMatch(/endorse|recommended by/i);
+  });
+});
+
+describe("normalizeCaptionVariant", () => {
+  it("wraps any integer into [0, CAPTION_VARIANT_COUNT)", () => {
+    expect(normalizeCaptionVariant(0)).toBe(0);
+    expect(normalizeCaptionVariant(1)).toBe(1);
+    expect(normalizeCaptionVariant(CAPTION_VARIANT_COUNT)).toBe(0);
+    expect(normalizeCaptionVariant(CAPTION_VARIANT_COUNT + 1)).toBe(1);
+    expect(normalizeCaptionVariant(-1)).toBe(CAPTION_VARIANT_COUNT - 1);
+  });
+});
+
+describe("generateCaption — template variants (Social Publishing Queue, task section 6/7)", () => {
+  it("variant 0 (the default) is byte-for-byte identical to calling generateCaption with no third argument at all", () => {
+    for (const platform of ["facebook", "x", "threads"] as const) {
+      expect(generateCaption(facts(), platform, 0)).toBe(generateCaption(facts(), platform));
+    }
+  });
+
+  it("different variants produce visibly different opening structure on the generic body (facebook)", () => {
+    const variant0 = generateCaption(facts(), "facebook", 0);
+    const variant1 = generateCaption(facts(), "facebook", 1);
+    const variant2 = generateCaption(facts(), "facebook", 2);
+
+    expect(variant0).toContain("PRICE DROP");
+    expect(variant1).toContain("DEAL FOUND");
+    expect(variant2).toContain("WORTH CHECKING");
+    expect(new Set([variant0, variant1, variant2]).size).toBe(3);
+  });
+
+  it("different variants produce visibly different opening structure on X too", () => {
+    const variant0 = generateCaption(facts(), "x", 0);
+    const variant1 = generateCaption(facts(), "x", 1);
+    const variant2 = generateCaption(facts(), "x", 2);
+
+    expect(variant0).not.toContain("Deal found:");
+    expect(variant0).not.toContain("Worth checking:");
+    expect(variant1).toContain("Deal found:");
+    expect(variant2).toContain("Worth checking:");
+  });
+
+  it("every variant still never fabricates a comparison claim when there is no genuine drop (facts absent)", () => {
+    const noEvidence = facts({ referencePrice: null, discountPercent: null, savingsAmount: null });
+
+    for (let variant = 0; variant < CAPTION_VARIANT_COUNT; variant += 1) {
+      const caption = generateCaption(noEvidence, "facebook", variant);
+
+      expect(caption).not.toMatch(/was RM|% off|save RM/i);
+    }
+  });
+
+  it("out-of-range variant numbers wrap deterministically rather than throwing", () => {
+    expect(() => generateCaption(facts(), "facebook", 99)).not.toThrow();
+    expect(generateCaption(facts(), "facebook", 99)).toBe(generateCaption(facts(), "facebook", normalizeCaptionVariant(99)));
+  });
+
+  it("I: is fully synchronous and 100% deterministic for identical inputs — no DeepSeek/AI call of any kind is possible", () => {
+    // generateCaption returns a plain string, never a Promise — there is no
+    // way for this function to have made a network/AI call and still
+    // returned synchronously.
+    const result = generateCaption(facts(), "x", 1);
+
+    expect(result).not.toBeInstanceOf(Promise);
+    expect(typeof result).toBe("string");
+    // Calling it again with the exact same inputs produces the exact same
+    // output, every time — a real AI call would not guarantee this.
+    expect(generateCaption(facts(), "x", 1)).toBe(result);
+    expect(generateCaption(facts(), "x", 1)).toBe(result);
   });
 });

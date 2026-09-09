@@ -18,7 +18,11 @@ import type { DealStatus } from "@/deals/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import { generateCaption } from "./caption";
-import { decideSocialCandidateAction, type ExistingCandidateSummary } from "./candidate-decision";
+import {
+  decideSocialCandidateAction,
+  PRODUCT_BLOCKING_SOCIAL_STATUSES,
+  type ExistingCandidateSummary,
+} from "./candidate-decision";
 import { buildSocialDestinationUrl } from "./destination";
 import { defaultSocialEligibilityPolicy, type SocialEligibilityPolicy } from "./eligibility";
 import { resolveSocialImageUrl } from "./media";
@@ -35,6 +39,17 @@ export interface CreateSocialCandidatesOptions {
   forceRegenerate?: boolean;
   /** Defaults to "manual" — every existing call site (the admin "Generate Social Post" action) is a human choosing to do this. src/social/automation/queue-service.ts is the only caller that passes "automated". See migration 0016_social_automation.sql. */
   generationSource?: SocialGenerationSource;
+  /**
+   * Social Publishing Queue (task section 7: "rotate templates
+   * deterministically") — selects which of caption.ts's
+   * CAPTION_VARIANT_COUNT deterministic opening frames to use. Defaults to
+   * 0, generateCaption's own default and the ORIGINAL, only-ever-existing
+   * behaviour — every pre-existing caller (the single-deal admin action,
+   * the automatic pipeline) leaves this unset and is unaffected. Only
+   * src/social/queue-generation.ts's batch generator passes an explicit,
+   * rotating value.
+   */
+  captionVariant?: number;
   now?: Date;
 }
 
@@ -66,7 +81,7 @@ interface DealContextRow {
   listing: {
     image_url: string | null;
     marketplace: { name: string } | null;
-    product: { name: string; slug: string | null; image_url: string | null } | null;
+    product: { id: string; name: string; slug: string | null; image_url: string | null } | null;
   } | null;
 }
 
@@ -101,7 +116,7 @@ async function loadDealContext(dealId: string): Promise<DealContextRow | null> {
         listing:listings!inner (
           image_url,
           marketplace:marketplaces!inner ( name ),
-          product:products!inner ( name, slug, image_url )
+          product:products!inner ( id, name, slug, image_url )
         )
       `
     )
@@ -147,12 +162,50 @@ async function loadExistingCandidates(
   }));
 }
 
+/** Postgres' unique-violation SQLSTATE — used to recognize a collision on 0026_social_posts_product_uniqueness.sql's GLOBAL `product_id` partial unique index (or, in principle, the pre-existing `social_posts_dedupe_idx`) without guessing from an error message string. */
+const UNIQUE_VIOLATION_SQLSTATE = "23505";
+
+/**
+ * The blocking row (if any) that already claims this product — GLOBALLY,
+ * across every platform, never scoped to the platform this particular
+ * insert attempt was for. The user's own rule is explicit: "EVERY SOCIAL
+ * POST MUST USE A DIFFERENT CANONICAL PRODUCT" — once Product A has a
+ * blocking post on ANY channel (X, Threads, or any future one), it may
+ * never be automatically selected for another, on that same channel OR a
+ * different one. Consulted ONLY after an insert has already lost a race to
+ * it (see the unique-violation handling in createOneCandidate below).
+ * Reusing PRODUCT_BLOCKING_SOCIAL_STATUSES here, not ACTIVE_CANDIDATE_STATUSES,
+ * keeps this in sync with exactly what 0026's own partial unique index
+ * enforces at the database layer.
+ */
+interface BlockingProductRow extends ExistingCandidateRow {
+  /** The blocking row's OWN actual platform — may differ from whichever platform THIS insert attempt was for (that is the entire point of a GLOBAL, cross-platform constraint). Never assumed to match the caller's requested platform. */
+  platform: string;
+}
+
+async function findBlockingPostForProduct(productId: string): Promise<BlockingProductRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from("social_posts")
+    .select("id, status, content_version, platform")
+    .eq("product_id", productId)
+    .in("status", PRODUCT_BLOCKING_SOCIAL_STATUSES as unknown as string[])
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !data) {
+    return null;
+  }
+
+  return data as BlockingProductRow;
+}
+
 async function createOneCandidate(
   dealId: string,
   platform: SocialPlatform,
   context: DealContextRow,
   forceRegenerate: boolean,
-  generationSource: SocialGenerationSource
+  generationSource: SocialGenerationSource,
+  captionVariant: number
 ): Promise<CreatedSocialPostSummary | { error: string }> {
   const existing = await loadExistingCandidates(dealId, platform);
 
@@ -197,15 +250,25 @@ async function createOneCandidate(
       marketplaceName: listing.marketplace?.name ?? "Cheapskit",
       destinationUrl,
     },
-    platform
+    platform,
+    captionVariant
   );
 
   const imageUrl = resolveSocialImageUrl(listing.image_url, product.image_url);
+  // Social Publishing Queue: the canonical product this deal belongs to,
+  // obtained ONCE here from the already-loaded deal/listing/product chain
+  // and included on every insert this function makes — the one place a
+  // social_posts row's product_id is ever set (0026_social_posts_product_uniqueness.sql).
+  // Every caller (the single-deal admin action, the automatic pipeline, and
+  // src/social/queue-generation.ts's batch generator) goes through this
+  // exact function, so there is no second insert path that could omit it.
+  const productId = product.id;
 
   const { data, error } = await supabaseAdmin
     .from("social_posts")
     .insert({
       deal_id: dealId,
+      product_id: productId,
       platform,
       status: "pending_review",
       caption,
@@ -220,6 +283,33 @@ async function createOneCandidate(
     .single();
 
   if (error) {
+    // Social Publishing Queue race handling: two concurrent requests can
+    // both pass the loadExistingCandidates/decideSocialCandidateAction
+    // check above (a classic TOCTOU window) and both attempt to insert —
+    // 0026's own `social_posts_one_blocking_per_product_idx (product_id)`
+    // partial unique index (GLOBAL across every platform — see
+    // findBlockingPostForProduct's own doc) is what actually decides the
+    // race at the database layer, rejecting the SECOND insert, even when
+    // the two attempts were for two DIFFERENT platforms of the same
+    // product. Rather than surfacing that as a generic failure (a 500 the
+    // admin would see as "something went wrong"), the loser looks up
+    // whichever row WON the race and returns it exactly like the
+    // "reuse" branch above — the same safe, idempotent shape a caller
+    // already knows how to handle. Never thrown, never a 500.
+    if (error.code === UNIQUE_VIOLATION_SQLSTATE) {
+      const blocking = await findBlockingPostForProduct(productId);
+
+      if (blocking) {
+        // The winning row's OWN platform — may differ from `platform`
+        // (the one THIS losing attempt was for): the whole point of a
+        // global, cross-platform constraint is that Product A's one
+        // blocking post might be on X while this attempt was for Threads.
+        const blockingPlatform = isSocialPlatform(blocking.platform) ? blocking.platform : platform;
+
+        return { id: blocking.id, platform: blockingPlatform, status: blocking.status, contentVersion: blocking.content_version, alreadyExisted: true };
+      }
+    }
+
     console.error("[social-service] candidate insert failed:", error.message);
 
     return { error: "Failed to save the new social post candidate." };
@@ -293,6 +383,7 @@ export async function createSocialCandidatesForDeal(
   }
 
   const generationSource = options.generationSource ?? "manual";
+  const captionVariant = options.captionVariant ?? 0;
   const created: CreatedSocialPostSummary[] = [];
 
   for (const platform of platforms) {
@@ -301,7 +392,8 @@ export async function createSocialCandidatesForDeal(
       platform,
       context,
       options.forceRegenerate ?? false,
-      generationSource
+      generationSource,
+      captionVariant
     );
 
     if ("error" in result) {

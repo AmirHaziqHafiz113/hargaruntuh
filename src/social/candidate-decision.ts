@@ -17,6 +17,22 @@ export const ACTIVE_CANDIDATE_STATUSES = [
   "published",
 ] as const;
 
+/**
+ * Social Publishing Queue — canonical-PRODUCT-level blocking statuses
+ * (0026_social_posts_product_uniqueness.sql's own partial unique index, and
+ * src/social/queue-generation.ts's loadBlockedProductIds). Deliberately a
+ * SEPARATE list from ACTIVE_CANDIDATE_STATUSES above, not a re-export of
+ * it: unlike the (deal_id, platform) dedup ACTIVE_CANDIDATE_STATUSES
+ * governs, an already-`failed` publish attempt still occupies that
+ * product's queue slot until an admin retries it (moving it out of
+ * `failed`) or explicitly rejects/cancels it — "failed product remains
+ * blocked, matching current app policy." `rejected` and `cancelled` are
+ * excluded from both lists — a post that was never published never blocks
+ * anything (task: "A rejected social draft MAY be regenerated... because it
+ * was never published").
+ */
+export const PRODUCT_BLOCKING_SOCIAL_STATUSES = [...ACTIVE_CANDIDATE_STATUSES, "failed"] as const;
+
 export interface ExistingCandidateSummary {
   id: string;
   status: string;

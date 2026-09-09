@@ -72,12 +72,40 @@ function hasGenuineDrop(facts: CaptionFacts): boolean {
   );
 }
 
+/**
+ * Social Publishing Queue (task sections 6/7): "several local templates so
+ * posts do not all look identical" + "rotate templates deterministically."
+ * Purely a different OPENING FRAME — every factual-honesty rule below
+ * (hasGenuineDrop, truncation, the exact numbers rendered) is completely
+ * unchanged and shared by every variant; only the headline/prefix wording
+ * differs. Variant 0 is byte-for-byte the ORIGINAL, only-ever-existing
+ * behaviour — every caller that does not pass a variant (every existing
+ * call site: the manual "Generate Social Post" action, the automatic
+ * deal -> social pipeline) is completely unaffected by this addition.
+ */
+export const CAPTION_VARIANT_COUNT = 3;
+
+/** Wraps any integer (including negative) into `[0, CAPTION_VARIANT_COUNT)` — deterministic, no randomness, no DeepSeek call. */
+export function normalizeCaptionVariant(variant: number): number {
+  return ((Math.trunc(variant) % CAPTION_VARIANT_COUNT) + CAPTION_VARIANT_COUNT) % CAPTION_VARIANT_COUNT;
+}
+
+const VARIANT_HEADLINES: ReadonlyArray<{ drop: string; noDrop: string }> = [
+  { drop: "PRICE DROP", noDrop: "DEAL SPOTLIGHT" },
+  { drop: "DEAL FOUND", noDrop: "DEAL FOUND" },
+  { drop: "WORTH CHECKING", noDrop: "WORTH CHECKING" },
+];
+
+/** Only variants 1+ get a short prefix line on the space-constrained X builder — variant 0 stays exactly as it always has (no prefix line at all), so every existing X caption test/byte shape is unaffected. */
+const VARIANT_X_PREFIXES: ReadonlyArray<string | null> = [null, "Deal found:", "Worth checking:"];
+
 /** The platform-agnostic factual body every channel shares — differences between channels are layered on in buildCaption below. */
-function buildBodyLines(facts: CaptionFacts): string[] {
+function buildBodyLines(facts: CaptionFacts, variant: number): string[] {
   const genuineDrop = hasGenuineDrop(facts);
+  const headline = VARIANT_HEADLINES[normalizeCaptionVariant(variant)];
   const lines: string[] = [];
 
-  lines.push(genuineDrop ? "PRICE DROP" : "DEAL SPOTLIGHT");
+  lines.push(genuineDrop ? headline.drop : headline.noDrop);
   lines.push("");
   lines.push(truncateTitle(facts.productTitle));
   lines.push("");
@@ -148,8 +176,10 @@ function buildCompactPriceLine(facts: CaptionFacts): string {
  * defensive backstop (never trusted to fit just because the pieces above
  * usually do).
  */
-function buildXCaption(facts: CaptionFacts): string {
+function buildXCaption(facts: CaptionFacts, variant: number): string {
+  const prefix = VARIANT_X_PREFIXES[normalizeCaptionVariant(variant)];
   const lines = [
+    ...(prefix ? [prefix] : []),
     truncateTitle(facts.productTitle, X_TITLE_MAX_LENGTH),
     buildCompactPriceLine(facts),
     facts.destinationUrl,
@@ -166,21 +196,32 @@ function buildXCaption(facts: CaptionFacts): string {
  * hashtag footer and a hard final truncation to THREADS_MAX_LENGTH, which
  * X's own tighter 280-char builder does not need to share.
  */
-function buildThreadsCaption(facts: CaptionFacts): string {
-  const lines = [...buildBodyLines(facts), "", `#Cheapskit #${toHashtagFragment(facts.marketplaceName)} #Deals`];
+function buildThreadsCaption(facts: CaptionFacts, variant: number): string {
+  const lines = [...buildBodyLines(facts, variant), "", `#Cheapskit #${toHashtagFragment(facts.marketplaceName)} #Deals`];
 
   return truncateCaption(lines.join("\n"), THREADS_MAX_LENGTH);
 }
 
-/** The one entry point: a complete, ready-to-review caption for `platform`, built entirely from `facts`. Never a second caption generator per platform — X/Threads reuse the same CaptionFacts/hasGenuineDrop/toHashtagFragment building blocks as every other channel, just assembled more compactly. */
-export function generateCaption(facts: CaptionFacts, platform: SocialPlatform): string {
+/**
+ * The one entry point: a complete, ready-to-review caption for `platform`,
+ * built entirely from `facts`. Never a second caption generator per
+ * platform — X/Threads reuse the same CaptionFacts/hasGenuineDrop/
+ * toHashtagFragment building blocks as every other channel, just assembled
+ * more compactly.
+ *
+ * `variant` (Social Publishing Queue, task section 7) selects which of
+ * CAPTION_VARIANT_COUNT deterministic opening frames to use — defaults to 0,
+ * the ORIGINAL and only-ever-existing behaviour, so every pre-existing
+ * caller (which never passes this argument) is byte-for-byte unaffected.
+ */
+export function generateCaption(facts: CaptionFacts, platform: SocialPlatform, variant = 0): string {
   if (platform === "x") {
-    return buildXCaption(facts);
+    return buildXCaption(facts, variant);
   }
 
   if (platform === "threads") {
-    return buildThreadsCaption(facts);
+    return buildThreadsCaption(facts, variant);
   }
 
-  return appendChannelFooter(buildBodyLines(facts), platform, facts).join("\n");
+  return appendChannelFooter(buildBodyLines(facts, variant), platform, facts).join("\n");
 }

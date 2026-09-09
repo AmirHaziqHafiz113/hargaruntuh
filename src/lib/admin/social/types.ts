@@ -146,3 +146,16 @@ export type { SocialAdminAction, SocialPlatform };
 /** Result of a social admin server action, surfaced via `useActionState` — same shape as src/lib/admin/deals/types.ts's DealActionState. */
 export type SocialActionState = { status: "idle" } | { status: "ok" } | { status: "error"; message: string };
 export const IDLE_SOCIAL_ACTION_STATE: SocialActionState = { status: "idle" };
+
+/**
+ * Result of "Generate Social Posts" (Social Publishing Queue, task section
+ * 10) — richer than SocialActionState because the admin needs to see BOTH
+ * how many were created and how many were skipped for lack of an
+ * additional unique product, e.g. "6 posts created, 4 skipped because no
+ * additional unique products were eligible."
+ */
+export type GenerateSocialQueueActionState =
+  | { status: "idle" }
+  | { status: "ok"; createdCount: number; skippedForDuplicateProduct: number; requestedCount: number }
+  | { status: "error"; message: string };
+export const IDLE_GENERATE_SOCIAL_QUEUE_STATE: GenerateSocialQueueActionState = { status: "idle" };

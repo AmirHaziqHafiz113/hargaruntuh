@@ -4,6 +4,7 @@ import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminSocialFilterForm } from "@/components/admin/social/AdminSocialFilterForm";
 import { AdminSocialTable } from "@/components/admin/social/AdminSocialTable";
 import { CreateManualSocialPostButton } from "@/components/admin/social/CreateManualSocialPostButton";
+import { GenerateSocialQueueButton } from "@/components/admin/social/GenerateSocialQueueButton";
 import { SocialProviderReadinessCard } from "@/components/admin/social/SocialProviderReadinessCard";
 import { AdminAlert } from "@/components/admin/ui/AdminAlert";
 import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
@@ -85,7 +86,12 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
       <AdminPageHeader
         title="Social Posts"
         description="Deal → social candidate → admin review → approve/schedule queue. No external publishing happens here."
-        actions={<CreateManualSocialPostButton />}
+        actions={
+          <div className="flex flex-wrap items-start gap-3">
+            <GenerateSocialQueueButton />
+            <CreateManualSocialPostButton />
+          </div>
+        }
       />
 
       <MetricCardGroup

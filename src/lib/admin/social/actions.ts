@@ -20,13 +20,15 @@ import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth/admin";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isSocialActionAllowed, nextStatusForAction, type SocialAdminAction } from "@/social/lifecycle";
+import { generateUniqueProductSocialQueue } from "@/social/queue-generation";
+import { isSocialQueueGenerationCount } from "@/social/queue-generation-config";
 import { parseScheduleInput } from "@/social/scheduling";
 import { createSocialCandidatesForDeal } from "@/social/service";
 import { isSocialPlatform } from "@/social/types";
 import { isManualPostPlatform, isValidUuid, validateCaptionEdit, validateManualPostText } from "@/social/validation";
 
 import { loadSocialPostForModeration, type SocialPostModerationContext } from "./queries";
-import type { SocialActionState } from "./types";
+import type { GenerateSocialQueueActionState, SocialActionState } from "./types";
 
 const NOT_FOUND: SocialActionState = { status: "error", message: "Social post not found." };
 const NOT_ALLOWED: SocialActionState = { status: "error", message: "This action is not allowed for the current status." };
@@ -398,4 +400,43 @@ export async function createManualSocialPostAction(
   revalidateSocialSurfaces();
 
   return OK;
+}
+
+/**
+ * "Generate Social Posts" (Social Publishing Queue, task section 10) — the
+ * one batch-creation action. `formData.get("count")` must be one of
+ * SOCIAL_QUEUE_GENERATION_COUNT_OPTIONS (1/5/10); the actual selection/
+ * creation work is entirely delegated to
+ * generateUniqueProductSocialQueue (src/social/queue-generation.ts), which
+ * itself delegates every single candidate's creation to the EXISTING
+ * createSocialCandidatesForDeal — this action is a thin, authorized entry
+ * point only.
+ */
+export async function generateSocialQueueAction(
+  _prevState: GenerateSocialQueueActionState,
+  formData: FormData
+): Promise<GenerateSocialQueueActionState> {
+  await requireAdmin();
+
+  const rawCount = formData.get("count");
+  const count = typeof rawCount === "string" ? Number(rawCount) : NaN;
+
+  if (!Number.isInteger(count) || !isSocialQueueGenerationCount(count)) {
+    return { status: "error", message: "Choose how many social posts to generate (1, 5, or 10)." };
+  }
+
+  const result = await generateUniqueProductSocialQueue(count);
+
+  if (result.status === "error") {
+    return { status: "error", message: result.message };
+  }
+
+  revalidateSocialSurfaces();
+
+  return {
+    status: "ok",
+    createdCount: result.created.length,
+    skippedForDuplicateProduct: result.skippedForDuplicateProduct,
+    requestedCount: result.requestedCount,
+  };
 }
