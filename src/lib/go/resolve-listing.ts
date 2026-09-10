@@ -21,11 +21,14 @@ export interface RedirectTarget {
   destinationUrl: URL;
   /** The listing's currently active deal, if any. Null when it has none. */
   dealId: string | null;
+  /** Denormalized onto the click row (0027_affiliate_click_analytics.sql) — resolved here since this query already loads the listing row; never a second query. */
+  productId: string;
 }
 
 interface ListingRow {
   id: string;
   marketplace_id: string;
+  product_id: string;
   affiliate_url: string | null;
   product_url: string;
   is_active: boolean;
@@ -45,7 +48,7 @@ export async function resolveRedirectTarget(
   const { data, error } = await supabaseAdmin
     .from("listings")
     .select(
-      "id, marketplace_id, affiliate_url, product_url, is_active, marketplace:marketplaces ( id )"
+      "id, marketplace_id, product_id, affiliate_url, product_url, is_active, marketplace:marketplaces ( id )"
     )
     .eq("id", listingId)
     .maybeSingle();
@@ -87,6 +90,7 @@ export async function resolveRedirectTarget(
     marketplaceId: listing.marketplace_id,
     destinationUrl,
     dealId: await resolveActiveDealId(listing.id),
+    productId: listing.product_id,
   };
 }
 

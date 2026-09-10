@@ -267,6 +267,15 @@ export interface Dictionary {
     marketComparisonSourcePrice: string;
     marketComparisonSourceObserved: string;
     marketComparisonViewSource: string;
+    /** Visible breadcrumb nav's "Home" link (SEO/organic-discovery readiness task, section 7). */
+    breadcrumbHome: string;
+    /** Shown on the price panel when the product has an active seller/listing but currently no qualifying deal — distinct from `noActiveSeller` (no listing at all). Never implies a stale/expired discount is still current. */
+    noActiveDealNotice: string;
+    /** Link to the primary listing's marketplace landing page, e.g. "More on Shopee". */
+    visitMarketplaceCta: (marketplaceName: string) => string;
+    /** "Price checked {relative time}" — from the listing's real `last_seen_at`, never fabricated. */
+    freshnessLabel: (timeAgo: string) => string;
+    relatedProductsHeading: string;
   };
 
   categoryPage: {
@@ -274,6 +283,8 @@ export interface Dictionary {
     metaTitleSuffix: string;
     metaDescription: (categoryName: string, siteName: string) => string;
     emptyDeals: string;
+    /** Internal-linking cross-navigation to other category pages (SEO/organic-discovery readiness task, section 6/9). */
+    relatedCategoriesHeading: string;
   };
 
   marketplacePage: {

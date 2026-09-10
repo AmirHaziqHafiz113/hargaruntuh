@@ -20,7 +20,31 @@ const WEB_CRAWL_SOURCE = {
   last_scheduled_at: null,
 };
 
-function mockTables(config: { discoveredPages: Array<{ data_source_id: string; last_checked_at: string | null }> }) {
+interface DiscoveredPageRow {
+  data_source_id: string;
+  page_type: string;
+  discovery_status: string;
+  last_checked_at: string | null;
+  last_discovered_at: string;
+}
+
+interface DiscoveryFailureEventRow {
+  source_id: string | null;
+  occurred_at: string;
+}
+
+function watchTargetRow(overrides: Partial<DiscoveredPageRow> = {}): DiscoveredPageRow {
+  return {
+    data_source_id: "source-1",
+    page_type: "sale",
+    discovery_status: "discovered",
+    last_checked_at: null,
+    last_discovered_at: "2026-01-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function mockTables(config: { discoveredPages: DiscoveredPageRow[]; discoveryFailureEvents?: DiscoveryFailureEventRow[] }) {
   fromSpy.mockImplementation((table: string) => {
     if (table === "data_sources") {
       return {
@@ -43,9 +67,15 @@ function mockTables(config: { discoveredPages: Array<{ data_source_id: string; l
 
     if (table === "discovered_pages") {
       return {
+        select: () => Promise.resolve({ data: config.discoveredPages, error: null }),
+      };
+    }
+
+    if (table === "operational_events") {
+      return {
         select: () => ({
           eq: () => ({
-            eq: () => Promise.resolve({ data: config.discoveredPages, error: null }),
+            not: () => Promise.resolve({ data: config.discoveryFailureEvents ?? [], error: null }),
           }),
         }),
       };
@@ -63,9 +93,9 @@ describe("getAdminSources — dealPageCount / lastWatchCheckedAt (Step 0 Part 5/
   it("counts current watch targets and picks the most recent last_checked_at", async () => {
     mockTables({
       discoveredPages: [
-        { data_source_id: "source-1", last_checked_at: "2026-01-01T00:00:00.000Z" },
-        { data_source_id: "source-1", last_checked_at: "2026-01-02T00:00:00.000Z" },
-        { data_source_id: "source-1", last_checked_at: null },
+        watchTargetRow({ last_checked_at: "2026-01-01T00:00:00.000Z" }),
+        watchTargetRow({ last_checked_at: "2026-01-02T00:00:00.000Z" }),
+        watchTargetRow({ last_checked_at: null }),
       ],
     });
 
@@ -87,6 +117,7 @@ describe("getAdminSources — dealPageCount / lastWatchCheckedAt (Step 0 Part 5/
     if (result.status === "ok") {
       expect(result.sources[0].dealPageCount).toBe(0);
       expect(result.sources[0].lastWatchCheckedAt).toBeNull();
+      expect(result.sources[0].hasDiscoveryActivity).toBe(false);
     }
   });
 
@@ -106,7 +137,7 @@ describe("getAdminSources — dealPageCount / lastWatchCheckedAt (Step 0 Part 5/
       }
 
       if (table === "discovered_pages") {
-        return { select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) };
+        return { select: () => Promise.resolve({ data: null, error: { message: "boom" } }) };
       }
 
       throw new Error(`unexpected table: ${table}`);
@@ -117,6 +148,54 @@ describe("getAdminSources — dealPageCount / lastWatchCheckedAt (Step 0 Part 5/
     expect(result.status).toBe("ok");
     if (result.status === "ok") {
       expect(result.sources[0].dealPageCount).toBe(0);
+    }
+  });
+});
+
+describe("getAdminSources — hasDiscoveryActivity / lastAnyActivityAt (Scan Now 'Needs Attention' fix)", () => {
+  it("D: a source with non-sale discovered_pages rows (a scan ran, found pages, but none qualified as deal hubs) has hasDiscoveryActivity=true even though dealPageCount stays 0", async () => {
+    mockTables({
+      discoveredPages: [
+        watchTargetRow({ page_type: "product", discovery_status: "discovered", last_discovered_at: "2026-01-03T00:00:00.000Z" }),
+        watchTargetRow({ page_type: "category", discovery_status: "discovered", last_discovered_at: "2026-01-04T00:00:00.000Z" }),
+      ],
+    });
+
+    const result = await getAdminSources();
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.sources[0].dealPageCount).toBe(0);
+      expect(result.sources[0].hasDiscoveryActivity).toBe(true);
+      expect(result.sources[0].lastAnyActivityAt).toBe("2026-01-04T00:00:00.000Z");
+    }
+  });
+
+  it("a genuinely never-scanned source (0 discovered_pages rows, 0 discovery-failure events) has hasDiscoveryActivity=false", async () => {
+    mockTables({ discoveredPages: [], discoveryFailureEvents: [] });
+
+    const result = await getAdminSources();
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.sources[0].hasDiscoveryActivity).toBe(false);
+      expect(result.sources[0].lastAnyActivityAt).toBeNull();
+    }
+  });
+
+  it("a source with 0 discovered_pages rows but a recorded retailer_discovery_failed event (robots.txt itself was unreachable) still has hasDiscoveryActivity=true", async () => {
+    mockTables({
+      discoveredPages: [],
+      discoveryFailureEvents: [{ source_id: "source-1", occurred_at: "2026-01-05T00:00:00.000Z" }],
+    });
+
+    const result = await getAdminSources();
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.sources[0].dealPageCount).toBe(0);
+      expect(result.sources[0].hasDiscoveryActivity).toBe(true);
+      expect(result.sources[0].lastAnyActivityAt).toBe("2026-01-05T00:00:00.000Z");
     }
   });
 });

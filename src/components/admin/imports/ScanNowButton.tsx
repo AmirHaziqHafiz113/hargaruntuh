@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 
+import { NEEDS_ATTENTION_EXPLANATION } from "@/lib/admin/imports/retailer-status";
 import { scanRetailerForDealsAction } from "@/lib/admin/retailers/scan-actions";
 import { buildScanInlineSummary } from "@/lib/admin/retailers/scan-summary";
 import { IDLE_SCAN_RETAILER_STATE } from "@/lib/admin/retailers/scan-types";
@@ -63,9 +64,15 @@ export function ScanNowButton({ sourceId, sourceName }: ScanNowButtonProps) {
         return (
           <div className="mt-1.5 max-w-56 space-y-1 text-[11px] text-ink-500">
             <p className="font-semibold text-ink-700">Scan complete</p>
+            <p>{inline.pagesDiscovered} pages discovered</p>
             <p>{inline.candidatesAnalyzed} pages analyzed</p>
-            <p className="font-semibold text-save-700">{inline.dealPagesRegistered} deal pages registered</p>
+            <p className={inline.dealPagesRegistered > 0 ? "font-semibold text-save-700" : "font-semibold text-ink-700"}>
+              {inline.dealPagesRegistered} deal pages registered
+            </p>
             {inline.candidatesDeferred > 0 ? <p>{inline.candidatesDeferred} candidates deferred to next Scan Now</p> : null}
+
+            {/* Never a silent no-op (task: "Scan Now must never silently no-op") — a scan that genuinely found nothing usable says so explicitly, right here, the moment it happens, rather than leaving the admin to infer it from an unchanged row. */}
+            {inline.dealPagesRegistered === 0 ? <p className="text-amber-700">{NEEDS_ATTENTION_EXPLANATION}</p> : null}
 
             {inline.topWatch.length > 0 ? (
               <div className="space-y-0.5">

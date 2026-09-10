@@ -2,9 +2,12 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
 import { shouldRecordAffiliateClick } from "@/lib/go/click-policy";
+import { resolveClickCountryCode } from "@/lib/go/country";
+import { classifyDeviceType, isLikelyBotUserAgent, isPrefetchRequest } from "@/lib/go/device";
 import { recordAffiliateClick } from "@/lib/go/record-click";
 import { resolveRedirectTarget } from "@/lib/go/resolve-listing";
-import { extractRefererHostname, sanitizeAnalyticsToken } from "@/lib/go/sanitize";
+import { extractRefererHostname, sanitizeAnalyticsToken, sanitizeSource } from "@/lib/go/sanitize";
+import { computeVisitorHash } from "@/lib/go/visitor-hash";
 
 /**
  * GET route handlers already default to dynamic (not statically cached) as
@@ -62,6 +65,20 @@ export async function GET(
 
   const searchParams = request.nextUrl.searchParams;
 
+  // Section 15's noise/bot handling: a bot's link-preview fetch or a
+  // browser's own speculative prefetch is a real HTTP request but NEVER a
+  // human's actual navigation — recording either would inflate click
+  // counts with non-visits. `request.method !== "GET"` is additional
+  // defense-in-depth on top of only ever exporting a GET handler here (see
+  // this file's own module doc): if a future Next.js version ever changed
+  // how HEAD-from-GET is dispatched, this still guarantees a non-GET
+  // request never gets counted as a click. NONE of this ever affects the
+  // redirect below — it only decides whether one more analytics row gets
+  // written, exactly like shouldRecordAffiliateClick() itself.
+  const userAgent = request.headers.get("user-agent");
+  const isNoise =
+    request.method !== "GET" || isPrefetchRequest(request.headers) || isLikelyBotUserAgent(userAgent);
+
   // shouldRecordAffiliateClick() is documented to never throw (fails OPEN
   // on its own errors — see click-policy.ts) and never influences the
   // redirect below, only whether ONE MORE affiliate_clicks row gets
@@ -74,23 +91,61 @@ export async function GET(
   // reasoning as recordAffiliateClick() itself: a serverless/edge runtime
   // can suspend or tear down the function the instant the response is
   // sent, which would race an un-awaited insert.
-  let shouldRecord = true;
+  let shouldRecord = !isNoise;
 
-  try {
-    shouldRecord = await shouldRecordAffiliateClick(target.listingId);
-  } catch (error) {
-    console.error("[go] click-recording policy threw unexpectedly:", error);
+  if (shouldRecord) {
+    try {
+      shouldRecord = await shouldRecordAffiliateClick(target.listingId);
+    } catch (error) {
+      console.error("[go] click-recording policy threw unexpectedly:", error);
+    }
   }
 
   if (shouldRecord) {
-    await recordAffiliateClick({
-      listingId: target.listingId,
-      marketplaceId: target.marketplaceId,
-      dealId: target.dealId,
-      placement: sanitizeAnalyticsToken(searchParams.get("placement")),
-      campaign: sanitizeAnalyticsToken(searchParams.get("campaign")),
-      referrer: extractRefererHostname(request.headers.get("referer")),
-    });
+    // src/campaign/social query-param attribution (task section 4/5): `src`
+    // is the primary parameter; `social` is accepted as an alias for it
+    // (someone hand-typing a link with ?social=threads instead of
+    // ?src=threads still gets attributed) — `src` wins when both are
+    // present. Both pass through the SAME allowlist/normalization
+    // (sanitizeSource), so a manually typed or malformed value is never
+    // trusted as-is.
+    const source = sanitizeSource(searchParams.get("src")) ?? sanitizeSource(searchParams.get("social"));
+
+    // Cloudflare's own `CF-Connecting-IP` header — set at the edge,
+    // overwritten/stripped for any client-supplied version, so it is
+    // already trustworthy to read directly (unlike `request.cf.country`,
+    // which is a Workers-API-only value the Worker itself must forward as
+    // a header — see src/lib/go/country.ts's own doc for why that one
+    // needs the extra indirection). Used ONLY as transient input to
+    // computeVisitorHash below — never stored itself, on this or any
+    // other field.
+    const clientIp = request.headers.get("cf-connecting-ip");
+    const visitorHash = await computeVisitorHash(clientIp, userAgent);
+
+    // Section 1/9's own requirement, restated at the route boundary:
+    // "if analytics recording fails: STILL REDIRECT THE USER." —
+    // recordAffiliateClick already never throws by its own contract (see
+    // record-click.ts), but this try/catch is the same defense-in-depth
+    // already applied to shouldRecordAffiliateClick above: a future change
+    // to recordAffiliateClick that broke that contract must never be able
+    // to turn a real shopping click into a broken redirect.
+    try {
+      await recordAffiliateClick({
+        listingId: target.listingId,
+        marketplaceId: target.marketplaceId,
+        dealId: target.dealId,
+        productId: target.productId,
+        placement: sanitizeAnalyticsToken(searchParams.get("placement")),
+        campaign: sanitizeAnalyticsToken(searchParams.get("campaign")),
+        referrer: extractRefererHostname(request.headers.get("referer")),
+        source,
+        deviceType: classifyDeviceType(userAgent),
+        countryCode: resolveClickCountryCode(request.headers),
+        visitorHash,
+      });
+    } catch (error) {
+      console.error("[go] click recording threw unexpectedly:", error);
+    }
   }
 
   // Temporary, not permanent: the destination is live marketplace/affiliate

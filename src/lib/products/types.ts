@@ -100,6 +100,8 @@ export interface PublicProductListing {
   rating: number | null;
   reviewCount: number | null;
   stockStatus: string | null;
+  /** `listings.last_seen_at` — when this listing's price/stock was last actually re-checked by ingestion. Used for the product page's "freshness" wording (task: "SEO and organic-discovery readiness" section 7) — never fabricated, always the real, already-stored timestamp. */
+  lastSeenAt: string;
   /** Null when this listing has no currently active deal. */
   activeDeal: PublicProductActiveDeal | null;
 }

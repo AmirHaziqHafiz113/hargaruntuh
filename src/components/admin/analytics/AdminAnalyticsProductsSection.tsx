@@ -108,6 +108,7 @@ export function AdminAnalyticsProductsSection({ result, filters, searchParams }:
                   <th scope="col" className="py-2 pr-4 font-medium">Marketplace</th>
                   <th scope="col" className="py-2 pr-4 text-right font-medium">Price</th>
                   <th scope="col" className="py-2 pr-4 text-right font-medium">Clicks</th>
+                  <th scope="col" className="py-2 pr-4 text-right font-medium">Unique Clicks</th>
                   <th scope="col" className="py-2 font-medium">Most Recent Click</th>
                 </tr>
               </thead>
@@ -135,6 +136,7 @@ export function AdminAnalyticsProductsSection({ result, filters, searchParams }:
                     </td>
                     <td className="py-2.5 pr-4 text-right tabular-nums text-ink-900">{formatPrice(product.currentPrice)}</td>
                     <td className="py-2.5 pr-4 text-right font-semibold tabular-nums text-ink-900">{product.clicks}</td>
+                    <td className="py-2.5 pr-4 text-right tabular-nums text-ink-500">{product.uniqueClicks}</td>
                     <td className="py-2.5 text-xs text-ink-500">{formatDateTime(product.latestClickAt)}</td>
                   </tr>
                 ))}

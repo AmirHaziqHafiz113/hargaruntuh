@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
 
 import { AdminAnalyticsBreakdownList } from "@/components/admin/analytics/AdminAnalyticsBreakdownList";
+import { AdminAnalyticsDailySeriesTable } from "@/components/admin/analytics/AdminAnalyticsDailySeriesTable";
 import { AdminAnalyticsDealsSection } from "@/components/admin/analytics/AdminAnalyticsDealsSection";
 import { AdminAnalyticsFilterBar } from "@/components/admin/analytics/AdminAnalyticsFilterBar";
 import { AdminAnalyticsProductsSection } from "@/components/admin/analytics/AdminAnalyticsProductsSection";
 import { AdminAnalyticsRecentClicksSection } from "@/components/admin/analytics/AdminAnalyticsRecentClicksSection";
+import { AdminAnalyticsSocialCampaignsSection } from "@/components/admin/analytics/AdminAnalyticsSocialCampaignsSection";
 import { AdminAnalyticsTrendChart } from "@/components/admin/analytics/AdminAnalyticsTrendChart";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { granularityForPreset } from "@/lib/admin/analytics/date-range";
@@ -67,8 +69,11 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
         title="Click Summary"
         metrics={[
           { label: "Today (MYT)", metric: data.summary.clicksToday },
+          { label: "Today — Unique", metric: data.summary.uniqueClicksToday },
           { label: "Last 7 Days", metric: data.summary.clicksLast7Days },
+          { label: "Last 7 Days — Unique", metric: data.summary.uniqueClicksLast7Days },
           { label: "Last 30 Days", metric: data.summary.clicksLast30Days },
+          { label: "Last 30 Days — Unique", metric: data.summary.uniqueClicksLast30Days },
           {
             label: "Unique Listings (selected range)",
             metric: data.summary.uniqueClickedListings,
@@ -116,6 +121,15 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
         )}
       </div>
 
+      <div className="rounded-xl border border-line bg-surface p-4">
+        <h2 className="mb-3 text-sm font-semibold text-ink-900">Daily Clicks — Last 30 Days</h2>
+        {data.dailySeries.status === "ok" ? (
+          <AdminAnalyticsDailySeriesTable days={data.dailySeries.days} />
+        ) : (
+          <p className="text-sm text-ink-500">Unavailable right now.</p>
+        )}
+      </div>
+
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-xl border border-line bg-surface p-4">
           <h2 className="mb-3 text-sm font-semibold text-ink-900">By Marketplace</h2>
@@ -124,6 +138,7 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
               entries={data.marketplaceBreakdown.entries.map((entry) => ({
                 label: entry.marketplaceName,
                 clicks: entry.clicks,
+                uniqueClicks: entry.uniqueClicks,
                 percentage: entry.percentage,
               }))}
               emptyMessage="No clicks recorded for this range."
@@ -140,6 +155,7 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
               entries={data.placementBreakdown.entries.map((entry) => ({
                 label: entry.label ?? "Unattributed",
                 clicks: entry.clicks,
+                uniqueClicks: entry.uniqueClicks,
                 percentage: entry.percentage,
               }))}
               emptyMessage="No clicks recorded for this range."
@@ -156,6 +172,7 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
               entries={data.campaignBreakdown.entries.map((entry) => ({
                 label: entry.label ?? "Unattributed",
                 clicks: entry.clicks,
+                uniqueClicks: entry.uniqueClicks,
                 percentage: entry.percentage,
               }))}
               emptyMessage="No clicks recorded for this range."
@@ -165,6 +182,44 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
           )}
         </div>
       </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl border border-line bg-surface p-4">
+          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Source</h2>
+          {data.sourceBreakdown.status === "ok" ? (
+            <AdminAnalyticsBreakdownList
+              entries={data.sourceBreakdown.entries.map((entry) => ({
+                label: entry.label ?? "Unattributed",
+                clicks: entry.clicks,
+                uniqueClicks: entry.uniqueClicks,
+                percentage: entry.percentage,
+              }))}
+              emptyMessage="No clicks recorded for this range."
+            />
+          ) : (
+            <p className="text-sm text-ink-500">Unavailable right now.</p>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-line bg-surface p-4">
+          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Category</h2>
+          {data.categoryBreakdown.status === "ok" ? (
+            <AdminAnalyticsBreakdownList
+              entries={data.categoryBreakdown.entries.map((entry) => ({
+                label: entry.categoryName,
+                clicks: entry.clicks,
+                uniqueClicks: entry.uniqueClicks,
+                percentage: entry.percentage,
+              }))}
+              emptyMessage="No clicks recorded for this range."
+            />
+          ) : (
+            <p className="text-sm text-ink-500">Unavailable right now.</p>
+          )}
+        </div>
+      </div>
+
+      <AdminAnalyticsSocialCampaignsSection result={data.socialCampaigns} />
 
       <AdminAnalyticsProductsSection result={data.products} filters={productFilters} searchParams={rawSearchParams} />
 

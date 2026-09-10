@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildDailyClickSeries,
   buildTrendBuckets,
   granularityForPreset,
   resolveAnalyticsDateRange,
@@ -164,5 +165,59 @@ describe("buildTrendBuckets", () => {
     const buckets = buildTrendBuckets([], range, "hour");
 
     expect(buckets.length).toBeLessThanOrEqual(800);
+  });
+});
+
+describe("buildDailyClickSeries (L/M: today/7d/30d totals and unique-click counts)", () => {
+  it("L: produces exactly `days` entries, oldest first, gap-free (a day with no clicks is a real 0)", () => {
+    const now = new Date("2026-09-09T12:00:00.000Z");
+    const series = buildDailyClickSeries([], 30, now);
+
+    expect(series).toHaveLength(30);
+    expect(series[0].totalClicks).toBe(0);
+    expect(series[29].totalClicks).toBe(0);
+    expect(series[29].date).toBe("2026-09-09");
+  });
+
+  it("L: counts total clicks per MYT calendar day", () => {
+    const now = new Date("2026-09-09T12:00:00.000Z");
+    const records = [
+      { clickedAt: "2026-09-09T02:00:00.000Z", visitorHash: null }, // 10am MYT on 09-09
+      { clickedAt: "2026-09-08T20:00:00.000Z", visitorHash: null }, // 4am MYT on 09-09 (crosses UTC day boundary)
+      { clickedAt: "2026-09-07T10:00:00.000Z", visitorHash: null }, // 6pm MYT on 09-07
+    ];
+
+    const series = buildDailyClickSeries(records, 30, now);
+    const sep09 = series.find((entry) => entry.date === "2026-09-09");
+    const sep07 = series.find((entry) => entry.date === "2026-09-07");
+
+    expect(sep09?.totalClicks).toBe(2);
+    expect(sep07?.totalClicks).toBe(1);
+  });
+
+  it("M: counts distinct visitor hashes per day — never merged across days, never counting a null hash", () => {
+    const now = new Date("2026-09-09T12:00:00.000Z");
+    const records = [
+      { clickedAt: "2026-09-09T02:00:00.000Z", visitorHash: "h1" },
+      { clickedAt: "2026-09-09T03:00:00.000Z", visitorHash: "h1" },
+      { clickedAt: "2026-09-09T04:00:00.000Z", visitorHash: "h2" },
+      { clickedAt: "2026-09-09T05:00:00.000Z", visitorHash: null },
+      { clickedAt: "2026-09-08T10:00:00.000Z", visitorHash: "h1" }, // a different day — different hash value in practice, but even reusing "h1" here it must not merge into 09-09's count
+    ];
+
+    const series = buildDailyClickSeries(records, 30, now);
+    const sep09 = series.find((entry) => entry.date === "2026-09-09");
+    const sep08 = series.find((entry) => entry.date === "2026-09-08");
+
+    expect(sep09?.totalClicks).toBe(4);
+    expect(sep09?.uniqueClicks).toBe(2);
+    expect(sep08?.uniqueClicks).toBe(1);
+  });
+
+  it("ignores a record outside the requested window", () => {
+    const now = new Date("2026-09-09T12:00:00.000Z");
+    const series = buildDailyClickSeries([{ clickedAt: "2020-01-01T00:00:00.000Z", visitorHash: "h1" }], 7, now);
+
+    expect(series.reduce((sum, entry) => sum + entry.totalClicks, 0)).toBe(0);
   });
 });

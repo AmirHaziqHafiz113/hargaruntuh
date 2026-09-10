@@ -212,6 +212,10 @@ export interface AdminSourceRow {
   dealPageCount: number;
   /** Most recent last_checked_at among this source's current watch targets — null if never checked (or non-web-crawl). Drives "Last checked: age". */
   lastWatchCheckedAt: string | null;
+  /** True when a scan has ever actually run for this source (any discovered_pages row of any page_type, or a recorded discovery failure) — see retailer-status.ts's own "Needs Attention" doc. False for a genuinely never-scanned source. */
+  hasDiscoveryActivity: boolean;
+  /** The most recent activity of ANY kind (a discovered page of any type, or a discovery-failure event) — broader than lastWatchCheckedAt, so "Last Checked" can show a real age instead of a perpetual "Never" for a retailer whose scans keep finding nothing sale-worthy. */
+  lastAnyActivityAt: string | null;
   /**
    * Read-only scheduling visibility (supabase/migrations/0010_source_scheduling.sql).
    * No edit/enable controls exist yet — see the module doc on

@@ -53,3 +53,56 @@ describe("recordAffiliateClick — never throws (task item 14, 'redirect continu
     expect(insertSpy).toHaveBeenCalledWith(expect.objectContaining({ deal_id: null }));
   });
 });
+
+describe("recordAffiliateClick — new attribution/analytics fields (0027_affiliate_click_analytics.sql)", () => {
+  it("A/G: records product_id, source, device_type, country_code, and visitor_hash when supplied", async () => {
+    insertSpy.mockResolvedValue({ error: null });
+
+    await recordAffiliateClick({
+      ...INPUT,
+      productId: "product-1",
+      source: "x",
+      deviceType: "mobile",
+      countryCode: "MY",
+      visitorHash: "abc123",
+    });
+
+    expect(insertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        product_id: "product-1",
+        source: "x",
+        device_type: "mobile",
+        country_code: "MY",
+        visitor_hash: "abc123",
+      })
+    );
+  });
+
+  it("defaults every new field to null when omitted — every EXISTING caller continues to work unchanged", async () => {
+    insertSpy.mockResolvedValue({ error: null });
+
+    await recordAffiliateClick(INPUT);
+
+    expect(insertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        product_id: null,
+        source: null,
+        device_type: null,
+        country_code: null,
+        visitor_hash: null,
+      })
+    );
+  });
+
+  it("D: never receives or writes a raw IP address — no field on the insert payload could ever carry one (structural check on this module's own insert call)", async () => {
+    insertSpy.mockResolvedValue({ error: null });
+
+    await recordAffiliateClick({ ...INPUT, visitorHash: "abc123" });
+
+    const payload = insertSpy.mock.calls[0][0] as Record<string, unknown>;
+
+    expect(Object.keys(payload)).not.toContain("ip");
+    expect(Object.keys(payload)).not.toContain("ip_address");
+    expect(Object.values(payload)).not.toContain("203.0.113.42");
+  });
+});

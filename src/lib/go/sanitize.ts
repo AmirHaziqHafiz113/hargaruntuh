@@ -45,6 +45,45 @@ export function extractRefererHostname(referer: string | null): string | null {
   }
 }
 
+/**
+ * G/H: the recommended source allow-list (task section 4). "other" is a
+ * genuine, storable value — distinct from `null` ("no source parameter was
+ * given at all").
+ */
+export const ALLOWED_CLICK_SOURCES = ["x", "threads", "facebook", "google", "direct", "email", "other"] as const;
+export type AllowedClickSource = (typeof ALLOWED_CLICK_SOURCES)[number];
+
+const ALLOWED_CLICK_SOURCE_SET: ReadonlySet<string> = new Set(ALLOWED_CLICK_SOURCES);
+const MAX_SOURCE_LENGTH = 100;
+
+/**
+ * H: normalizes a raw `src`/`social` query parameter against
+ * ALLOWED_CLICK_SOURCES. Missing/empty -> null ("no attribution given" —
+ * distinct from an explicit but unrecognized value). Present but not on
+ * the allowlist -> "other" (a genuine, deliberate attribution, just not
+ * one of the named channels) UNLESS the raw value is implausibly long
+ * (`MAX_SOURCE_LENGTH`), which is treated as garbage/abuse input and
+ * discarded entirely (null) rather than dignified with "other" — the "do
+ * not allow arbitrary giant strings" requirement.
+ */
+export function sanitizeSource(raw: string | null): AllowedClickSource | null {
+  if (raw === null) {
+    return null;
+  }
+
+  const trimmed = raw.trim().toLowerCase();
+
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  if (trimmed.length > MAX_SOURCE_LENGTH) {
+    return null;
+  }
+
+  return ALLOWED_CLICK_SOURCE_SET.has(trimmed) ? (trimmed as AllowedClickSource) : "other";
+}
+
 const ALLOWED_REDIRECT_PROTOCOLS = new Set(["http:", "https:"]);
 
 /**

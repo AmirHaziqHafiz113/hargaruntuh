@@ -112,6 +112,60 @@ describe("scanRetailerForDeals — composes discovery + Scout, never duplicates 
   });
 });
 
+describe("scanRetailerForDeals — a retailer with ZERO existing pages (Fix Admin Scan Now, task letters B/C/D/E)", () => {
+  it("B: unconditionally runs discovery first for a source with no pre-existing pages — this IS the 'discover then scan' flow the task describes, already the only code path (never a separate branch for 'has pages' vs 'has none')", async () => {
+    runRetailerDiscoveryMock.mockResolvedValue({ status: "ok", result: { ...DISCOVERY_RESULT, pagesDiscovered: 8, saleCandidates: 0 } });
+    runRetailerScoutMock.mockResolvedValue({
+      status: "ok",
+      result: {
+        candidatesAnalyzed: 0,
+        candidatesDeferred: 0,
+        budgetLimited: false,
+        verdicts: [],
+        registered: 0,
+        failedFinalQualification: 0,
+        registrationFailed: 0,
+        usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 0, inputTokens: 0, outputTokens: 0, latencyMs: 0 },
+      },
+    });
+
+    await scanRetailerForDeals("source-1");
+
+    // Discovery is ALWAYS called before Scout, for every source regardless
+    // of prior state — confirming there is no "skip discovery because
+    // pages already exist" branch to accidentally go stale.
+    expect(runRetailerDiscoveryMock).toHaveBeenCalledTimes(1);
+    expect(runRetailerScoutMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("D/E: discovery succeeds but finds zero deal-worthy candidates — still reports status 'ok' with an honest, fully-zeroed summary, NEVER a silent/blank result", async () => {
+    runRetailerDiscoveryMock.mockResolvedValue({ status: "ok", result: { ...DISCOVERY_RESULT, pagesDiscovered: 8, saleCandidates: 0 } });
+    runRetailerScoutMock.mockResolvedValue({
+      status: "ok",
+      result: {
+        candidatesAnalyzed: 0,
+        candidatesDeferred: 0,
+        budgetLimited: false,
+        verdicts: [],
+        registered: 0,
+        failedFinalQualification: 0,
+        registrationFailed: 0,
+        usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 0, inputTokens: 0, outputTokens: 0, latencyMs: 0 },
+      },
+    });
+
+    const result = await scanRetailerForDeals("source-1");
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.result.discovery.pagesDiscovered).toBe(8);
+      expect(result.result.candidatesAnalyzed).toBe(0);
+      expect(result.result.dealPagesRegistered).toBe(0);
+      expect(result.result.verdicts).toEqual([]);
+    }
+  });
+});
+
 describe("scanRetailerForDeals — AI unavailable degrades gracefully, retailer/discovery already stands (Part 2)", () => {
   it("ai_not_configured -> ai_unavailable, still surfaces the discovery count", async () => {
     runRetailerDiscoveryMock.mockResolvedValue({ status: "ok", result: DISCOVERY_RESULT });

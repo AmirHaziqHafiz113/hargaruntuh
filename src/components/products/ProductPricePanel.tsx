@@ -87,7 +87,14 @@ export function ProductPricePanel({
             {d.dealScoreLabel} {activeDeal.score.toFixed(2)}
           </p>
         </div>
-      ) : null}
+      ) : (
+        // Expired/no-current-deal handling (SEO/organic-discovery readiness
+        // task, section 8): the listing itself is still active (a real
+        // seller, a real current price — see the CTA/price above), just
+        // without a currently qualifying deal. Explicit, never silent, and
+        // never implies the price shown carries a discount it doesn't.
+        <p className="mt-2 text-sm text-ink-500">{d.noActiveDealNotice}</p>
+      )}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <Badge tone={badgeToneClass[priceLabel.tone]}>{priceLabel.text}</Badge>

@@ -59,3 +59,30 @@ describe("sitemap — marketplace entries use the public slug, never a database 
     expect(entries.map((entry) => entry.url)).not.toContain("https://cheapskit.com/marketplace/other");
   });
 });
+
+describe("sitemap — static informational/legal pages (SEO/organic-discovery readiness task, section 2)", () => {
+  it("includes about, contact, terms, privacy, and affiliate-disclosure", async () => {
+    const entries = await sitemap();
+    const urls = entries.map((entry) => entry.url);
+
+    expect(urls).toContain("https://cheapskit.com/about");
+    expect(urls).toContain("https://cheapskit.com/contact");
+    expect(urls).toContain("https://cheapskit.com/terms");
+    expect(urls).toContain("https://cheapskit.com/privacy");
+    expect(urls).toContain("https://cheapskit.com/affiliate-disclosure");
+  });
+});
+
+describe("sitemap — never includes non-canonical/low-value URLs (SEO/organic-discovery readiness task, section 2)", () => {
+  it("never includes /admin, /go, /search, or a query-string variant of any listing page", async () => {
+    const entries = await sitemap();
+    const urls = entries.map((entry) => entry.url);
+
+    for (const url of urls) {
+      expect(url).not.toContain("/admin");
+      expect(url).not.toContain("/go/");
+      expect(url).not.toContain("/search");
+      expect(url).not.toContain("?");
+    }
+  });
+});

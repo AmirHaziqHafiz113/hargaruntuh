@@ -237,6 +237,11 @@ export const ms: Dictionary = {
     marketComparisonSourcePrice: "Harga",
     marketComparisonSourceObserved: "Diperhatikan",
     marketComparisonViewSource: "Lihat sumber",
+    breadcrumbHome: "Laman Utama",
+    noActiveDealNotice: "Tiada tawaran aktif untuk produk ini buat masa ini — memaparkan harga semasa disenaraikan.",
+    visitMarketplaceCta: (marketplaceName) => `Lagi di ${marketplaceName}`,
+    freshnessLabel: (timeAgo) => `Harga disemak ${timeAgo}`,
+    relatedProductsHeading: "Anda Mungkin Suka",
   },
 
   categoryPage: {
@@ -245,6 +250,7 @@ export const ms: Dictionary = {
     metaDescription: (categoryName, siteName) =>
       `Cari tawaran dan penurunan harga terkini untuk ${categoryName}, dikesan daripada harga sebenar oleh ${siteName}.`,
     emptyDeals: "Belum ada tawaran aktif dalam kategori ini.",
+    relatedCategoriesHeading: "Terokai Kategori Lain",
   },
 
   marketplacePage: {
@@ -384,10 +390,10 @@ export const ms: Dictionary = {
       { heading: "2. Data Peribadi Yang Sebenarnya Kami Kumpul", body: "Laman awam Cheapskit tidak memerlukan anda mencipta akaun untuk melayari tawaran. Data peribadi utama yang kami kumpul terus daripada anda ialah alamat e-mel yang anda berikan semasa menyediakan makluman harga. Kami tidak pada masa ini mengumpul nama, nombor telefon, atau alamat fizikal anda melalui laman awam." },
       { heading: "3. Data Akaun dan Pentadbiran", body: "Laman awam Cheapskit tidak menawarkan akaun pelawat. Akses pentadbiran dalaman yang digunakan untuk mengendalikan Cheapskit disahkan secara berasingan dan bukan data peribadi tentang anda sebagai pelawat." },
       { heading: "4. Data E-mel dan Makluman Harga", body: "Apabila anda meminta makluman harga, kami menyimpan alamat e-mel yang anda berikan bersama produk dan harga sasaran yang anda minta dimaklumkan, supaya kami boleh menghantar pemberitahuan tersebut dan membenarkan anda mengesahkan atau berhenti melanggan." },
-      { heading: "5. Alamat IP, Peranti dan Maklumat Log", body: "Seperti kebanyakan laman web, infrastruktur yang menyajikan Cheapskit (termasuk pembekal hosting/CDN kami) mungkin memproses maklumat teknikal seperti alamat IP, jenis pelayar, dan log permintaan sebagai sebahagian biasa daripada menyajikan halaman web dan mengekalkan keselamatan." },
+      { heading: "5. Alamat IP, Peranti dan Maklumat Log", body: "Seperti kebanyakan laman web, infrastruktur yang menyajikan Cheapskit (termasuk pembekal hosting/CDN kami) mungkin memproses maklumat teknikal seperti alamat IP, jenis pelayar, dan log permintaan sebagai sebahagian biasa daripada menyajikan halaman web dan mengekalkan keselamatan. Apabila Cheapskit sendiri mengukur klik pautan gabungan (lihat Seksyen 7), alamat IP anda mungkin diproses secara sementara, bersama maklumat peranti/ejen-pengguna pelayar anda, untuk menghasilkan cincangan (hash) yang tidak boleh diterbalikkan dan berjangka pendek, digunakan hanya untuk menganggarkan bilangan klik daripada pelawat berbeza — alamat IP mentah tersebut tidak disimpan oleh Cheapskit bagi tujuan ini, dan cincangan itu sendiri berputar setiap hari supaya ia tidak boleh digunakan untuk membina profil kekal tentang anda merentasi hari." },
       { heading: "6. Kuki dan Storan Tempatan", body: "Cheapskit menggunakan storan pelayar fungsian — seperti mengingati bahasa pilihan anda — yang diperlukan untuk laman ini berfungsi sebagaimana yang dimaksudkan." },
-      { heading: "7. Maklumat Klik dan Rujukan Gabungan", body: "Apabila anda mengklik pautan gabungan di Cheapskit, pengalihan kami menghantar pengecam rujukan/penjejakan kepada peruncit atau rangkaian gabungan destinasi supaya pembelian yang terhasil dapat dikaitkan dengan Cheapskit untuk tujuan komisen." },
-      { heading: "8. Analitik", body: "Jika dan di mana Cheapskit menggunakan analitik laman web, ia digunakan hanya untuk memahami trafik dan penggunaan ciri secara keseluruhan, bagi membantu kami menambah baik Perkhidmatan — bukan untuk membina profil pengiklanan individu tentang anda untuk dijual kepada pihak ketiga." },
+      { heading: "7. Maklumat Klik dan Rujukan Gabungan", body: "Apabila anda mengklik pautan gabungan di Cheapskit, pengalihan kami menghantar pengecam rujukan/penjejakan kepada peruncit atau rangkaian gabungan destinasi supaya pembelian yang terhasil dapat dikaitkan dengan Cheapskit untuk tujuan komisen. Pengalihan Cheapskit sendiri turut merekodkan, bagi klik itu sendiri, produk/penyenaraian yang diklik, bila, dan — jika tersedia — konteks peringkat tinggi seperti sumber trafik anggaran (contohnya platform sosial), domain laman web rujukan, jenis peranti kasar (mudah alih/tablet/desktop), negara anda (jika pembekal hosting kami menyediakannya), dan cincangan pelawat berjangka pendek yang tidak boleh diterbalikkan seperti dihuraikan dalam Seksyen 5, digunakan hanya untuk menganggarkan bilangan klik daripada pelawat berbeza. Kami tidak menyimpan lokasi tepat anda atau alamat IP mentah anda bagi tujuan ini." },
+      { heading: "8. Analitik", body: "Jika dan di mana Cheapskit menggunakan analitik laman web, ia digunakan hanya untuk memahami trafik dan penggunaan ciri secara keseluruhan, bagi membantu kami menambah baik Perkhidmatan — bukan untuk membina profil pengiklanan individu tentang anda untuk dijual kepada pihak ketiga. Ini termasuk analitik klik gabungan yang diterangkan dalam Seksyen 7, yang menganggarkan klik unik menggunakan cincangan berjangka pendek yang tidak boleh diterbalikkan dan bukan pengecam pelawat kekal atau kuki — kami tidak mendakwa ini menjadikan pelawat sepenuhnya tanpa nama, hanya bahawa kami tidak menyimpan alamat IP mentah atau pengecam kekal merentasi hari bagi tujuan ini." },
       { heading: "9. Sebab Kami Memproses Maklumat Anda", body: "Kami memproses data peribadi terhad yang diterangkan di atas untuk mengendalikan ciri makluman harga yang anda minta, memastikan Cheapskit selamat dan boleh dipercayai, memahami penggunaan keseluruhan, dan mengaitkan pembelian gabungan supaya komisen gabungan kami berfungsi dengan betul." },
       { heading: "10. Cara Kami Memperoleh Maklumat dan Persetujuan", body: "Kami memperoleh alamat e-mel anda terus daripada anda apabila anda memilih untuk menyediakan makluman harga, iaitu tindakan sukarela di pihak anda." },
       { heading: "11. Pembekal Perkhidmatan Yang Kami Gunakan", body: "Cheapskit bergantung kepada infrastruktur dan pembekal perkhidmatan pihak ketiga untuk beroperasi — contohnya, hosting pangkalan data/backend dan penghantaran e-mel untuk makluman harga." },

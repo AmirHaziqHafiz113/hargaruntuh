@@ -129,6 +129,7 @@ export function AdminAnalyticsDealsSection({ result, filters, searchParams }: Ad
                   <th scope="col" className="py-2 pr-4 font-medium">Status</th>
                   <th scope="col" className="py-2 pr-4 text-right font-medium">Score</th>
                   <th scope="col" className="py-2 pr-4 text-right font-medium">Clicks</th>
+                  <th scope="col" className="py-2 pr-4 text-right font-medium">Unique Clicks</th>
                   <th scope="col" className="py-2 font-medium">Most Recent Click</th>
                 </tr>
               </thead>
@@ -154,6 +155,7 @@ export function AdminAnalyticsDealsSection({ result, filters, searchParams }: Ad
                     <td className="py-2.5 pr-4 text-ink-700">{STATUS_LABELS[deal.status as AdminAnalyticsDealStatusFilter] ?? deal.status}</td>
                     <td className="py-2.5 pr-4 text-right tabular-nums text-ink-700">{deal.score.toFixed(2)}</td>
                     <td className="py-2.5 pr-4 text-right font-semibold tabular-nums text-ink-900">{deal.clicks}</td>
+                    <td className="py-2.5 pr-4 text-right tabular-nums text-ink-500">{deal.uniqueClicks}</td>
                     <td className="py-2.5 text-xs text-ink-500">{formatDateTime(deal.latestClickAt)}</td>
                   </tr>
                 ))}

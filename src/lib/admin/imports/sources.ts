@@ -180,29 +180,54 @@ async function loadWebCrawlRootUrls(): Promise<Map<string, string>> {
 interface WebCrawlWatchSummary {
   dealPageCount: number;
   lastWatchCheckedAt: string | null;
+  /** True when a scan has ever actually run for this source — see retailer-status.ts's own "Needs Attention" doc for why this is a DIFFERENT, broader signal than dealPageCount > 0. */
+  hasDiscoveryActivity: boolean;
+  /** The most recent activity of ANY kind for this source — a discovered page (any page_type) or a recorded discovery failure — used to show a real "Last Checked" age instead of a perpetual "Never" for a retailer whose scans keep finding nothing sale-worthy. Falls back to lastWatchCheckedAt's own value when no broader signal exists. */
+  lastAnyActivityAt: string | null;
 }
 
 interface RawWatchTargetRow {
   data_source_id: string;
+  page_type: string;
+  discovery_status: string;
   last_checked_at: string | null;
+  last_discovered_at: string;
+}
+
+interface RawDiscoveryFailureEventRow {
+  source_id: string | null;
+  occurred_at: string;
+}
+
+function laterOf(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+
+  return a > b ? a : b;
 }
 
 /**
- * Step 0 Part 5/18: how many CURRENT watch targets (`page_type='sale'`,
- * `discovery_status='discovered'`) each web-crawl source has, plus the
- * most recent `last_checked_at` among them — the two facts the normal
- * Sources row's "Deal pages: N" / "Last checked: age" columns and the
- * derived Watching/No Deal Pages status (retailer-status.ts) need. One
- * bounded query across every web-crawl source, grouped in JS — same
- * "two queries total, never N+1" convention as loadRunSummariesByDataSourceId.
+ * Step 0 Part 5/18 + the Scan Now "Needs Attention" fix: how many CURRENT
+ * watch targets (`page_type='sale'`, `discovery_status='discovered'`) each
+ * web-crawl source has, plus the most recent `last_checked_at` among them
+ * (`lastWatchCheckedAt`) — AND, separately, whether a scan has EVER
+ * actually run for this source at all (`hasDiscoveryActivity`) and the most
+ * recent activity of any kind (`lastAnyActivityAt`) — see
+ * retailer-status.ts's own doc for why these are necessary, distinct
+ * signals. Reads EVERY `discovered_pages` row (not just sale/discovered
+ * ones) in one query, grouped in JS, plus one further query over
+ * `retailer_discovery_failed` operational events for the true
+ * zero-discovered-pages case (e.g. robots.txt itself was unreachable, so
+ * discovery never even got a page to classify) — still bounded, still no
+ * N+1, same convention as loadRunSummariesByDataSourceId.
  */
 async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSummary>> {
+  const result = new Map<string, WebCrawlWatchSummary>();
+
   try {
     const { data, error } = await supabaseAdmin
       .from("discovered_pages")
-      .select("data_source_id, last_checked_at")
-      .eq("page_type", "sale")
-      .eq("discovery_status", "discovered");
+      .select("data_source_id, page_type, discovery_status, last_checked_at, last_discovered_at");
 
     if (error) {
       console.error("[admin-sources] web-crawl watch-summary query failed:", error.message);
@@ -211,29 +236,86 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
     }
 
     const rows = (data ?? []) as unknown as RawWatchTargetRow[];
-    const result = new Map<string, WebCrawlWatchSummary>();
 
     for (const row of rows) {
+      const isWatchTarget = row.page_type === "sale" && row.discovery_status === "discovered";
       const existing = result.get(row.data_source_id);
+      const rowActivityAt = laterOf(row.last_checked_at, row.last_discovered_at);
 
       if (!existing) {
-        result.set(row.data_source_id, { dealPageCount: 1, lastWatchCheckedAt: row.last_checked_at });
+        result.set(row.data_source_id, {
+          dealPageCount: isWatchTarget ? 1 : 0,
+          lastWatchCheckedAt: isWatchTarget ? row.last_checked_at : null,
+          hasDiscoveryActivity: true,
+          lastAnyActivityAt: rowActivityAt,
+        });
         continue;
       }
 
-      existing.dealPageCount += 1;
+      existing.hasDiscoveryActivity = true;
+      existing.lastAnyActivityAt = laterOf(existing.lastAnyActivityAt, rowActivityAt);
 
-      if (row.last_checked_at && (!existing.lastWatchCheckedAt || row.last_checked_at > existing.lastWatchCheckedAt)) {
-        existing.lastWatchCheckedAt = row.last_checked_at;
+      if (isWatchTarget) {
+        existing.dealPageCount += 1;
+
+        if (row.last_checked_at && (!existing.lastWatchCheckedAt || row.last_checked_at > existing.lastWatchCheckedAt)) {
+          existing.lastWatchCheckedAt = row.last_checked_at;
+        }
       }
     }
-
-    return result;
   } catch (error) {
     console.error("[admin-sources] web-crawl watch-summary query threw:", error);
 
     return new Map();
   }
+
+  // The true zero-discovered-pages case (robots.txt itself unreachable, so
+  // discovery never had a single page to classify/persist) — the only
+  // discovery-activity signal available there is the operational event
+  // runRetailerDiscovery itself already records (src/operations/retailers/
+  // discovery-runner.ts's isRunLevelFailure/recordOperationalEvent). A
+  // source already marked active in `result` above needs nothing further
+  // from this query; only genuinely absent sources are worth checking.
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("operational_events")
+      .select("source_id, occurred_at")
+      .eq("event_type", "retailer_discovery_failed")
+      .not("source_id", "is", null);
+
+    if (error) {
+      console.error("[admin-sources] discovery-failure event query failed:", error.message);
+
+      return result;
+    }
+
+    const rows = (data ?? []) as unknown as RawDiscoveryFailureEventRow[];
+
+    for (const row of rows) {
+      if (!row.source_id) {
+        continue;
+      }
+
+      const existing = result.get(row.source_id);
+
+      if (!existing) {
+        result.set(row.source_id, {
+          dealPageCount: 0,
+          lastWatchCheckedAt: null,
+          hasDiscoveryActivity: true,
+          lastAnyActivityAt: row.occurred_at,
+        });
+        continue;
+      }
+
+      existing.hasDiscoveryActivity = true;
+      existing.lastAnyActivityAt = laterOf(existing.lastAnyActivityAt, row.occurred_at);
+    }
+  } catch (error) {
+    console.error("[admin-sources] discovery-failure event query threw:", error);
+  }
+
+  return result;
 }
 
 export async function getAdminSources(): Promise<AdminSourcesResult> {
@@ -267,7 +349,12 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       now
     );
 
-    const watchSummary = watchSummariesBySourceId.get(source.id) ?? { dealPageCount: 0, lastWatchCheckedAt: null };
+    const watchSummary = watchSummariesBySourceId.get(source.id) ?? {
+      dealPageCount: 0,
+      lastWatchCheckedAt: null,
+      hasDiscoveryActivity: false,
+      lastAnyActivityAt: null,
+    };
 
     return {
       sourceId: source.id,
@@ -288,6 +375,8 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       health,
       dealPageCount: watchSummary.dealPageCount,
       lastWatchCheckedAt: watchSummary.lastWatchCheckedAt,
+      hasDiscoveryActivity: watchSummary.hasDiscoveryActivity,
+      lastAnyActivityAt: watchSummary.lastAnyActivityAt,
       scheduling: {
         scheduleEnabled: source.schedule_enabled,
         scheduleIntervalMinutes: source.schedule_interval_minutes,

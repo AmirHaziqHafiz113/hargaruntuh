@@ -238,6 +238,11 @@ export const en: Dictionary = {
     marketComparisonSourcePrice: "Price",
     marketComparisonSourceObserved: "Observed",
     marketComparisonViewSource: "View source",
+    breadcrumbHome: "Home",
+    noActiveDealNotice: "No active deal on this product right now — showing the current listed price.",
+    visitMarketplaceCta: (marketplaceName) => `More on ${marketplaceName}`,
+    freshnessLabel: (timeAgo) => `Price checked ${timeAgo}`,
+    relatedProductsHeading: "You Might Also Like",
   },
 
   categoryPage: {
@@ -246,6 +251,7 @@ export const en: Dictionary = {
     metaDescription: (categoryName, siteName) =>
       `Find the latest deals and price drops for ${categoryName}, detected from real price changes by ${siteName}.`,
     emptyDeals: "No active deals in this category yet.",
+    relatedCategoriesHeading: "Browse Other Categories",
   },
 
   marketplacePage: {
@@ -486,7 +492,7 @@ export const en: Dictionary = {
       },
       {
         heading: "5. IP Address, Device and Log Information",
-        body: "Like most websites, the infrastructure that serves Cheapskit (including our hosting/CDN provider) may process technical information such as IP address, browser type, and request logs as an ordinary part of serving web pages and maintaining security. Cheapskit does not currently build a marketing profile from this information.",
+        body: "Like most websites, the infrastructure that serves Cheapskit (including our hosting/CDN provider) may process technical information such as IP address, browser type, and request logs as an ordinary part of serving web pages and maintaining security. Cheapskit does not currently build a marketing profile from this information. Where Cheapskit itself measures affiliate-link clicks (see section 7 below), your IP address may be processed transiently, together with your browser's device/user-agent information, to generate a short-lived, non-reversible hash used only to approximate how many clicks came from distinct visitors — that raw IP address is not retained by Cheapskit for this purpose, and the hash itself rotates daily so it cannot be used to build a lasting profile of you across days.",
       },
       {
         heading: "6. Cookies and Local Storage",
@@ -494,11 +500,11 @@ export const en: Dictionary = {
       },
       {
         heading: "7. Affiliate Click and Referral Information",
-        body: "When you click an affiliate link on Cheapskit, our redirect passes a referral/tracking identifier to the destination retailer or affiliate network so that a resulting purchase can be attributed to Cheapskit for commission purposes. That identifier does not itself contain your name or email address.",
+        body: "When you click an affiliate link on Cheapskit, our redirect passes a referral/tracking identifier to the destination retailer or affiliate network so that a resulting purchase can be attributed to Cheapskit for commission purposes. That identifier does not itself contain your name or email address. Cheapskit's own redirect also records, for the click itself, which product/listing was clicked, when, and — where available — high-level context such as an approximate traffic source (e.g. a social platform), the referring website's domain, a coarse device type (mobile/tablet/desktop), your country (where our hosting provider makes this available), and the short-lived, non-reversible visitor hash described in section 5, used only to approximate how many clicks were from distinct visitors. We do not store your precise location or your raw IP address for this purpose.",
       },
       {
         heading: "8. Analytics",
-        body: "If and where Cheapskit uses website analytics, it is used only to understand overall traffic and feature usage in aggregate, to help us improve the Service — never to build an individual advertising profile of you for sale to third parties.",
+        body: "If and where Cheapskit uses website analytics, it is used only to understand overall traffic and feature usage in aggregate, to help us improve the Service — never to build an individual advertising profile of you for sale to third parties. This includes the affiliate-click analytics described in section 7, which approximates unique clicks using a short-lived, non-reversible hash rather than a persistent visitor identifier or cookie — we do not claim this makes a visitor fully anonymous, only that we do not retain a raw IP address or a stable cross-day identifier for this purpose.",
       },
       {
         heading: "9. Why We Process Your Information",

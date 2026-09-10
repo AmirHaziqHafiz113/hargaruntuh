@@ -86,6 +86,7 @@ export const PRODUCT_SELECT = `
     rating,
     review_count,
     stock_status,
+    last_seen_at,
     marketplace:marketplaces!inner ( name, slug ),
     merchant:merchants ( name ),
     deals ( id, score, current_price, reference_price, savings_amount, discount_percent, detected_at, reason )
@@ -128,6 +129,7 @@ interface RawListingRow {
   rating: number | string | null;
   review_count: number | null;
   stock_status: string | null;
+  last_seen_at: string;
   marketplace: { name: string; slug: string } | null;
   merchant: { name: string } | null;
   deals: RawDealRow[] | null;
@@ -364,6 +366,7 @@ function mapListing(listing: RawListingRow): PublicProductListing | null {
     rating: toNullableNumber(listing.rating),
     reviewCount: toNullableNumber(listing.review_count),
     stockStatus: listing.stock_status,
+    lastSeenAt: listing.last_seen_at,
     activeDeal,
   };
 }

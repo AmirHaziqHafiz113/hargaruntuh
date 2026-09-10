@@ -212,6 +212,16 @@ describe("createSocialCandidatesForDeal — product_id population (0026_social_p
   });
 });
 
+describe("createSocialCandidatesForDeal — Affiliate Click Analytics attribution (task section 5: 'social campaign links')", () => {
+  it("P: the stored destination_url carries src=<platform> and campaign=<campaign_id>", async () => {
+    await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["threads"] });
+
+    expect(insertedPayload?.destination_url).toContain("src=threads");
+    expect(insertedPayload?.destination_url).toMatch(/campaign=[^&]+/);
+    expect(insertedPayload?.destination_url).toContain(String(insertedPayload?.campaign_id));
+  });
+});
+
 describe("createSocialCandidatesForDeal — product image (task: 'every automatically generated social post includes that product's existing saved image')", () => {
   it("D: the generated social candidate stores the resolved image URL", async () => {
     await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });

@@ -6,7 +6,10 @@ import {
   aggregateByListing,
   aggregateByMarketplace,
   aggregateByPlacement,
+  aggregateByProduct,
+  aggregateBySource,
   countUniqueListings,
+  countUniqueVisitors,
   distinctCampaigns,
   distinctPlacements,
   percentageOf,
@@ -21,6 +24,9 @@ function click(overrides: Partial<ClickRecord> = {}): ClickRecord {
     placement: "product-page",
     campaign: null,
     clickedAt: "2026-08-27T00:00:00.000Z",
+    productId: null,
+    source: null,
+    visitorHash: null,
     ...overrides,
   };
 }
@@ -52,8 +58,8 @@ describe("aggregateByListing", () => {
     const a = result.find((entry) => entry.id === "a");
     const b = result.find((entry) => entry.id === "b");
 
-    expect(a).toEqual({ id: "a", clicks: 2, latestClickAt: "2026-08-27T00:00:00.000Z" });
-    expect(b).toEqual({ id: "b", clicks: 1, latestClickAt: "2026-08-26T00:00:00.000Z" });
+    expect(a).toEqual({ id: "a", clicks: 2, uniqueClicks: 0, latestClickAt: "2026-08-27T00:00:00.000Z" });
+    expect(b).toEqual({ id: "b", clicks: 1, uniqueClicks: 0, latestClickAt: "2026-08-26T00:00:00.000Z" });
   });
 
   it("returns an empty array for zero clicks", () => {
@@ -73,7 +79,7 @@ describe("aggregateByDeal", () => {
 
     const result = aggregateByDeal(clicks);
 
-    expect(result).toEqual([{ id: "deal-1", clicks: 1, latestClickAt: "2026-08-27T00:00:00.000Z" }]);
+    expect(result).toEqual([{ id: "deal-1", clicks: 1, uniqueClicks: 0, latestClickAt: "2026-08-27T00:00:00.000Z" }]);
   });
 });
 
@@ -89,8 +95,8 @@ describe("aggregateByMarketplace", () => {
     const result = aggregateByMarketplace(clicks);
 
     expect(result).toEqual([
-      { marketplaceId: "shopee", clicks: 3, percentage: 75 },
-      { marketplaceId: "lazada", clicks: 1, percentage: 25 },
+      { marketplaceId: "shopee", clicks: 3, uniqueClicks: 0, percentage: 75 },
+      { marketplaceId: "lazada", clicks: 1, uniqueClicks: 0, percentage: 25 },
     ]);
   });
 
@@ -106,15 +112,15 @@ describe("aggregateByPlacement / aggregateByCampaign — null handling", () => {
     const result = aggregateByPlacement(clicks);
 
     expect(result).toEqual([
-      { label: null, clicks: 2, percentage: expect.closeTo(66.7, 1) },
-      { label: "deal-card", clicks: 1, percentage: expect.closeTo(33.3, 1) },
+      { label: null, clicks: 2, uniqueClicks: 0, percentage: expect.closeTo(66.7, 1) },
+      { label: "deal-card", clicks: 1, uniqueClicks: 0, percentage: expect.closeTo(33.3, 1) },
     ]);
   });
 
   it("treats a blank string the same as null", () => {
     const clicks = [click({ placement: "   " })];
 
-    expect(aggregateByPlacement(clicks)).toEqual([{ label: null, clicks: 1, percentage: 100 }]);
+    expect(aggregateByPlacement(clicks)).toEqual([{ label: null, clicks: 1, uniqueClicks: 0, percentage: 100 }]);
   });
 
   it("campaign follows the same null-handling rule", () => {
@@ -153,5 +159,64 @@ describe("countUniqueListings", () => {
 
   it("is 0 for zero clicks", () => {
     expect(countUniqueListings([])).toBe(0);
+  });
+});
+
+describe("M: countUniqueVisitors — approximate unique clicks via distinct visitor_hash", () => {
+  it("counts distinct non-null visitor hashes", () => {
+    const clicks = [click({ visitorHash: "h1" }), click({ visitorHash: "h1" }), click({ visitorHash: "h2" })];
+
+    expect(countUniqueVisitors(clicks)).toBe(2);
+  });
+
+  it("never counts a null visitor_hash as a unique visitor", () => {
+    const clicks = [click({ visitorHash: null }), click({ visitorHash: null })];
+
+    expect(countUniqueVisitors(clicks)).toBe(0);
+  });
+
+  it("is 0 for zero clicks", () => {
+    expect(countUniqueVisitors([])).toBe(0);
+  });
+});
+
+describe("N: aggregateByProduct", () => {
+  it("groups clicks by product_id, tracking unique clicks per product", () => {
+    const clicks = [
+      click({ productId: "product-1", visitorHash: "h1" }),
+      click({ productId: "product-1", visitorHash: "h1" }),
+      click({ productId: "product-1", visitorHash: "h2" }),
+      click({ productId: "product-2", visitorHash: "h3" }),
+    ];
+
+    const result = aggregateByProduct(clicks);
+    const p1 = result.find((entry) => entry.id === "product-1");
+    const p2 = result.find((entry) => entry.id === "product-2");
+
+    expect(p1).toMatchObject({ clicks: 3, uniqueClicks: 2 });
+    expect(p2).toMatchObject({ clicks: 1, uniqueClicks: 1 });
+  });
+
+  it("excludes clicks with no resolvable product_id", () => {
+    const clicks = [click({ productId: null }), click({ productId: "product-1" })];
+
+    expect(aggregateByProduct(clicks)).toHaveLength(1);
+  });
+});
+
+describe("O: aggregateBySource", () => {
+  it("groups by source, tracking clicks/unique/percentage", () => {
+    const clicks = [
+      click({ source: "x", visitorHash: "h1" }),
+      click({ source: "x", visitorHash: "h2" }),
+      click({ source: "threads", visitorHash: "h1" }),
+      click({ source: null }),
+    ];
+
+    const result = aggregateBySource(clicks);
+
+    expect(result.find((e) => e.label === "x")).toMatchObject({ clicks: 2, uniqueClicks: 2 });
+    expect(result.find((e) => e.label === "threads")).toMatchObject({ clicks: 1, uniqueClicks: 1 });
+    expect(result.find((e) => e.label === null)).toMatchObject({ clicks: 1 });
   });
 });

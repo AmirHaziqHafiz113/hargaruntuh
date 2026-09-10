@@ -52,6 +52,7 @@ export interface AdminAnalyticsProductRow {
   currentPrice: number;
   currency: string;
   clicks: number;
+  uniqueClicks: number;
   latestClickAt: string;
   hasActiveDeal: boolean;
   activeDealDiscountPercent: number | null;
@@ -91,6 +92,7 @@ export interface AdminAnalyticsDealRow {
   status: string;
   score: number;
   clicks: number;
+  uniqueClicks: number;
   latestClickAt: string;
 }
 
@@ -106,18 +108,61 @@ export interface AdminAnalyticsMarketplaceEntry {
   marketplaceName: string;
   marketplaceSlug: string;
   clicks: number;
+  uniqueClicks: number;
   /** 0-100, one decimal place. 0 for every entry when there are zero clicks in range — never NaN. */
   percentage: number;
 }
 
 export interface AdminAnalyticsLabeledEntry {
-  /** The real placement/campaign value, or null — the caller renders null as "Unattributed" (see AdminSourcesTable-style label maps elsewhere in this admin area); this module never invents that copy itself. */
+  /** The real placement/campaign/source value, or null — the caller renders null as "Unattributed" (see AdminSourcesTable-style label maps elsewhere in this admin area); this module never invents that copy itself. */
   label: string | null;
   clicks: number;
+  uniqueClicks: number;
   percentage: number;
 }
 
 export type AdminAnalyticsBreakdownResult<T> = { status: "ok"; entries: T[] } | { status: "error" };
+
+// -----------------------------------------------------------------------------
+// Top Categories (Affiliate Click Analytics)
+// -----------------------------------------------------------------------------
+
+export interface AdminAnalyticsCategoryEntry {
+  categoryName: string;
+  categorySlug: string;
+  clicks: number;
+  uniqueClicks: number;
+  percentage: number;
+}
+
+// -----------------------------------------------------------------------------
+// Top Social Campaigns (Affiliate Click Analytics, task section 5/12)
+// -----------------------------------------------------------------------------
+
+/**
+ * One row per social CAMPAIGN (src/social/service.ts's campaign_id, shared
+ * across every platform delivery of one campaign) whose click.campaign
+ * value matches a real social_posts.campaign_id — works even when the
+ * social post was manually copied/shared rather than published through
+ * this codebase's own X/Threads provider integration, as long as the
+ * tracked Cheapskit link (with its `campaign` param) was the one actually
+ * clicked.
+ */
+export interface AdminAnalyticsSocialCampaignRow {
+  campaignId: string;
+  productName: string;
+  productSlug: string | null;
+  /** Every platform this campaign has a delivery row for (task section 12: "platform/source") — a campaign with both an X and a Threads delivery shows both. */
+  platforms: string[];
+  /** Earliest `published_at` among this campaign's delivery rows, or null when none has published yet. */
+  publishedAt: string | null;
+  clicks: number;
+  uniqueClicks: number;
+}
+
+export type AdminAnalyticsSocialCampaignsResult =
+  | { status: "ok"; campaigns: AdminAnalyticsSocialCampaignRow[] }
+  | { status: "error" };
 
 // -----------------------------------------------------------------------------
 // Trend
@@ -169,6 +214,10 @@ export interface AdminAnalyticsSummary {
   clicksToday: MetricValue;
   clicksLast7Days: MetricValue;
   clicksLast30Days: MetricValue;
+  /** Approximate — COUNT(DISTINCT visitor_hash), src/lib/go/visitor-hash.ts's daily-rotating, non-reversible hash. Never an exact "unique visitors" figure. */
+  uniqueClicksToday: MetricValue;
+  uniqueClicksLast7Days: MetricValue;
+  uniqueClicksLast30Days: MetricValue;
   /** Distinct listing_ids clicked within the current filtered range — a bounded approximation, see queries.ts's own doc. */
   uniqueClickedListings: MetricValue;
   /** Distinct products (via listing -> product) clicked within the current filtered range — same bounded approximation as uniqueClickedListings; null (not "error") when every clicked listing's product could not be resolved, which never happens in practice since listing.product_id is NOT NULL. */
@@ -218,13 +267,28 @@ export function toAggregationMeta(
 // The whole page
 // -----------------------------------------------------------------------------
 
+/** M/11: one row per day, last 30 days — src/lib/admin/analytics/date-range.ts's own daily series builder. */
+export interface AdminAnalyticsDailyClickRow {
+  /** YYYY-MM-DD, Asia/Kuala_Lumpur calendar day. */
+  date: string;
+  totalClicks: number;
+  uniqueClicks: number;
+}
+
+export type AdminAnalyticsDailySeriesResult = { status: "ok"; days: AdminAnalyticsDailyClickRow[] } | { status: "error" };
+
 export interface AdminAnalyticsOverview {
   filters: AdminAnalyticsSharedFilters;
   summary: AdminAnalyticsSummary;
   trend: AdminAnalyticsTrendResult;
+  /** Section 11's own fixed 30-day daily total+unique series — independent of the page's own selected date-range filter, same "fixed window regardless of filters" convention as summary.clicksToday/7d/30d. */
+  dailySeries: AdminAnalyticsDailySeriesResult;
   marketplaceBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsMarketplaceEntry>;
   placementBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsLabeledEntry>;
   campaignBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsLabeledEntry>;
+  sourceBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsLabeledEntry>;
+  categoryBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsCategoryEntry>;
+  socialCampaigns: AdminAnalyticsSocialCampaignsResult;
   /** Every real, distinct placement value seen within the range — for the placement filter's own options (never a hardcoded list, per this task's explicit "show only real values" rule). */
   availablePlacements: string[];
   availableCampaigns: string[];

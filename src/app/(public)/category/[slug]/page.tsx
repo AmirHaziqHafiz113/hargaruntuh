@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { DealLandingContent } from "@/components/deals/DealLandingContent";
@@ -19,6 +20,9 @@ import {
   hasQueryParams,
   NOINDEX_FOLLOW,
 } from "@/lib/seo/metadata";
+import { selectRelatedCategories } from "@/lib/categories/related";
+import { buildBreadcrumbSchema, serializeJsonLd } from "@/lib/seo/schema";
+import { absoluteUrl } from "@/lib/seo/site-url";
 
 /**
  * No explicit `revalidate`/`dynamic` export: like /deals, reading
@@ -87,9 +91,22 @@ export default async function CategoryPage(props: PageProps<"/category/[slug]">)
   // guaranteed by the Dictionary type itself (Record<CategorySlug, ...>) —
   // but the config value stays as a defensive fallback rather than a `!`.
   const localizedCategory = dictionary.categories[category.slug] ?? category;
+  const relatedCategories = selectRelatedCategories(category.slug);
+
+  const breadcrumbJsonLd = buildBreadcrumbSchema([
+    { name: dictionary.productDetail.breadcrumbHome, url: absoluteUrl("/") },
+    { name: localizedCategory.name, url: absoluteUrl(basePath) },
+  ]);
 
   return (
     <section className="pt-8 pb-16 sm:pt-12">
+      <script
+        type="application/ld+json"
+        // Safe by construction — same guarantee as the product page's own
+        // JSON-LD (buildBreadcrumbSchema/serializeJsonLd never emit
+        // fabricated fields or unescaped "<").
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+      />
       <Container>
         <div className="flex items-center gap-3">
           <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${category.tintClass}`}>
@@ -129,6 +146,27 @@ export default async function CategoryPage(props: PageProps<"/category/[slug]">)
             locale={locale}
           />
         </div>
+
+        {relatedCategories.length > 0 ? (
+          <div className="mt-10 border-t border-line pt-6">
+            <h2 className="mb-3 text-sm font-semibold text-ink-900">{dictionary.categoryPage.relatedCategoriesHeading}</h2>
+            <div className="flex flex-wrap gap-2">
+              {relatedCategories.map((related) => {
+                const localizedRelated = dictionary.categories[related.slug] ?? related;
+
+                return (
+                  <Link
+                    key={related.slug}
+                    href={`/category/${related.slug}`}
+                    className={`inline-flex items-center rounded-full px-3 py-1.5 text-xs font-semibold ${related.tintClass}`}
+                  >
+                    {localizedRelated.name}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
       </Container>
     </section>
   );

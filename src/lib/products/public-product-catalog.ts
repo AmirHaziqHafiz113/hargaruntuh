@@ -115,6 +115,7 @@ function buildCatalogSelect(filterByCategory: boolean): string {
       rating,
       review_count,
       stock_status,
+      last_seen_at,
       affiliate_url,
       marketplace:marketplaces!inner ( name, slug ),
       merchant:merchants ( name ),

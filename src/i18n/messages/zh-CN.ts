@@ -235,6 +235,11 @@ export const zhCN: Dictionary = {
     marketComparisonSourcePrice: "价格",
     marketComparisonSourceObserved: "记录时间",
     marketComparisonViewSource: "查看来源",
+    breadcrumbHome: "首页",
+    noActiveDealNotice: "该商品目前暂无有效优惠——显示的是当前标示价格。",
+    visitMarketplaceCta: (marketplaceName) => `前往 ${marketplaceName} 查看更多`,
+    freshnessLabel: (timeAgo) => `价格于${timeAgo}检查`,
+    relatedProductsHeading: "你可能还喜欢",
   },
 
   categoryPage: {
@@ -242,6 +247,7 @@ export const zhCN: Dictionary = {
     metaTitleSuffix: "优惠",
     metaDescription: (categoryName, siteName) => `查看 ${categoryName} 分类下的最新优惠和降价信息，由 ${siteName} 根据真实价格变化检测得出。`,
     emptyDeals: "该分类目前暂无有效优惠。",
+    relatedCategoriesHeading: "浏览其他分类",
   },
 
   marketplacePage: {
@@ -377,10 +383,10 @@ export const zhCN: Dictionary = {
       { heading: "2. 我们实际收集的个人数据", body: "Cheapskit 的公开网站无需创建账户即可浏览优惠。我们直接从你处收集的主要个人数据，是你在设置降价提醒时提供的电子邮箱地址。我们目前不会通过公开网站收集你的姓名、电话号码或实际地址。" },
       { heading: "3. 账户与管理数据", body: "Cheapskit 的公开网站不提供访客账户功能。用于运营 Cheapskit 的内部管理访问权限另行验证，并非关于你作为访客的个人数据。" },
       { heading: "4. 电子邮箱与降价提醒数据", body: "当你申请降价提醒时，我们会存储你提供的电子邮箱地址，以及你希望获得通知的商品和目标价格，仅用于发送该通知并让你确认或取消订阅。" },
-      { heading: "5. IP 地址、设备与日志信息", body: "与大多数网站一样，为 Cheapskit 提供服务的基础设施（包括我们的托管/CDN 服务商）在提供网页服务及维护安全的常规过程中，可能处理 IP 地址、浏览器类型和请求日志等技术信息。" },
+      { heading: "5. IP 地址、设备与日志信息", body: "与大多数网站一样，为 Cheapskit 提供服务的基础设施（包括我们的托管/CDN 服务商）在提供网页服务及维护安全的常规过程中，可能处理 IP 地址、浏览器类型和请求日志等技术信息。当 Cheapskit 自身衡量联盟链接点击情况时（见第7条），你的 IP 地址可能与浏览器的设备/用户代理信息一起被短暂处理，用于生成一个不可逆、短期有效的哈希值，仅用于估算来自不同访客的点击数量——为此目的，Cheapskit 不会保留该原始 IP 地址，且该哈希值本身每日轮换，因此无法用于跨日建立你的持久画像。" },
       { heading: "6. Cookie 与本地存储", body: "Cheapskit 使用网站正常运作所需的功能性浏览器存储，例如记住你所选的语言。" },
-      { heading: "7. 联盟点击与推荐信息", body: "当你点击 Cheapskit 上的联盟链接时，我们的跳转会向目标商家或联盟网络传递推荐/追踪标识，以便将由此产生的购买归因于 Cheapskit 用于佣金结算。" },
-      { heading: "8. 分析工具", body: "若 Cheapskit 使用网站分析工具，其用途仅限于了解整体流量与功能使用情况，以帮助我们改进服务，而非为向第三方出售而建立针对你个人的广告画像。" },
+      { heading: "7. 联盟点击与推荐信息", body: "当你点击 Cheapskit 上的联盟链接时，我们的跳转会向目标商家或联盟网络传递推荐/追踪标识，以便将由此产生的购买归因于 Cheapskit 用于佣金结算。该标识本身不包含你的姓名或电子邮箱。Cheapskit 自身的跳转还会针对该次点击记录：被点击的商品/商品列表、点击时间，以及（如可获得）高层级的上下文信息，例如大致的流量来源（例如某社交平台）、来源网站的域名、粗略的设备类型（手机/平板/桌面）、你所在的国家（如托管服务商提供该信息），以及第5条所述的、仅用于估算不同访客点击数量的短期有效、不可逆访客哈希值。为此目的，我们不会存储你的精确位置或原始 IP 地址。" },
+      { heading: "8. 分析工具", body: "若 Cheapskit 使用网站分析工具，其用途仅限于了解整体流量与功能使用情况，以帮助我们改进服务，而非为向第三方出售而建立针对你个人的广告画像。这包括第7条所述的联盟点击分析，该分析使用短期有效、不可逆的哈希值来估算独立点击数，而非使用持久的访客标识符或 Cookie——我们并不宣称这使访客完全匿名，仅表示我们不会为此目的保留原始 IP 地址或跨日持久标识符。" },
       { heading: "9. 我们处理你信息的目的", body: "我们处理上述有限的个人数据，是为了提供你所申请的降价提醒功能、保障 Cheapskit 的安全与可靠性、了解整体使用情况以改进服务，以及正确归因联盟购买以使我们的联盟佣金机制正常运作。" },
       { heading: "10. 我们如何获取信息及同意", body: "你的电子邮箱地址是在你自愿选择设置降价提醒时直接从你处获取的。" },
       { heading: "11. 我们使用的服务提供商", body: "Cheapskit 依赖第三方基础设施及服务提供商来运营，例如数据库/后端托管以及用于降价提醒的电子邮件发送服务。" },

@@ -284,7 +284,13 @@ async function createOneCandidate(
     return { error: "Product has no public slug — cannot build a Cheapskit destination URL." };
   }
 
-  const destinationUrl = buildSocialDestinationUrl(product.slug);
+  // Affiliate Click Analytics (task section 5): every generated campaign
+  // link carries its own platform as `src` and the shared campaign_id as
+  // `campaign` — src/lib/go/build-go-href.ts's own forwarding on the
+  // product page is what actually carries this through to the eventual
+  // /go click; sanitizeSource (src/lib/go/sanitize.ts) is the one place
+  // that validates/allowlists it, never here.
+  const destinationUrl = buildSocialDestinationUrl(product.slug, { src: platform, campaign: campaignId });
   const referencePrice = toNullableNumber(context.reference_price);
   const currentPrice = toNumber(context.current_price);
 

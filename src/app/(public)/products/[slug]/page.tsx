@@ -10,6 +10,7 @@ import { PriceHistoryChart } from "@/components/products/PriceHistoryChart";
 import { ProductListingsTable } from "@/components/products/ProductListingsTable";
 import { ProductPriceHistoryTable } from "@/components/products/ProductPriceHistoryTable";
 import { ProductPricePanel } from "@/components/products/ProductPricePanel";
+import { ProductSearchCard } from "@/components/products/ProductSearchCard";
 import { PriceAlertTrigger } from "@/components/products/PriceAlertTrigger";
 import { buttonClasses } from "@/components/ui/Button";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
@@ -18,20 +19,25 @@ import { DealImage } from "@/components/ui/DealImage";
 import { GenericCategoryIcon } from "@/components/ui/GenericCategoryIcon";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { isKnownCategorySlug } from "@/config/categories";
+import { realMarketplaces } from "@/config/marketplaces";
 import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 import type { Dictionary } from "@/i18n/get-dictionary";
+import { buildGoHref, type GoHrefAttribution } from "@/lib/go/build-go-href";
+import { formatTimeAgo } from "@/lib/format";
 import { getPriceIntelligenceLabel } from "@/lib/products/labels";
 import { buildPriceHistoryRows } from "@/lib/products/price-history-view";
+import { getPublicProductsPage } from "@/lib/products/public-product-catalog";
 import {
   getPublicListingPriceHistory,
   getPublicProductBySlug,
 } from "@/lib/products/public-product";
+import { selectRelatedProducts } from "@/lib/products/related";
 import { selectPrimaryListing, selectProductImageCandidates } from "@/lib/products/selection";
 import { selectLowestActiveListingPrice } from "@/alerts/lowest-price";
 import { isPriceAlertDeliveryConfigured } from "@/alerts/delivery-config";
 import { getTurnstileSiteKey } from "@/security/turnstile/config";
-import type { PublicProduct, PublicProductListing } from "@/lib/products/types";
+import type { ProductSearchResultItem, PublicProduct, PublicProductListing } from "@/lib/products/types";
 import { buildOpenGraph, buildTwitter, canonicalAlternates } from "@/lib/seo/metadata";
 import { buildBreadcrumbSchema, buildProductSchema, serializeJsonLd } from "@/lib/seo/schema";
 import { absoluteUrl } from "@/lib/seo/site-url";
@@ -155,9 +161,29 @@ function buildProductJsonLd(product: PublicProduct, primaryListing: PublicProduc
   });
 }
 
+/**
+ * Task section 5's own "so manual social posting can still be attributed":
+ * reads whatever `src`/`campaign` the incoming request itself carried (set
+ * by src/social/destination.ts on a generated campaign link) and forwards
+ * them, unvalidated, into every /go link this page renders
+ * (buildGoHref) — the actual allowlisting/validation happens once, at the
+ * real write boundary (/go/[listingId]/route.ts's sanitizeSource), so
+ * there is no second place this logic could drift out of sync.
+ */
+function readGoAttribution(searchParams: Record<string, string | string[] | undefined>): GoHrefAttribution {
+  const src = searchParams.src;
+  const campaign = searchParams.campaign;
+
+  return {
+    src: typeof src === "string" ? src : null,
+    campaign: typeof campaign === "string" ? campaign : null,
+  };
+}
+
 export default async function ProductPage(props: PageProps<"/products/[slug]">) {
-  const { slug } = await props.params;
+  const [{ slug }, rawSearchParams] = await Promise.all([props.params, props.searchParams]);
   const [result, { dictionary, locale }] = await Promise.all([loadProduct(slug), getDictionary()]);
+  const attribution = readGoAttribution(rawSearchParams);
 
   if (result.status === "not_found") {
     notFound();
@@ -248,6 +274,32 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
   const productJsonLd = buildProductJsonLd(product, primaryListing);
   const breadcrumbJsonLd = buildProductBreadcrumbSchema(product);
 
+  // Related Products / current alternatives (SEO/organic-discovery
+  // readiness task, sections 7-9): every item here already has its own
+  // currently-active deal (getPublicProductsPage's own deal-first
+  // eligibility, public-product-catalog.ts) — this is exactly the "show
+  // current alternatives where available" behavior the task asks for when
+  // THIS product's own deal has expired, and ordinary internal-linking
+  // otherwise. Best-deal-first, same ranking /category pages use.
+  let relatedProducts: ProductSearchResultItem[] = [];
+
+  if (product.categorySlug) {
+    const relatedResult = await getPublicProductsPage({ categorySlug: product.categorySlug, sort: "best-deal", page: 1 });
+
+    if (relatedResult.status === "ok") {
+      relatedProducts = selectRelatedProducts(relatedResult.items, product.id);
+    }
+  }
+
+  // The primary listing's marketplace, when it's one of Cheapskit's own
+  // real marketplace landing pages (never "other" — see
+  // /marketplace/[slug]'s own findMarketplace, which 404s for anything not
+  // in realMarketplaces) — the same guard style as isKnownCategorySlug just
+  // above.
+  const primaryListingMarketplace = primaryListing
+    ? realMarketplaces.find((marketplace) => marketplace.id === primaryListing.marketplaceSlug)
+    : undefined;
+
   return (
     <section className="pt-8 pb-16 sm:pt-12">
       <script
@@ -264,6 +316,25 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
       />
 
       <Container>
+        {/* Visible breadcrumb nav (SEO/organic-discovery readiness task, section 7) — mirrors buildProductBreadcrumbSchema's own structure exactly, so the visible trail and the JSON-LD BreadcrumbList never disagree. */}
+        <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-1 text-xs text-ink-500">
+          <Link href="/" className="hover:text-brand-600">
+            {dictionary.productDetail.breadcrumbHome}
+          </Link>
+          {product.categoryName && isKnownCategorySlug(product.categorySlug) ? (
+            <>
+              <span aria-hidden="true">/</span>
+              <Link href={`/category/${product.categorySlug}`} className="hover:text-brand-600">
+                {product.categoryName}
+              </Link>
+            </>
+          ) : null}
+          <span aria-hidden="true">/</span>
+          <span className="truncate text-ink-700" aria-current="page">
+            {product.name}
+          </span>
+        </nav>
+
         <div className="grid gap-8 lg:grid-cols-[minmax(0,320px)_1fr]">
           <div className="relative flex aspect-square items-center justify-center overflow-hidden rounded-xl border border-line bg-canvas text-ink-400">
             {isKnownCategorySlug(product.categorySlug) ? (
@@ -317,7 +388,7 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
               <div className="mt-4">
                 {/* Goes through the server-side redirect (src/app/go/[listingId]/route.ts), same as ProductListingsTable's own CTA — never straight to a marketplace URL. Plain <a>, not ButtonLink, so target/rel can be set for a link that behaves like leaving the site. */}
                 <a
-                  href={`/go/${primaryListing.listingId}?placement=product-page-hero`}
+                  href={buildGoHref(primaryListing.listingId, "product-page-hero", attribution)}
                   target="_blank"
                   rel="noopener noreferrer nofollow"
                   className={buttonClasses("primary", "lg", "w-full sm:w-auto")}
@@ -325,6 +396,17 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
                   {dictionary.productDetail.viewDealCta(primaryListing.marketplaceName)}
                 </a>
                 <p className="mt-2 text-xs text-ink-400">{dictionary.footer.priceDisclaimer}</p>
+
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-400">
+                  {/* Internal link to the marketplace's own landing page (SEO/organic-discovery readiness task, section 9: "Product -> ... marketplace"). Guarded the same way the category link above is — never links to "other", which has no real /marketplace page. */}
+                  {primaryListingMarketplace ? (
+                    <Link href={`/marketplace/${primaryListingMarketplace.id}`} className="font-semibold text-brand-600 hover:text-brand-700">
+                      {dictionary.productDetail.visitMarketplaceCta(primaryListingMarketplace.label)}
+                    </Link>
+                  ) : null}
+                  {/* Freshness wording (task section 7) — the listing's own real last_seen_at, never fabricated. */}
+                  <span>{dictionary.productDetail.freshnessLabel(formatTimeAgo(primaryListing.lastSeenAt, locale))}</span>
+                </div>
               </div>
             ) : null}
 
@@ -349,7 +431,18 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
               title={dictionary.productDetail.priceOptionsHeading}
               description={dictionary.productDetail.priceOptionsDescription(siteConfig.name)}
             />
-            <ProductListingsTable listings={product.listings} dictionary={dictionary} />
+            <ProductListingsTable listings={product.listings} dictionary={dictionary} attribution={attribution} />
+          </div>
+        ) : null}
+
+        {relatedProducts.length > 0 ? (
+          <div className="mt-10">
+            <SectionHeading title={dictionary.productDetail.relatedProductsHeading} />
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+              {relatedProducts.map((item) => (
+                <ProductSearchCard key={item.productId} item={item} dictionary={dictionary} />
+              ))}
+            </div>
           </div>
         ) : null}
       </Container>

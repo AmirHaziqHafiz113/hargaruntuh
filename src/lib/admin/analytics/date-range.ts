@@ -223,3 +223,70 @@ export function buildTrendBuckets(
     count: counts.get(localStart) ?? 0,
   }));
 }
+
+// -----------------------------------------------------------------------------
+// Daily total+unique series (task section 11: "one simple daily-click chart/table for last 30 days")
+// -----------------------------------------------------------------------------
+
+export interface DailyClickSeriesRecord {
+  clickedAt: string;
+  /** src/lib/go/visitor-hash.ts's daily-rotating hash, or null when unavailable. */
+  visitorHash: string | null;
+}
+
+export interface DailyClickSeriesEntry {
+  /** YYYY-MM-DD, Asia/Kuala_Lumpur calendar day. */
+  date: string;
+  totalClicks: number;
+  uniqueClicks: number;
+}
+
+function malaysiaDateLabel(utcMs: number): string {
+  const local = new Date(toMalaysiaLocalMs(utcMs));
+
+  return `${local.getUTCFullYear()}-${String(local.getUTCMonth() + 1).padStart(2, "0")}-${String(local.getUTCDate()).padStart(2, "0")}`;
+}
+
+/**
+ * Buckets `records` into MYT calendar days spanning the last `days` days
+ * (inclusive of today), oldest first — every day in the window appears,
+ * even a day with zero clicks (a real 0, never a gap), same "gap-free
+ * series" convention as buildTrendBuckets above. `uniqueClicks` per day is
+ * COUNT(DISTINCT visitorHash) for that day only — a visitor active on two
+ * different days counts once on EACH of those days (an unrelated,
+ * different hash each day, by visitor-hash.ts's own daily-rotation
+ * design), never merged across days.
+ */
+export function buildDailyClickSeries(records: readonly DailyClickSeriesRecord[], days: number, now: Date): DailyClickSeriesEntry[] {
+  const todayLocalStart = Math.floor(toMalaysiaLocalMs(startOfTodayInMalaysia(now).getTime()) / DAY_MS) * DAY_MS;
+  const dayBuckets: number[] = [];
+
+  for (let i = days - 1; i >= 0; i -= 1) {
+    dayBuckets.push(todayLocalStart - i * DAY_MS);
+  }
+
+  const totals = new Map<number, number>(dayBuckets.map((d) => [d, 0]));
+  const visitorsByDay = new Map<number, Set<string>>(dayBuckets.map((d) => [d, new Set<string>()]));
+
+  for (const record of records) {
+    const localMs = toMalaysiaLocalMs(new Date(record.clickedAt).getTime());
+    const dayStart = Math.floor(localMs / DAY_MS) * DAY_MS;
+    const existingTotal = totals.get(dayStart);
+
+    if (existingTotal === undefined) {
+      continue;
+    }
+
+    totals.set(dayStart, existingTotal + 1);
+
+    if (record.visitorHash) {
+      visitorsByDay.get(dayStart)?.add(record.visitorHash);
+    }
+  }
+
+  return dayBuckets.map((dayStart) => ({
+    date: malaysiaDateLabel(dayStart - MALAYSIA_UTC_OFFSET_MS),
+    totalClicks: totals.get(dayStart) ?? 0,
+    uniqueClicks: visitorsByDay.get(dayStart)?.size ?? 0,
+  }));
+}

@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/Badge";
 import { buttonClasses } from "@/components/ui/Button";
 import type { Dictionary } from "@/i18n/get-dictionary";
+import { buildGoHref, type GoHrefAttribution } from "@/lib/go/build-go-href";
 import { formatPrice } from "@/lib/format";
 import { formatVariantLabel } from "@/lib/products/labels";
 import type { PublicProductListing } from "@/lib/products/types";
@@ -9,6 +10,8 @@ import { cn } from "@/lib/utils";
 interface ProductListingsTableProps {
   listings: PublicProductListing[];
   dictionary: Dictionary;
+  /** Forwarded from the page's own incoming `src`/`campaign` query params (task section 5) — lets a manually shared social campaign link still result in an attributed /go click, with no platform API integration needed. Omitted entirely on a normal, non-campaign visit. */
+  attribution?: GoHrefAttribution;
 }
 
 /** currentPrice ASC, `listingId` ascending as a deterministic tiebreaker — never marketplace identity. */
@@ -25,7 +28,7 @@ function sortByPrice(listings: PublicProductListing[]): PublicProductListing[] {
  * Canonical matching across marketplaces is not implemented yet, so this is
  * frequently just one row — that is a normal, expected state, not an error.
  */
-export function ProductListingsTable({ listings, dictionary }: ProductListingsTableProps) {
+export function ProductListingsTable({ listings, dictionary, attribution }: ProductListingsTableProps) {
   const sorted = sortByPrice(listings);
 
   return (
@@ -77,7 +80,7 @@ export function ProductListingsTable({ listings, dictionary }: ProductListingsTa
 
               {/* Goes through the server-side redirect (src/app/go/[listingId]/route.ts), not straight to a marketplace URL — that route records the click and resolves the current destination itself. */}
               <a
-                href={`/go/${listing.listingId}?placement=product-page`}
+                href={buildGoHref(listing.listingId, "product-page", attribution)}
                 target="_blank"
                 rel="noopener noreferrer nofollow"
                 className={buttonClasses(isCheapest ? "primary" : "secondary", "sm")}

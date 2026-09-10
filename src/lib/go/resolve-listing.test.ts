@@ -23,6 +23,7 @@ function mockListingAndDeal(
                 data: {
                   id: LISTING_ID,
                   marketplace_id: "marketplace-1",
+                  product_id: "product-1",
                   affiliate_url: listing.affiliate_url,
                   product_url: listing.product_url,
                   is_active: listing.is_active ?? true,

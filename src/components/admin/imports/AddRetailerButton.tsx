@@ -3,6 +3,7 @@
 import { useActionState, useEffect, useState, useTransition } from "react";
 
 import { AdminModal } from "@/components/admin/ui/AdminModal";
+import { NEEDS_ATTENTION_EXPLANATION } from "@/lib/admin/imports/retailer-status";
 import { addRetailerAction } from "@/lib/admin/retailers/actions";
 import { scanRetailerForDealsAction } from "@/lib/admin/retailers/scan-actions";
 import { IDLE_SCAN_RETAILER_STATE, type ScanRetailerActionState } from "@/lib/admin/retailers/scan-types";
@@ -53,14 +54,15 @@ function ScanningPhase({ dataSourceId, onDone }: ScanningPhaseProps) {
 
       {scanState.status === "ok" ? (
         <div className="space-y-1 text-sm text-ink-700">
+          <p>{scanState.summary.pagesDiscovered} pages discovered.</p>
           <p>{scanState.summary.candidatesAnalyzed} pages analyzed.</p>
           <p>
             {scanState.summary.dealPagesRegistered} deal page{scanState.summary.dealPagesRegistered === 1 ? "" : "s"} found.
           </p>
-          <p className="font-semibold text-save-700">
+          <p className={scanState.summary.dealPagesRegistered > 0 ? "font-semibold text-save-700" : "font-semibold text-amber-700"}>
             {scanState.summary.dealPagesRegistered > 0
               ? "Monitoring started automatically."
-              : "No deal hubs were confidently identified yet — try Scan Now later, or add a watch URL manually in Manage → Advanced."}
+              : NEEDS_ATTENTION_EXPLANATION}
           </p>
         </div>
       ) : scanState.status === "ai_unavailable" ? (

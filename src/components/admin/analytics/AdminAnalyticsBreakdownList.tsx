@@ -1,6 +1,8 @@
 interface BreakdownEntry {
   label: string;
   clicks: number;
+  /** Approximate unique clicks (COUNT DISTINCT visitor_hash) — omitted entirely (never shown as "0 unique") on a breakdown that hasn't been updated to pass it. */
+  uniqueClicks?: number;
   percentage: number;
 }
 
@@ -22,7 +24,9 @@ export function AdminAnalyticsBreakdownList({ entries, emptyMessage }: AdminAnal
           <div className="mb-1 flex items-center justify-between text-sm">
             <span className="truncate text-ink-900">{entry.label}</span>
             <span className="shrink-0 tabular-nums text-ink-500">
-              {entry.clicks.toLocaleString("en-US")} ({entry.percentage.toFixed(1)}%)
+              {entry.clicks.toLocaleString("en-US")}
+              {entry.uniqueClicks !== undefined ? ` (${entry.uniqueClicks.toLocaleString("en-US")} unique)` : ""} (
+              {entry.percentage.toFixed(1)}%)
             </span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-canvas">

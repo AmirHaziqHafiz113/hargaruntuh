@@ -18,6 +18,7 @@ function listing(overrides: Partial<PublicProductListing> = {}): PublicProductLi
     rating: null,
     reviewCount: null,
     stockStatus: null,
+    lastSeenAt: "2026-09-08T00:00:00.000Z",
     activeDeal: null,
     ...overrides,
   };

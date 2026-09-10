@@ -18,6 +18,8 @@ import {
   hasQueryParams,
   NOINDEX_FOLLOW,
 } from "@/lib/seo/metadata";
+import { buildBreadcrumbSchema, serializeJsonLd } from "@/lib/seo/schema";
+import { absoluteUrl } from "@/lib/seo/site-url";
 
 /**
  * No explicit `revalidate`/`dynamic` export: like /deals, reading
@@ -82,8 +84,17 @@ export default async function MarketplacePage(
 
   const basePath = `/marketplace/${marketplace.id}`;
 
+  const breadcrumbJsonLd = buildBreadcrumbSchema([
+    { name: dictionary.productDetail.breadcrumbHome, url: absoluteUrl("/") },
+    { name: marketplace.label, url: absoluteUrl(basePath) },
+  ]);
+
   return (
     <section className="pt-8 pb-16 sm:pt-12">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+      />
       <Container>
         <div className="flex items-center gap-3">
           <span className={`inline-flex h-11 items-center rounded-lg px-3 text-sm font-bold ring-1 ring-inset ${marketplace.badgeClass}`}>

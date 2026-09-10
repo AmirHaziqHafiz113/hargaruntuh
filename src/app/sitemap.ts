@@ -6,10 +6,12 @@ import { getPublicProductSitemapEntries } from "@/lib/products/public-product";
 import { absoluteUrl } from "@/lib/seo/site-url";
 
 /**
- * Production sitemap. Included: homepage, /deals, /products, every
- * configured category/marketplace landing page, and every canonical product
- * page with a public route and a currently active listing (see
- * getPublicProductSitemapEntries's own doc for the exact eligibility rule).
+ * Production sitemap. Included: homepage, /deals, /products, the five static
+ * informational/legal pages (about, contact, terms, privacy,
+ * affiliate-disclosure), every configured category/marketplace landing page,
+ * and every canonical product page with a public route and a currently
+ * active listing (see getPublicProductSitemapEntries's own doc for the exact
+ * eligibility rule).
  *
  * Excluded, deliberately: /admin/**, /search, /go/**, dev API routes (none
  * of these are content pages), every filter/sort/page query-string variant
@@ -45,6 +47,17 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: absoluteUrl("/products"), changeFrequency: "daily", priority: 0.6 },
   ];
 
+  // Static informational/legal pages (SEO/organic-discovery readiness task,
+  // section 2's own "include: static informational/legal pages") — fixed
+  // content, rarely changes, low priority relative to deal/product pages.
+  const legalEntries: MetadataRoute.Sitemap = [
+    { url: absoluteUrl("/about"), changeFrequency: "monthly", priority: 0.3 },
+    { url: absoluteUrl("/contact"), changeFrequency: "monthly", priority: 0.3 },
+    { url: absoluteUrl("/terms"), changeFrequency: "monthly", priority: 0.3 },
+    { url: absoluteUrl("/privacy"), changeFrequency: "monthly", priority: 0.3 },
+    { url: absoluteUrl("/affiliate-disclosure"), changeFrequency: "monthly", priority: 0.3 },
+  ];
+
   const categoryEntries: MetadataRoute.Sitemap = categories.map((category) => ({
     url: absoluteUrl(`/category/${category.slug}`),
     changeFrequency: "daily",
@@ -73,5 +86,5 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.5,
   }));
 
-  return [...staticEntries, ...categoryEntries, ...marketplaceEntries, ...productSitemapEntries];
+  return [...staticEntries, ...legalEntries, ...categoryEntries, ...marketplaceEntries, ...productSitemapEntries];
 }

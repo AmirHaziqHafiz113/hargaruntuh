@@ -7,7 +7,7 @@ import { ManageSourceButton } from "@/components/admin/imports/ManageSourceButto
 import { RestoreRetailerButton } from "@/components/admin/imports/RestoreRetailerButton";
 import { ScanNowButton } from "@/components/admin/imports/ScanNowButton";
 import { Badge } from "@/components/ui/Badge";
-import { deriveRetailerDisplayStatus, RETAILER_STATUS_LABELS } from "@/lib/admin/imports/retailer-status";
+import { deriveRetailerDisplayStatus, NEEDS_ATTENTION_EXPLANATION, RETAILER_STATUS_LABELS } from "@/lib/admin/imports/retailer-status";
 import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminSourceRow } from "@/lib/admin/imports/types";
 import { formatTimeAgo } from "@/lib/format";
@@ -26,6 +26,7 @@ const STATUS_BADGE_KEY: Record<string, string> = {
   watching: "healthy",
   no_deal_pages: "inactive",
   paused: "inactive",
+  needs_attention: "attention",
 };
 
 /**
@@ -62,7 +63,19 @@ export function AdminWebsiteRetailersTable({ sources }: AdminWebsiteRetailersTab
           </thead>
           <tbody>
             {active.map((source) => {
-              const status = deriveRetailerDisplayStatus({ isActive: source.isActive, dealPageCount: source.dealPageCount });
+              const status = deriveRetailerDisplayStatus({
+                isActive: source.isActive,
+                dealPageCount: source.dealPageCount,
+                hasDiscoveryActivity: source.hasDiscoveryActivity,
+              });
+              // Prefer the sale-watch-target timestamp when one exists (the
+              // most specific, "this exact deal hub was last checked"
+              // signal); fall back to the BROADER "any scan activity at
+              // all" timestamp so a retailer stuck at "Needs Attention"
+              // still shows a real age instead of a perpetual "Never" —
+              // see retailer-status.ts's own doc for why these two signals
+              // are deliberately different.
+              const lastCheckedAt = source.lastWatchCheckedAt ?? source.lastAnyActivityAt;
 
               return (
                 <tr key={source.sourceId} className="border-b border-line/60 align-top last:border-0 hover:bg-canvas/60">
@@ -84,10 +97,13 @@ export function AdminWebsiteRetailersTable({ sources }: AdminWebsiteRetailersTab
                   </td>
                   <td className="py-2.5 pr-4">
                     <Badge tone={statusBadgeTone(STATUS_BADGE_KEY[status])}>{RETAILER_STATUS_LABELS[status]}</Badge>
+                    {status === "needs_attention" ? (
+                      <p className="mt-1 max-w-56 text-[11px] text-ink-500">{NEEDS_ATTENTION_EXPLANATION}</p>
+                    ) : null}
                   </td>
                   <td className="py-2.5 pr-4 text-right tabular-nums">{source.dealPageCount}</td>
                   <td className="py-2.5 pr-4 text-xs text-ink-500">
-                    {source.lastWatchCheckedAt ? formatTimeAgo(source.lastWatchCheckedAt) : "Never"}
+                    {lastCheckedAt ? formatTimeAgo(lastCheckedAt) : "Never"}
                   </td>
                   <td className="py-2.5">
                     {source.rootUrl ? (

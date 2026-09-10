@@ -171,6 +171,7 @@ describe("mapProduct — end-to-end market benchmark wiring", () => {
           rating: null,
           review_count: null,
           stock_status: "in_stock",
+          last_seen_at: "2026-09-08T00:00:00.000Z",
           marketplace: { name: "Shopee", slug: "shopee" },
           merchant: null,
           deals: [

@@ -18,10 +18,11 @@ const TARGET = {
   marketplaceId: "00000000-0000-0000-0000-000000000001",
   destinationUrl: new URL("https://shopee.com.my/some-product"),
   dealId: null,
+  productId: "00000000-0000-0000-0000-000000000099",
 };
 
-function makeRequest(): NextRequest {
-  return new NextRequest(`https://cheapskit.com/go/${LISTING_ID}`);
+function makeRequest(pathAndQuery = "", init?: ConstructorParameters<typeof NextRequest>[1]): NextRequest {
+  return new NextRequest(`https://cheapskit.com/go/${LISTING_ID}${pathAndQuery}`, init);
 }
 
 function makeContext() {
@@ -86,5 +87,83 @@ describe("GET /go/[listingId]", () => {
 
     expect(response.status).toBe(404);
     expect(shouldRecordAffiliateClick).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /go/[listingId] — click analytics attribution (Affiliate Click Analytics feature)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(resolveRedirectTarget).mockResolvedValue(TARGET);
+    vi.mocked(shouldRecordAffiliateClick).mockResolvedValue(true);
+  });
+
+  it("A: records product_id from the resolved target on a valid click", async () => {
+    await GET(makeRequest(), makeContext());
+
+    expect(recordAffiliateClick).toHaveBeenCalledWith(expect.objectContaining({ productId: TARGET.productId }));
+  });
+
+  it("G: stores src/campaign attribution from the query string", async () => {
+    await GET(makeRequest("?src=x&campaign=campaign-123"), makeContext());
+
+    expect(recordAffiliateClick).toHaveBeenCalledWith(expect.objectContaining({ source: "x", campaign: "campaign-123" }));
+  });
+
+  it("G: accepts `social` as an alias for `src` when src is absent", async () => {
+    await GET(makeRequest("?social=threads"), makeContext());
+
+    expect(recordAffiliateClick).toHaveBeenCalledWith(expect.objectContaining({ source: "threads" }));
+  });
+
+  it("H: an unrecognized src value is normalized to 'other', never stored raw or dropped silently", async () => {
+    await GET(makeRequest("?src=some-random-newsletter"), makeContext());
+
+    expect(recordAffiliateClick).toHaveBeenCalledWith(expect.objectContaining({ source: "other" }));
+  });
+
+  it("I: stores only the referer's hostname, never the full URL with path/query", async () => {
+    await GET(makeRequest("", { headers: { referer: "https://x.com/some/path?tracking=abc" } }), makeContext());
+
+    expect(recordAffiliateClick).toHaveBeenCalledWith(expect.objectContaining({ referrer: "x.com" }));
+  });
+
+  it("J: classifies device type from the User-Agent header", async () => {
+    await GET(
+      makeRequest("", {
+        headers: {
+          "user-agent":
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+        },
+      }),
+      makeContext()
+    );
+
+    expect(recordAffiliateClick).toHaveBeenCalledWith(expect.objectContaining({ deviceType: "mobile" }));
+  });
+
+  it("K: a request carrying the Sec-Purpose: prefetch header still redirects but does NOT record a click", async () => {
+    const response = await GET(makeRequest("", { headers: { "sec-purpose": "prefetch" } }), makeContext());
+
+    expect(response.status).toBe(307);
+    expect(recordAffiliateClick).not.toHaveBeenCalled();
+  });
+
+  it("K: a known bot/link-preview User-Agent still redirects but does NOT record a click", async () => {
+    const response = await GET(makeRequest("", { headers: { "user-agent": "facebookexternalhit/1.1" } }), makeContext());
+
+    expect(response.status).toBe(307);
+    expect(recordAffiliateClick).not.toHaveBeenCalled();
+  });
+
+  it("C: still redirects even when recordAffiliateClick itself rejects — analytics must never block the redirect", async () => {
+    vi.mocked(recordAffiliateClick).mockRejectedValue(new Error("insert failed"));
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await GET(makeRequest(), makeContext());
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(TARGET.destinationUrl.toString());
+
+    consoleErrorSpy.mockRestore();
   });
 });
