@@ -5,6 +5,7 @@ import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { AdminProductFilterForm } from "@/components/admin/catalog/AdminProductFilterForm";
 import { AdminProductsTable } from "@/components/admin/catalog/AdminProductsTable";
 import { CategoryReconciliationPanel } from "@/components/admin/catalog/CategoryReconciliationPanel";
+import { DummyProductCleanupPanel } from "@/components/admin/catalog/DummyProductCleanupPanel";
 import { AdminEmptyState } from "@/components/admin/ui/AdminEmptyState";
 import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
 import { AdminPagination } from "@/components/admin/ui/AdminPagination";
@@ -66,6 +67,8 @@ export default async function AdminProductsPage(props: PageProps<"/admin/product
       />
 
       <CategoryReconciliationPanel />
+
+      <DummyProductCleanupPanel />
 
       <AdminProductFilterForm filters={filters} />
 
