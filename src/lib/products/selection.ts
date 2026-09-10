@@ -40,17 +40,44 @@ export function selectPrimaryListing(
 }
 
 /**
- * Filters nulls and removes duplicate URLs, preserving first-occurrence
- * order — the shared building block behind every image-candidate list on
- * the site (selectProductImageCandidates below, and the simpler two-tier
- * list src/lib/deals/public-deals.ts builds per deal row).
+ * Whether `url` is syntactically usable as an `<img src>` at all — an
+ * absolute `http:`/`https:` URL. Deliberately conservative: this rejects a
+ * relative path, a bare string, `javascript:`/`data:`-scheme garbage, and
+ * anything `new URL()` itself can't parse, but never tries to guess whether
+ * a well-formed URL will actually resolve (that's what DealImage's own
+ * load-then-retry-then-advance policy is for — a malformed URL is filtered
+ * out here so it never even gets a wasted retry cycle; a URL that LOOKS
+ * valid but happens to be dead/expired still goes through the normal
+ * candidate-advancement path).
+ */
+export function isUsableImageUrl(url: string): boolean {
+  if (url.trim().length === 0) {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(url);
+
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Filters nulls, empty/malformed URLs, and removes duplicates, preserving
+ * first-occurrence order — the shared building block behind every
+ * image-candidate list on the site (selectProductImageCandidates below, and
+ * the simpler two-tier list src/lib/deals/public-deals.ts builds per deal
+ * row). A candidate that fails isUsableImageUrl is dropped here, before it
+ * ever reaches DealImage — it is never attempted, let alone retried.
  */
 export function dedupeImageUrls(urls: Array<string | null | undefined>): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
 
   for (const url of urls) {
-    if (url && !seen.has(url)) {
+    if (url && isUsableImageUrl(url) && !seen.has(url)) {
       seen.add(url);
       result.push(url);
     }

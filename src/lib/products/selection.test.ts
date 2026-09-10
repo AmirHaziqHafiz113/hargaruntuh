@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { dedupeImageUrls, selectProductImageCandidates } from "./selection";
+import { dedupeImageUrls, isUsableImageUrl, selectProductImageCandidates } from "./selection";
 import type { PublicProductListing } from "./types";
 
 function listing(overrides: Partial<PublicProductListing> = {}): PublicProductListing {
@@ -24,13 +24,59 @@ function listing(overrides: Partial<PublicProductListing> = {}): PublicProductLi
   };
 }
 
+describe("isUsableImageUrl — filters malformed/empty candidates before they ever reach DealImage (cleanup task section 5, letter H)", () => {
+  it("accepts a normal absolute http(s) URL", () => {
+    expect(isUsableImageUrl("https://cf.shopee.com.my/file/listing.jpg")).toBe(true);
+    expect(isUsableImageUrl("http://cdn.example.my/a.jpg")).toBe(true);
+  });
+
+  it("H: rejects an empty or whitespace-only string", () => {
+    expect(isUsableImageUrl("")).toBe(false);
+    expect(isUsableImageUrl("   ")).toBe(false);
+  });
+
+  it("H: rejects a malformed/unparseable URL", () => {
+    expect(isUsableImageUrl("not a url")).toBe(false);
+    expect(isUsableImageUrl("://missing-scheme")).toBe(false);
+  });
+
+  it("H: rejects a relative path — DealImage's <img src> must always be an absolute URL", () => {
+    expect(isUsableImageUrl("/relative/path.jpg")).toBe(false);
+  });
+
+  it("H: rejects a non-http(s) scheme (e.g. javascript:/data:)", () => {
+    expect(isUsableImageUrl("javascript:alert(1)")).toBe(false);
+    expect(isUsableImageUrl("data:image/png;base64,abcd")).toBe(false);
+    expect(isUsableImageUrl("ftp://example.com/a.jpg")).toBe(false);
+  });
+});
+
 describe("dedupeImageUrls", () => {
   it("drops nulls/undefined and preserves first-occurrence order", () => {
-    expect(dedupeImageUrls([null, "a", undefined, "b", "a"])).toEqual(["a", "b"]);
+    expect(dedupeImageUrls([null, "https://cdn.example.my/a.jpg", undefined, "https://cdn.example.my/b.jpg", "https://cdn.example.my/a.jpg"])).toEqual([
+      "https://cdn.example.my/a.jpg",
+      "https://cdn.example.my/b.jpg",
+    ]);
   });
 
   it("returns an empty array when nothing is usable", () => {
     expect(dedupeImageUrls([null, undefined])).toEqual([]);
+  });
+
+  it("G: an exact duplicate URL collapses to ONE candidate — never retried as a separate candidate", () => {
+    const result = dedupeImageUrls([
+      "https://cdn.example.my/shared.jpg",
+      "https://cdn.example.my/shared.jpg",
+      "https://cdn.example.my/shared.jpg",
+    ]);
+
+    expect(result).toEqual(["https://cdn.example.my/shared.jpg"]);
+  });
+
+  it("H: a malformed candidate is dropped entirely, never even attempted, while a usable one alongside it survives", () => {
+    const result = dedupeImageUrls(["not a url", "https://cdn.example.my/good.jpg", "", "  "]);
+
+    expect(result).toEqual(["https://cdn.example.my/good.jpg"]);
   });
 });
 
