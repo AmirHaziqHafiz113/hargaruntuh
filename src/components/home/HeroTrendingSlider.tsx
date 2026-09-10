@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { DealImage } from "@/components/ui/DealImage";
-import type { Dictionary } from "@/i18n/get-dictionary";
 import type { HomepageDeal } from "@/lib/deals/types";
 import { formatPrice } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -12,7 +11,28 @@ import { cn } from "@/lib/utils";
 interface HeroTrendingSliderProps {
   /** Already filtered/ranked by the caller (getTrendingDeals — active, <=4 days old, score-desc, UX pass section 3) — this component never re-filters or re-sorts, only displays and rotates through what it's given. */
   deals: HomepageDeal[];
-  dictionary: Dictionary;
+  /**
+   * Production bug fix: this component previously took the ENTIRE
+   * `Dictionary` object as a prop ("dictionary: Dictionary"). React Server
+   * Components cannot pass a function across the Server -> Client boundary
+   * ("Functions cannot be passed directly to Client Components unless you
+   * explicitly expose it by marking it with 'use server'") — and `Dictionary`
+   * contains many formatter functions (dealCount, resultCount,
+   * priceOptionsDescription, and dozens more across EVERY section, not just
+   * `home`), so serializing the whole object for this one small slider
+   * crashed the entire homepage render. Fixed by accepting only the exact
+   * primitive strings this component actually uses, all resolved
+   * SERVER-SIDE by the caller (HeroSection.tsx) before this component ever
+   * receives them — `heroSliderGoToSlideLabel` is itself a formatter
+   * function (`(index: number) => string`), so it CANNOT be passed either;
+   * `slideLabels` is the server-precomputed array of its results, one per
+   * deal, in order.
+   */
+  heading: string;
+  previousLabel: string;
+  nextLabel: string;
+  /** slideLabels[i] = dictionary.home.heroSliderGoToSlideLabel(i + 1), resolved server-side — see the doc above. Same length/order as `deals`. */
+  slideLabels: string[];
 }
 
 /** ~4-5s, per the task's own spec. */
@@ -97,7 +117,7 @@ function SlideCard({ deal }: { deal: HomepageDeal }) {
  *   slide can still be changed manually in that case, only the automatic
  *   timer is skipped.
  */
-export function HeroTrendingSlider({ deals, dictionary }: HeroTrendingSliderProps) {
+export function HeroTrendingSlider({ deals, heading, previousLabel, nextLabel, slideLabels }: HeroTrendingSliderProps) {
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -129,7 +149,7 @@ export function HeroTrendingSlider({ deals, dictionary }: HeroTrendingSliderProp
     return (
       <div className="w-full max-w-sm">
         <p className="mb-2 text-xs font-semibold tracking-wide text-ink-500 uppercase">
-          {dictionary.home.heroSliderHeading}
+          {heading}
         </p>
         <div className="h-80">
           <SlideCard deal={activeDeal} />
@@ -148,7 +168,7 @@ export function HeroTrendingSlider({ deals, dictionary }: HeroTrendingSliderProp
       onBlur={() => setPaused(false)}
     >
       <p className="mb-2 text-xs font-semibold tracking-wide text-ink-500 uppercase">
-        {dictionary.home.heroSliderHeading}
+        {heading}
       </p>
 
       <div className="relative h-80">
@@ -157,7 +177,7 @@ export function HeroTrendingSlider({ deals, dictionary }: HeroTrendingSliderProp
         <button
           type="button"
           onClick={() => setIndex((current) => previousSlideIndex(current, deals.length))}
-          aria-label={dictionary.home.heroSliderPreviousLabel}
+          aria-label={previousLabel}
           className="absolute top-1/2 left-2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-surface/90 text-ink-700 shadow-sm ring-1 ring-line hover:bg-surface"
         >
           <span aria-hidden="true">‹</span>
@@ -166,21 +186,21 @@ export function HeroTrendingSlider({ deals, dictionary }: HeroTrendingSliderProp
         <button
           type="button"
           onClick={() => setIndex((current) => nextSlideIndex(current, deals.length))}
-          aria-label={dictionary.home.heroSliderNextLabel}
+          aria-label={nextLabel}
           className="absolute top-1/2 right-2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-surface/90 text-ink-700 shadow-sm ring-1 ring-line hover:bg-surface"
         >
           <span aria-hidden="true">›</span>
         </button>
       </div>
 
-      <div className="mt-3 flex items-center justify-center gap-1.5" role="tablist" aria-label={dictionary.home.heroSliderHeading}>
+      <div className="mt-3 flex items-center justify-center gap-1.5" role="tablist" aria-label={heading}>
         {deals.map((deal, slideIndex) => (
           <button
             key={deal.dealId}
             type="button"
             role="tab"
             aria-selected={slideIndex === activeIndex}
-            aria-label={dictionary.home.heroSliderGoToSlideLabel(slideIndex + 1)}
+            aria-label={slideLabels[slideIndex]}
             onClick={() => setIndex(slideIndex)}
             className={cn(
               "h-2 rounded-full transition-all",

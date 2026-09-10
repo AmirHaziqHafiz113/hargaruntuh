@@ -31,4 +31,20 @@ describe("HeroSection — hero Trending Deal slider (UX pass, section 2)", () =>
 
     expect(source).toMatch(/lg:grid-cols-\[minmax\(0,1fr\)_minmax\(0,380px\)\]/);
   });
+
+  it("G: resolves the heroSliderGoToSlideLabel FORMATTER FUNCTION server-side into a plain string array — never passes the function itself into HeroTrendingSlider", () => {
+    const source = readSource();
+
+    expect(source).toMatch(/slideLabels=\{trendingDeals\.map\(\(_, i\) => dictionary\.home\.heroSliderGoToSlideLabel\(i \+ 1\)\)\}/);
+  });
+
+  it("passes only resolved primitive strings (heading/previousLabel/nextLabel), never the whole `dictionary` object, into HeroTrendingSlider", () => {
+    const source = readSource();
+    const usage = source.slice(source.indexOf("<HeroTrendingSlider"), source.indexOf("<HeroTrendingSlider") + 400);
+
+    expect(usage).not.toMatch(/dictionary=\{dictionary\}/);
+    expect(usage).toMatch(/heading=\{dictionary\.home\.heroSliderHeading\}/);
+    expect(usage).toMatch(/previousLabel=\{dictionary\.home\.heroSliderPreviousLabel\}/);
+    expect(usage).toMatch(/nextLabel=\{dictionary\.home\.heroSliderNextLabel\}/);
+  });
 });

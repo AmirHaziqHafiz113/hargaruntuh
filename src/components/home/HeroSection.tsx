@@ -86,7 +86,23 @@ export function HeroSection({ dictionary, trending }: HeroSectionProps) {
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,380px)] lg:items-center">
             {heroCopy}
             <div className="flex justify-center lg:justify-end">
-              <HeroTrendingSlider deals={trendingDeals} dictionary={dictionary} />
+              {/*
+                Production bug fix: only the exact primitive strings
+                HeroTrendingSlider needs cross this Server -> Client
+                boundary — never the whole `dictionary` object (see
+                HeroTrendingSliderProps' own doc for the full incident).
+                `heroSliderGoToSlideLabel` is a formatter FUNCTION
+                ((index) => string) and is resolved here, on the server,
+                into a plain string array — a function value itself can
+                never be passed as a prop into a "use client" component.
+              */}
+              <HeroTrendingSlider
+                deals={trendingDeals}
+                heading={dictionary.home.heroSliderHeading}
+                previousLabel={dictionary.home.heroSliderPreviousLabel}
+                nextLabel={dictionary.home.heroSliderNextLabel}
+                slideLabels={trendingDeals.map((_, i) => dictionary.home.heroSliderGoToSlideLabel(i + 1))}
+              />
             </div>
           </div>
         ) : (
