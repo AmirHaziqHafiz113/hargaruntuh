@@ -53,7 +53,7 @@ export async function SiteHeader() {
           */}
           <nav
             aria-label={dictionary.nav.mainNavLabel}
-            className="hidden flex-1 lg:flex lg:justify-center"
+            className="hidden shrink-0 lg:flex lg:justify-start"
           >
             <ul className="flex items-center gap-1">
               <CategoriesDesktopDropdown label={dictionary.nav.categories} items={categoryNavItems} />
