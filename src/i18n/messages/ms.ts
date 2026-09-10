@@ -429,4 +429,41 @@ export const ms: Dictionary = {
       { heading: "Pendedahan Ini Terpakai Kepada Rakan Kongsi Semasa dan Masa Hadapan", body: "Pendedahan ini terpakai kepada program gabungan Shopee hari ini dan akan terpakai sama rata kepada mana-mana rakan gabungan tambahan yang ditambah oleh Cheapskit pada masa hadapan, di mana terpakai." },
     ],
   },
+
+  howItWorksPage: {
+    pageTitle: "Bagaimana Cheapskit Berfungsi",
+    metaDescription: "Bagaimana Cheapskit menemui, mengesahkan, dan menilai tawaran sebelum ia dipaparkan di laman — secara jelas, tanpa mereka-reka keupayaan.",
+    intro:
+      "Cheapskit memaparkan tawaran melalui proses berasaskan fakta yang sebahagian besarnya automatik. Berikut ialah apa yang sebenarnya berlaku antara harga berubah di suatu tempat dan tawaran itu dipaparkan di Cheapskit.",
+    sections: [
+      {
+        heading: "1. Cheapskit Menemui Tawaran",
+        body: "Cheapskit menjejak harga secara berterusan merentas kedai dalam talian dan pasaran yang kami liputi — kedua-dua penyenaraian pasaran khusus dan laman web peruncit biasa. Apabila harga turun atau tawaran baharu muncul, sistem kami mengesannya secara automatik; tiada apa perlu dihantar secara manual.",
+      },
+      {
+        heading: "2. Kami Mengesahkan Fakta Asas",
+        body: "Sebelum apa-apa dinilai sebagai tawaran, Cheapskit menyemak fakta asas: harga semasa, produk yang berkaitan, dan (jika benar-benar tersedia) harga sebelum ini atau harga rujukan yang tulen. Kami tidak bertindak atas harga yang tidak benar-benar kami perhatikan.",
+      },
+      {
+        heading: "3. Penyenaraian Pasaran Dibandingkan Dengan Bukti Runcit Malaysia",
+        body: "Untuk penyenaraian di pasaran seperti Shopee, Lazada, TikTok Shop, dan Zalora, Cheapskit turut mencari bukti harga runcit Malaysia yang disumberkan secara bebas — harga sebenar produk yang sama atau setara di tempat lain — supaya \"diskaun\" pasaran dapat disemak berbanding harga pasaran sebenar, bukan sekadar dakwaan harga asal penjual sendiri. Langkah perbandingan bebas ini TIDAK dijalankan untuk laman web peruncit biasa atau kedai rasmi, yang harga tersenarai dan sejarah harganya sendiri sudah menjadi fakta pihak pertama secara langsung — tiada harga pasaran ketiga untuk dibandingkan dengan cara yang sama.",
+      },
+      {
+        heading: "4. Enjin Keputusan Kami Menilai Sama Ada Ia Wajar Dipaparkan",
+        body: "Dengan data harga fakta yang telah dikumpul, enjin keputusan Cheapskit (kami panggil DealJudge secara dalaman) menentukan sama ada perubahan harga cukup bermakna secara komersial untuk dipaparkan — contohnya, membezakan penurunan sebenar yang berbaloi daripada bunyi harga rutin atau perubahan remeh. Langkah ini hanya menilai fakta yang telah dikumpul terlebih dahulu; ia tidak mereka-reka atau menyumber harga dengan sendirinya.",
+      },
+      {
+        heading: "5. Tawaran Yang Layak Dipaparkan Secara Terbuka",
+        body: "Sebaik sahaja tawaran lulus penilaian tersebut, ia dipaparkan di Cheapskit — di laman utama, halaman kategori dan pasaran, dan di halaman produk itu sendiri — dengan harga, penjimatan, dan bukti yang benar-benar kami ada, tidak lebih daripada itu.",
+      },
+      {
+        heading: "6. Harga Boleh Berubah, dan Kami Menyemak Semula Secara Berkala",
+        body: "Harga yang kami tunjukkan kepada anda boleh berubah di peruncit pada bila-bila masa, termasuk sebelum checkout anda sendiri. Cheapskit menyemak semula penyenaraian secara berkala, bukan dalam masa nyata sepenuhnya, dan mengemas kini atau menamatkan tawaran sebaik sistem kami mengesan ia tidak lagi aktif atau tidak lagi berbeza secara bermakna daripada harga biasa. Sentiasa sahkan harga akhir di checkout peruncit sendiri.",
+      },
+      {
+        heading: "7. Pendedahan Gabungan",
+        body: "Kebanyakan pautan di Cheapskit adalah pautan gabungan — jika anda membuat pembelian selepas mengikuti satu pautan, Cheapskit mungkin memperoleh komisen daripada peruncit atau pasaran, tanpa kos tambahan kepada anda. Kelayakan gabungan tidak sekali-kali mempengaruhi tawaran mana yang kami paparkan atau cara kami menilainya; lihat halaman Pendedahan Gabungan kami untuk butiran penuh.",
+      },
+    ],
+  },
 };

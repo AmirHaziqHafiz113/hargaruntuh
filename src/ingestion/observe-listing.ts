@@ -36,6 +36,7 @@ import {
   loadMarketplaceIds,
   persistListing,
   resolveMerchantId,
+  shouldRecordPriceHistorySnapshot,
 } from "./repository";
 import type { NormalizedListing } from "./types";
 import { validateListing } from "./validation";
@@ -128,7 +129,7 @@ export async function persistNormalizedListingObservation(listing: NormalizedLis
 
     const result = await persistListing(validated, { marketplaceId, merchantId, categoryId });
 
-    if (result.priceChanged) {
+    if (await shouldRecordPriceHistorySnapshot(result.listingId, result.priceChanged)) {
       await insertPriceHistory(result.listingId, validated.currentPrice, validated.originalPrice);
     }
 

@@ -10,6 +10,7 @@ const {
   validateListingMock,
   persistListingMock,
   insertPriceHistoryMock,
+  shouldRecordPriceHistorySnapshotMock,
   resolveMerchantIdMock,
   autoQueueMock,
 } = vi.hoisted(() => ({
@@ -30,6 +31,7 @@ const {
   validateListingMock: vi.fn(),
   persistListingMock: vi.fn(),
   insertPriceHistoryMock: vi.fn(),
+  shouldRecordPriceHistorySnapshotMock: vi.fn(),
   resolveMerchantIdMock: vi.fn(),
   autoQueueMock: vi.fn(),
 }));
@@ -44,6 +46,7 @@ vi.mock("@/ingestion", () => ({
   validateListing: validateListingMock,
   persistListing: persistListingMock,
   insertPriceHistory: insertPriceHistoryMock,
+  shouldRecordPriceHistorySnapshot: shouldRecordPriceHistorySnapshotMock,
   resolveMerchantId: resolveMerchantIdMock,
 }));
 vi.mock("@/social/automation/queue-service", () => ({ autoQueueSocialCandidatesForActivatedDeals: autoQueueMock }));
@@ -135,6 +138,10 @@ beforeEach(() => {
   websiteRepositoryMocks.refreshDealFacts.mockResolvedValue(undefined);
   websiteRepositoryMocks.patchDealReason.mockResolvedValue(undefined);
   websiteRepositoryMocks.rejectDealAsNotWorthPublishing.mockResolvedValue(undefined);
+  // Mirrors the real function's priceChanged passthrough — the dedicated
+  // weekly-snapshot timing scenarios are covered separately in
+  // src/ingestion/shouldRecordPriceHistorySnapshot.test.ts.
+  shouldRecordPriceHistorySnapshotMock.mockImplementation(async (_listingId: string, priceChanged: boolean) => priceChanged);
 });
 
 describe("verifyWebsiteDealCandidate — eligibility (task item 2)", () => {

@@ -495,7 +495,15 @@ const INITIAL_STATE: ShopeeQueueState = { items: [], paused: false, processing: 
  */
 export interface ShopeeCaptureBridge {
   state: ShopeeCaptureState;
-  startCapture: (affiliateUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => void;
+  /**
+   * Returns the captureId it just generated (cleanup task section 7's own
+   * production bug fix) — `runBrowserCapture` below uses this to correlate
+   * against `state.captureId`, so a captured/failed state left over from a
+   * PREVIOUS item's capture (observed before this hook has had a chance to
+   * propagate its own fresh "waiting" state across a React commit/effect
+   * cycle) can never be mistaken for this item's own result.
+   */
+  startCapture: (affiliateUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => string;
 }
 
 export interface ShopeeQueueControllerDeps {
@@ -918,6 +926,48 @@ type BrowserCaptureOutcome =
  * are themselves terminal "failed" phases). `getBridge()` is called fresh
  * on every poll tick (never captured once) so it always sees whatever the
  * React wrapper's latest `setCaptureBridge` call provided.
+ *
+ * -----------------------------------------------------------------------------
+ * Production bug fix (cleanup task section 7): the alternating odd/even
+ * CAPTURE_IDENTITY_MISMATCH pattern in bulk file-import queues
+ * -----------------------------------------------------------------------------
+ * Root cause: `getBridge()?.state` is NOT this function's own private copy
+ * — it is `useShopeeCapture()`'s CURRENT React state, relayed into the
+ * queue controller by a `useEffect` in useShopeeQueue.ts (`setCaptureBridge`)
+ * that only runs AFTER a render has committed. Calling `startCapture()`
+ * schedules a React state update (`setState({phase: "waiting", ...})`)
+ * inside the hook — it does NOT synchronously change what `getBridge().state`
+ * returns. This function's `check()` was previously called ONCE,
+ * synchronously, immediately after `startCapture()`, in the very same
+ * synchronous continuation — before React could possibly have committed
+ * that render and re-run the effect. That first `check()` therefore always
+ * read whatever `state` was leftover from the PREVIOUS item's own capture —
+ * for the very first queue item this is harmless (`{phase: "idle"}`, since
+ * nothing has run yet), but for every item after it, `state` is the
+ * PREVIOUS item's own terminal `"captured"`/`"failed"` phase. Since that
+ * phase looks exactly like a real, current result, `check()` resolved
+ * IMMEDIATELY with the WRONG item's facts/failure — producing exactly the
+ * reported pattern (item 1 has nothing stale to misread and works; item 2
+ * misreads item 1's own state; by the time item 3 starts, real async work
+ * — the server round trip inside `deps.analyzeCaptured`/`deps.analyzeLink`
+ * — has given React enough wall-clock time to flush at least one commit,
+ * so item 3 often reads genuinely fresh "waiting" state and works; item 4
+ * then repeats item 2's own misread against item 3's leftover state, and so
+ * on) — an odd/even alternation that is a direct, deterministic consequence
+ * of this event/render-timing gap, not a fault in capture identity
+ * verification itself (which was already correct — it was simply being fed
+ * the WRONG item's own facts to verify against).
+ *
+ * Fix: `startCapture()` now returns the captureId it just generated
+ * (ShopeeCaptureBridge's own doc), and every non-idle `ShopeeCaptureState`
+ * now carries the captureId it belongs to (useShopeeCapture.ts). `check()`
+ * below now REQUIRES `captureState.captureId === captureId` (the exact
+ * value just returned for THIS call) before ever treating a
+ * "captured"/"failed" phase as this item's own result — a leftover state
+ * from a previous item can never match, by construction, and simply keeps
+ * this function polling (exactly as if the bridge had not updated yet at
+ * all, which is the truthful description of what's actually happening)
+ * until the REAL result for this captureId arrives.
  */
 async function runBrowserCapture(
   getBridge: () => ShopeeCaptureBridge | null,
@@ -926,13 +976,13 @@ async function runBrowserCapture(
   itemId: string | null,
   queueItemId: string
 ): Promise<BrowserCaptureOutcome> {
-  getBridge()?.startCapture(affiliateUrl, shopId, itemId, queueItemId);
+  const captureId = getBridge()?.startCapture(affiliateUrl, shopId, itemId, queueItemId);
 
   return new Promise((resolve) => {
     const check = () => {
       const captureState = getBridge()?.state;
 
-      if (!captureState) {
+      if (!captureState || captureState.phase === "idle" || captureState.captureId !== captureId) {
         setTimeout(check, 200);
 
         return;

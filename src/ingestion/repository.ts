@@ -857,7 +857,7 @@ async function updateExistingListing(
 // Price history
 // -----------------------------------------------------------------------------
 
-/** Appends one observation. Only called when the price actually moved. */
+/** Appends one observation. Only called when shouldRecordPriceHistorySnapshot() (below) says to. */
 export async function insertPriceHistory(
   listingId: string,
   price: number,
@@ -872,4 +872,74 @@ export async function insertPriceHistory(
   if (error) {
     fail("price history insert failed", error);
   }
+}
+
+/**
+ * Weekly-snapshot price-history recording policy (cleanup task section 5:
+ * "repetitive unchanged observations do not create noisy history points").
+ * This is the ONE shared decision every `insertPriceHistory` call site
+ * consults — never a second, independently-maintained copy of this rule.
+ *
+ * A genuine price change (or a brand-new listing, which `persistListing`
+ * above already reports as `priceChanged: true`) is ALWAYS recorded
+ * immediately — this function never suppresses that. When the price is
+ * UNCHANGED, at most one "still watching, still this price" routine
+ * snapshot is allowed per rolling 7-day window per listing, so the price
+ * chart shows continuity (never gains an unrelated multi-week silent gap
+ * that could read as "no longer tracked") without accumulating daily/
+ * hourly noise for a price that never moved.
+ *
+ * Deliberately does NOT touch — and is never called by — any freshness/
+ * recheck CADENCE decision (Shopee's recheck due-window, the website
+ * watcher's scan/periodic-recheck selection, or the market-benchmark
+ * refresh-due aging in src/shopee/recheck.ts): those all decide WHETHER to
+ * re-fetch/re-evaluate a listing at all, entirely upstream of and
+ * unaffected by this function, which only ever decides whether ONE
+ * already-fetched observation gets an additional price_history ROW.
+ *
+ * Reuses the existing `price_history_listing_observed_idx (listing_id,
+ * observed_at desc)` index (0001_core_schema.sql / 0003_ingestion_hardening.sql)
+ * — no migration needed. Fails CLOSED (does not record) on a lookup error:
+ * this is a routine, low-priority continuity snapshot, never worth risking
+ * a duplicate/inconsistent write over, and the next genuine price change
+ * (or the next weekly window) recovers on its own.
+ */
+const WEEKLY_SNAPSHOT_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export async function shouldRecordPriceHistorySnapshot(
+  listingId: string,
+  priceChanged: boolean,
+  now: Date = new Date()
+): Promise<boolean> {
+  if (priceChanged) {
+    return true;
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from("price_history")
+    .select("observed_at")
+    .eq("listing_id", listingId)
+    .order("observed_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    console.error("[ingestion-repository] price-history snapshot lookup failed:", error.message);
+
+    return false;
+  }
+
+  // No prior observation at all for this listing — should not normally
+  // happen here (a listing with zero history would have priceChanged=true
+  // from its own opening observation), but recording is the safe default
+  // over silently never establishing a first history point.
+  if (!data) {
+    return true;
+  }
+
+  const lastObservedAt = (data as { observed_at: string }).observed_at;
+  const elapsedMs = now.getTime() - new Date(lastObservedAt).getTime();
+
+  return elapsedMs >= WEEKLY_SNAPSHOT_INTERVAL_MS;
 }

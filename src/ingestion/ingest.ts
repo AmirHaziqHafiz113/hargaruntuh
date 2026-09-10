@@ -37,6 +37,7 @@ import {
   recordHeartbeatAndCheckCancellation,
   recordImportError,
   resolveMerchantId,
+  shouldRecordPriceHistorySnapshot,
 } from "./repository";
 import {
   type ImportRunCounters,
@@ -324,10 +325,11 @@ async function processItem(
       categoryId,
     });
 
-    // A new listing always gets an opening observation; an existing one only
-    // when the price actually moved, so re-running an unchanged import adds
-    // no duplicate history.
-    if (result.priceChanged) {
+    // A new listing always gets an opening observation; an existing one
+    // only when the price actually moved OR a routine weekly snapshot is
+    // due (shouldRecordPriceHistorySnapshot, repository.ts) — so re-running
+    // an unchanged import adds no duplicate history beyond that.
+    if (await shouldRecordPriceHistorySnapshot(result.listingId, result.priceChanged)) {
       await insertPriceHistory(
         result.listingId,
         listing.currentPrice,

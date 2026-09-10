@@ -126,6 +126,15 @@ const fakes = vi.hoisted(() => {
     store.priceHistory.push({ listingId, price, originalPrice: originalPrice ?? null });
   }
 
+  // Fake mirrors the real function's `priceChanged` passthrough exactly —
+  // none of these fakes track observed_at timestamps, so the "routine
+  // weekly snapshot" branch (shouldRecordPriceHistorySnapshot.test.ts's own
+  // dedicated coverage) never applies here; this keeps every existing
+  // "skip on unchanged price" assertion in this file true, unchanged.
+  async function shouldRecordPriceHistorySnapshot(_listingId: string, priceChanged: boolean): Promise<boolean> {
+    return priceChanged;
+  }
+
   return {
     store,
     reset,
@@ -140,6 +149,7 @@ const fakes = vi.hoisted(() => {
     resolveMerchantId,
     persistListing,
     insertPriceHistory,
+    shouldRecordPriceHistorySnapshot,
   };
 });
 
@@ -155,6 +165,7 @@ vi.mock("./repository", () => ({
   resolveMerchantId: fakes.resolveMerchantId,
   persistListing: fakes.persistListing,
   insertPriceHistory: fakes.insertPriceHistory,
+  shouldRecordPriceHistorySnapshot: fakes.shouldRecordPriceHistorySnapshot,
 }));
 
 import { handOffDealWatchCandidates } from "@/watcher/handoff";

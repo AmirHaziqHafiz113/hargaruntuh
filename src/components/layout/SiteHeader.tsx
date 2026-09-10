@@ -1,9 +1,11 @@
 import Link from "next/link";
 
-import { LanguageSwitcher } from "@/components/layout/LanguageSwitcher";
+import { CategoriesDesktopDropdown, CategoriesMobileDisclosure } from "@/components/layout/CategoriesNavDropdown";
 import { Logo } from "@/components/layout/Logo";
+import { buildCategoryNavItems } from "@/components/layout/nav-items";
 import { Container } from "@/components/ui/Container";
 import { SearchBar } from "@/components/ui/SearchBar";
+import { categories } from "@/config/categories";
 import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 
@@ -14,13 +16,22 @@ export async function SiteHeader() {
   // header renders on every public page, and a bare fragment only resolves
   // when the visitor is already on the homepage. "/#section" always
   // navigates home first, then jumps to the section, from any page.
+  //
+  // "Categories" is rendered separately below (CategoriesDesktopDropdown /
+  // CategoriesMobileDisclosure) — it is a dropdown of the real canonical
+  // categories (src/config/categories.ts), not a plain link, so it does
+  // not belong in this flat list. "Trending" is deliberately removed from
+  // this navbar (cleanup task) — the homepage's own Trending Deals
+  // section, the trending ranking, and /deals?sort=trending all remain
+  // fully functional; only the navbar link was removed. "How It Works" now
+  // points at its own page (/how-it-works) instead of a homepage anchor.
   const navItems = [
     { label: dictionary.nav.deals, href: "/deals" },
     { label: dictionary.nav.products, href: "/products" },
-    { label: dictionary.nav.categories, href: "/#categories" },
-    { label: dictionary.nav.trending, href: "/#trending" },
-    { label: dictionary.nav.howItWorks, href: "/#how-it-works" },
+    { label: dictionary.nav.howItWorks, href: "/how-it-works" },
   ];
+
+  const categoryNavItems = buildCategoryNavItems(categories, dictionary.categories);
 
   const homeLabel = dictionary.common.homeLinkLabel(siteConfig.name);
 
@@ -36,15 +47,16 @@ export async function SiteHeader() {
             header has exactly ONE mobile<->desktop transition, not two
             staggered ones. A `md:768px` nav here previously turned on
             before the mobile search+pill block turned off at `lg:1024px`,
-            and Logo + 5 nav items + the language switcher didn't quite fit
-            in that in-between 768-1023px window (a real, verified overflow
-            at exactly 768px).
+            and Logo + nav items + search didn't quite fit in that
+            in-between 768-1023px window (a real, verified overflow at
+            exactly 768px).
           */}
           <nav
             aria-label={dictionary.nav.mainNavLabel}
             className="hidden flex-1 lg:flex lg:justify-center"
           >
             <ul className="flex items-center gap-1">
+              <CategoriesDesktopDropdown label={dictionary.nav.categories} items={categoryNavItems} />
               {navItems.map((item) => (
                 <li key={item.href}>
                   <Link
@@ -59,7 +71,20 @@ export async function SiteHeader() {
           </nav>
 
           <div className="ml-auto flex items-center gap-4">
-            <LanguageSwitcher />
+            {/*
+              Language selector temporarily hidden (cleanup task, section
+              4): translation QUALITY for MS/ZH-CN needs review before it's
+              shown to real visitors again. Nothing about the underlying
+              i18n system is removed — LanguageSwitcher.tsx, every
+              src/i18n/messages/*.ts dictionary, the cookie-based locale
+              resolution in get-locale-context.ts, and every translated
+              string all remain fully intact and functional; the public
+              site simply defaults to English (the same default an OTHER-
+              bucket visitor already got) until this is re-enabled by
+              restoring the line below. See src/i18n/config.ts for the full
+              locale-resolution matrix, which is untouched.
+            */}
+            {/* <LanguageSwitcher /> */}
             <div className="hidden lg:block lg:w-80">
               <SearchBar
                 id="site-search-desktop"
@@ -80,6 +105,7 @@ export async function SiteHeader() {
           {/* No separate breakpoint of its own — the wrapping <div>'s `lg:hidden` above already fully governs this block, matching the desktop nav's `lg:flex`. */}
           <nav aria-label={dictionary.nav.mainNavMobileLabel}>
             <ul className="no-scrollbar -mx-4 mt-3 flex gap-2 overflow-x-auto px-4">
+              <CategoriesMobileDisclosure label={dictionary.nav.categories} items={categoryNavItems} />
               {navItems.map((item) => (
                 <li key={item.href}>
                   <Link

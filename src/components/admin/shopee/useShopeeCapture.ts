@@ -169,10 +169,24 @@ function isCaptureFailureReason(value: unknown): value is ShopeeCaptureFailureRe
   return typeof value === "string" && (CAPTURE_FAILURE_REASONS as readonly string[]).includes(value);
 }
 
+/**
+ * `captureId` is present on every non-idle phase (production bug fix,
+ * cleanup task section 7 — the odd/even CAPTURE_IDENTITY_MISMATCH pattern
+ * in bulk file-import queues). See shopee-queue-controller.ts's
+ * `runBrowserCapture` for why this exists: it is the ONLY reliable way a
+ * caller polling `state` from OUTSIDE this hook (across a React commit +
+ * effect propagation gap — see setCaptureBridge's own doc) can tell "this
+ * captured/failed state belongs to the capture I JUST started" apart from
+ * "this is stale leftover state from the PREVIOUS item's own capture,
+ * which this hook has not yet had a chance to reset to 'waiting' for the
+ * new one." Without it, a caller reading `state` immediately after calling
+ * `startCapture()` — before any render has flushed — could misread a
+ * previous item's terminal outcome as the new item's own result.
+ */
 export type ShopeeCaptureState =
   | { phase: "idle" }
-  | { phase: "waiting" }
-  | { phase: "captured"; facts: CapturedShopeeFacts }
+  | { phase: "waiting"; captureId: string }
+  | { phase: "captured"; captureId: string; facts: CapturedShopeeFacts }
   /**
    * `actualShopId`/`actualItemId` are diagnostics only, populated ONLY for a
    * CAPTURE_IDENTITY_MISMATCH failure (see the extension's capture-session.js
@@ -181,7 +195,7 @@ export type ShopeeCaptureState =
    * [shopee-file-item] logging (file-import identity hardening) to record
    * expected-vs-actual; never consulted by any capture decision.
    */
-  | { phase: "failed"; reason: ShopeeCaptureFailureReason; actualShopId?: string; actualItemId?: string };
+  | { phase: "failed"; captureId: string; reason: ShopeeCaptureFailureReason; actualShopId?: string; actualItemId?: string };
 
 interface IncomingCaptureMessage {
   source?: unknown;
@@ -238,13 +252,14 @@ export function useShopeeCapture() {
           const timedOutCaptureId = captureIdRef.current;
 
           captureIdRef.current = null;
-          setState({ phase: "failed", reason: "CAPTURE_TIMEOUT" });
 
-          // Tells the extension to close the orphaned Shopee tab it opened
-          // for this capture (task Part A section 5/9) — the tab's own
-          // content script never reported back in time, so nothing else
-          // would ever ask for it to be closed.
           if (timedOutCaptureId) {
+            setState({ phase: "failed", captureId: timedOutCaptureId, reason: "CAPTURE_TIMEOUT" });
+
+            // Tells the extension to close the orphaned Shopee tab it opened
+            // for this capture (task Part A section 5/9) — the tab's own
+            // content script never reported back in time, so nothing else
+            // would ever ask for it to be closed.
             window.postMessage(
               { source: PAGE_MESSAGE_SOURCE, type: "CHEAPSKIT_SHOPEE_CAPTURE_ABORT", captureId: timedOutCaptureId },
               window.location.origin
@@ -256,17 +271,26 @@ export function useShopeeCapture() {
       }
 
       if (data.type === "CHEAPSKIT_SHOPEE_CAPTURE_RESULT") {
+        // `data.captureId` is already validated as a string equal to
+        // captureIdRef.current above — captured into a local const before
+        // clearTimers()/nulling captureIdRef.current, so the state this
+        // handler produces is unambiguously tagged with the EXACT capture
+        // this result belongs to (cleanup task section 7's own fix — see
+        // ShopeeCaptureState's own doc for why this tagging is required).
+        const resolvedCaptureId = data.captureId;
+
         clearTimers();
         captureIdRef.current = null;
 
         if (data.status === "ok") {
-          setState({ phase: "captured", facts: data.facts as CapturedShopeeFacts });
+          setState({ phase: "captured", captureId: resolvedCaptureId, facts: data.facts as CapturedShopeeFacts });
 
           return;
         }
 
         setState({
           phase: "failed",
+          captureId: resolvedCaptureId,
           reason: isCaptureFailureReason(data.status) ? data.status : "CAPTURE_TIMEOUT",
           actualShopId: typeof data.actualShopId === "string" ? data.actualShopId : undefined,
           actualItemId: typeof data.actualItemId === "string" ? data.actualItemId : undefined,
@@ -292,13 +316,13 @@ export function useShopeeCapture() {
      * from wherever Shopee's own browser/SPA flow settles. Non-null values
      * are the existing VERIFIED_IDENTITY_CAPTURE behaviour, unchanged.
      */
-    (affiliateUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => {
+    (affiliateUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string): string => {
       clearTimers();
 
       const captureId = crypto.randomUUID();
 
       captureIdRef.current = captureId;
-      setState({ phase: "waiting" });
+      setState({ phase: "waiting", captureId });
 
       window.postMessage(
         {
@@ -320,9 +344,17 @@ export function useShopeeCapture() {
       ackTimerRef.current = setTimeout(() => {
         if (captureIdRef.current === captureId) {
           captureIdRef.current = null;
-          setState({ phase: "failed", reason: "CAPTURE_EXTENSION_NOT_FOUND" });
+          setState({ phase: "failed", captureId, reason: "CAPTURE_EXTENSION_NOT_FOUND" });
         }
       }, ACK_TIMEOUT_MS);
+
+      // Returned so a caller polling `state` from OUTSIDE this hook across a
+      // React commit/effect propagation gap (shopee-queue-controller.ts's
+      // runBrowserCapture) can correlate a later-observed captured/failed
+      // state against THIS exact call, never a stale one left over from a
+      // previous capture — see ShopeeCaptureState's own doc for the full
+      // production-bug-fix rationale (cleanup task section 7).
+      return captureId;
     },
     [clearTimers]
   );

@@ -55,6 +55,7 @@ export {
   persistListing,
   recordFinalWebsiteCollectionProgress,
   resolveMerchantId,
+  shouldRecordPriceHistorySnapshot,
   toWebsiteCollectionProgress,
 } from "./repository";
 export type { MerchantInput, PersistListingContext, PersistListingResult, WebsiteCollectionProgress } from "./repository";

@@ -48,3 +48,33 @@ export const marketplaces: Record<Marketplace, MarketplaceInfo> = {
 export const realMarketplaces: MarketplaceInfo[] = Object.values(
   marketplaces
 ).filter((marketplace) => marketplace.id !== "other");
+
+/**
+ * The ONE deterministic source classification (cleanup task section 6):
+ * MARKETPLACE (a real multi-seller platform Cheapskit is configured for —
+ * Shopee, Lazada, TikTok Shop, Zalora, and any future platform added to
+ * `marketplaces` above) vs. RETAILER/OFFICIAL_STORE (an ordinary retailer
+ * website onboarded through the website watcher — Senheng, OnKing, ... —
+ * each of which gets its OWN dynamically created `marketplaces` row with a
+ * hostname-derived slug, e.g. "senheng", never one of the 4 known platform
+ * slugs — see src/operations/retailers/onboard.ts).
+ *
+ * Never classifies from title text or any heuristic — purely a membership
+ * check against this file's own fixed, configured platform list, the same
+ * list every marketplace landing page (`/marketplace/[slug]`) and the
+ * sitemap already use as the single source of truth for "which platforms
+ * are real marketplaces." A retailer's own dynamically created slug
+ * (including the literal fallback "other") is never a marketplace.
+ *
+ * Independent Malaysia retail-market comparison (Tavily-based benchmark
+ * acquisition, src/shopee/market/*) should only ever run for a MARKETPLACE
+ * listing — see that module's own SHOPEE_MARKETPLACE_SLUG gate
+ * (src/shopee/analyze.ts), which already enforces exactly this for the one
+ * marketplace with a live deal pipeline today. The website watcher
+ * (src/deals/website-candidate.ts, verify-website-candidate.ts) never
+ * imports anything under src/shopee/market or Tavily at all — see
+ * src/deals/website-market-comparison-boundary.test.ts.
+ */
+export function isMarketplacePlatformSlug(slug: string): boolean {
+  return realMarketplaces.some((marketplace) => marketplace.id === slug);
+}

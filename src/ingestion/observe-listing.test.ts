@@ -6,12 +6,14 @@ const {
   resolveMerchantIdMock,
   persistListingMock,
   insertPriceHistoryMock,
+  shouldRecordPriceHistorySnapshotMock,
 } = vi.hoisted(() => ({
   loadMarketplaceIdsMock: vi.fn(),
   loadCategoryIdsMock: vi.fn(),
   resolveMerchantIdMock: vi.fn(),
   persistListingMock: vi.fn(),
   insertPriceHistoryMock: vi.fn(),
+  shouldRecordPriceHistorySnapshotMock: vi.fn(),
 }));
 
 vi.mock("./repository", () => ({
@@ -20,6 +22,7 @@ vi.mock("./repository", () => ({
   resolveMerchantId: resolveMerchantIdMock,
   persistListing: persistListingMock,
   insertPriceHistory: insertPriceHistoryMock,
+  shouldRecordPriceHistorySnapshot: shouldRecordPriceHistorySnapshotMock,
 }));
 
 import { persistNormalizedListingObservation } from "./observe-listing";
@@ -48,6 +51,10 @@ beforeEach(() => {
   resolveMerchantIdMock.mockResolvedValue("merchant-1");
   persistListingMock.mockResolvedValue({ listingId: "listing-1", created: true, priceChanged: true });
   insertPriceHistoryMock.mockResolvedValue(undefined);
+  // Mirrors the real function's priceChanged passthrough — the dedicated
+  // weekly-snapshot timing scenarios are covered separately in
+  // src/ingestion/shouldRecordPriceHistorySnapshot.test.ts.
+  shouldRecordPriceHistorySnapshotMock.mockImplementation(async (_listingId: string, priceChanged: boolean) => priceChanged);
 });
 
 describe("persistNormalizedListingObservation — no import_runs, no runIngestion() involvement", () => {
@@ -65,13 +72,34 @@ describe("persistNormalizedListingObservation — no import_runs, no runIngestio
     expect(insertPriceHistoryMock).toHaveBeenCalledWith("listing-1", 2599, 4999);
   });
 
-  it("skips insertPriceHistory when the price did not change", async () => {
+  it("F: skips insertPriceHistory when the price did not change and no weekly snapshot is due", async () => {
     persistListingMock.mockResolvedValue({ listingId: "listing-1", created: false, priceChanged: false });
+    shouldRecordPriceHistorySnapshotMock.mockResolvedValue(false);
 
     const result = await persistNormalizedListingObservation(listing());
 
     expect(result).toEqual({ ok: true, listingId: "listing-1", created: false, priceChanged: false });
     expect(insertPriceHistoryMock).not.toHaveBeenCalled();
+  });
+
+  it("G: records an unchanged price anyway when shouldRecordPriceHistorySnapshot says a weekly snapshot is due", async () => {
+    persistListingMock.mockResolvedValue({ listingId: "listing-1", created: false, priceChanged: false });
+    shouldRecordPriceHistorySnapshotMock.mockResolvedValue(true);
+
+    const result = await persistNormalizedListingObservation(listing());
+
+    expect(result).toEqual({ ok: true, listingId: "listing-1", created: false, priceChanged: false });
+    expect(shouldRecordPriceHistorySnapshotMock).toHaveBeenCalledWith("listing-1", false);
+    expect(insertPriceHistoryMock).toHaveBeenCalledWith("listing-1", 2599, 4999);
+  });
+
+  it("H: a genuine price change always records immediately, regardless of shouldRecordPriceHistorySnapshot's own timing logic", async () => {
+    persistListingMock.mockResolvedValue({ listingId: "listing-1", created: false, priceChanged: true });
+
+    const result = await persistNormalizedListingObservation(listing());
+
+    expect(result).toEqual({ ok: true, listingId: "listing-1", created: false, priceChanged: true });
+    expect(insertPriceHistoryMock).toHaveBeenCalledWith("listing-1", 2599, 4999);
   });
 
   it("rejects an invalid listing with validation_failed — never touches marketplace/merchant/persist at all", async () => {

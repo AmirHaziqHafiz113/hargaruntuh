@@ -357,4 +357,6 @@ export interface Dictionary {
   privacy: StaticContentPageCopy;
   /** /affiliate-disclosure — footer "Affiliate Disclosure" link. */
   affiliateDisclosure: StaticContentPageCopy;
+  /** /how-it-works — navbar "How It Works" link (cleanup task section 2: its own page, not a homepage anchor). Distinct from `home.howItWorks*` (the homepage's own shorter 3-step teaser section, which stays as-is). */
+  howItWorksPage: StaticContentPageCopy;
 }

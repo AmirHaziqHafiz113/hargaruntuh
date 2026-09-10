@@ -58,6 +58,7 @@ import {
   insertPriceHistory,
   persistListing,
   resolveMerchantId,
+  shouldRecordPriceHistorySnapshot,
   validateListing,
   type NormalizedListing,
 } from "@/ingestion";
@@ -256,7 +257,7 @@ async function refreshListingPriceObservation(
       categoryId: null,
     });
 
-    if (persisted.priceChanged) {
+    if (await shouldRecordPriceHistorySnapshot(persisted.listingId, persisted.priceChanged)) {
       await insertPriceHistory(persisted.listingId, validated.value.currentPrice, validated.value.originalPrice);
     }
   } catch (error) {

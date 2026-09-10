@@ -71,6 +71,13 @@ describe("sitemap — static informational/legal pages (SEO/organic-discovery re
     expect(urls).toContain("https://cheapskit.com/privacy");
     expect(urls).toContain("https://cheapskit.com/affiliate-disclosure");
   });
+
+  it("C: includes /how-it-works (its own page, no longer a homepage anchor)", async () => {
+    const entries = await sitemap();
+    const urls = entries.map((entry) => entry.url);
+
+    expect(urls).toContain("https://cheapskit.com/how-it-works");
+  });
 });
 
 describe("sitemap — never includes non-canonical/low-value URLs (SEO/organic-discovery readiness task, section 2)", () => {

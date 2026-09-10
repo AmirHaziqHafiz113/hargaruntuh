@@ -62,21 +62,26 @@ function needsCaptureResult(overrides: Record<string, unknown> = {}) {
  * that attempt's outcome shortly after, mirroring the real async
  * postMessage round trip.
  */
-function makeSequencedCaptureBridge(outcomes: ShopeeCaptureState[]): ShopeeCaptureBridge & { startCapture: ReturnType<typeof vi.fn> } {
+type CaptureOutcomeWithoutId = Omit<Extract<ShopeeCaptureState, { phase: "failed" }>, "captureId"> | Omit<Extract<ShopeeCaptureState, { phase: "captured" }>, "captureId">;
+
+function makeSequencedCaptureBridge(outcomes: CaptureOutcomeWithoutId[]): ShopeeCaptureBridge & { startCapture: ReturnType<typeof vi.fn> } {
   let attempt = 0;
   const bridge = {
-    state: IDLE_CAPTURE_STATE,
+    state: IDLE_CAPTURE_STATE as ShopeeCaptureState,
     startCapture: vi.fn(),
   };
 
   bridge.startCapture.mockImplementation(() => {
     const outcome = outcomes[Math.min(attempt, outcomes.length - 1)];
+    const captureId = `capture-${attempt}`;
 
     attempt += 1;
     bridge.state = IDLE_CAPTURE_STATE;
     setTimeout(() => {
-      bridge.state = outcome;
+      bridge.state = { ...outcome, captureId } as ShopeeCaptureState;
     }, 20);
+
+    return captureId;
   });
 
   return bridge;
@@ -141,6 +146,7 @@ describe("createShopeeQueueController — automatic retry for transient browser-
       state: IDLE_CAPTURE_STATE,
       startCapture: vi.fn((affiliateUrl: string) => {
         const thisCall = callIndex;
+        const captureId = `capture-${thisCall}`;
 
         callIndex += 1;
         bridge.state = IDLE_CAPTURE_STATE;
@@ -150,12 +156,14 @@ describe("createShopeeQueueController — automatic retry for transient browser-
         // immediately.
         const outcome =
           thisCall === 1
-            ? { phase: "failed" as const, reason: "CAPTURE_IDENTITY_MISMATCH" as const }
-            : { phase: "captured" as const, facts: { shopId: affiliateUrl, itemId: affiliateUrl, title: affiliateUrl, currentPrice: 100 } as never };
+            ? { phase: "failed" as const, captureId, reason: "CAPTURE_IDENTITY_MISMATCH" as const }
+            : { phase: "captured" as const, captureId, facts: { shopId: affiliateUrl, itemId: affiliateUrl, title: affiliateUrl, currentPrice: 100 } as never };
 
         setTimeout(() => {
           bridge.state = outcome;
         }, 20);
+
+        return captureId;
       }),
     };
 
@@ -528,13 +536,18 @@ describe("createShopeeQueueController — file-import identity hardening end-to-
       state: IDLE_CAPTURE_STATE as ShopeeCaptureState,
       startCapture: vi.fn((affiliateUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => {
         calls.push({ affiliateUrl, shopId, itemId, queueItemId });
+        const captureId = crypto.randomUUID();
+
         bridge.state = IDLE_CAPTURE_STATE;
         setTimeout(() => {
           bridge.state = {
             phase: "captured",
+            captureId,
             facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: `product-${itemId}`, currentPrice: 100 } as never,
           };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -649,6 +662,8 @@ describe("createShopeeQueueController — file-import identity hardening end-to-
       state: IDLE_CAPTURE_STATE,
       startCapture: vi.fn((affiliateUrl: string, shopId: string | null, itemId: string | null) => {
         calls.push({ affiliateUrl, shopId, itemId });
+        const captureId = crypto.randomUUID();
+
         bridge.state = IDLE_CAPTURE_STATE;
 
         setTimeout(() => {
@@ -656,9 +671,11 @@ describe("createShopeeQueueController — file-import identity hardening end-to-
           const matches = isDiscoverIdentity || (shopId === actualShopId && itemId === actualItemId);
 
           bridge.state = matches
-            ? { phase: "captured", facts: { shopId: actualShopId, itemId: actualItemId, title: "p", currentPrice: 100 } as never }
-            : { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" };
+            ? { phase: "captured", captureId, facts: { shopId: actualShopId, itemId: actualItemId, title: "p", currentPrice: 100 } as never }
+            : { phase: "failed", captureId, reason: "CAPTURE_IDENTITY_MISMATCH" };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -778,6 +795,7 @@ describe("createShopeeQueueController — file-import identity hardening end-to-
         attempt += 1;
 
         const thisAttempt = attempt;
+        const captureId = `capture-${thisAttempt}`;
 
         bridge.state = IDLE_CAPTURE_STATE;
         setTimeout(() => {
@@ -786,9 +804,11 @@ describe("createShopeeQueueController — file-import identity hardening end-to-
           // proving the retry still used the file's own identity.
           bridge.state =
             thisAttempt === 1
-              ? { phase: "failed", reason: "CAPTURE_TIMEOUT" }
-              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+              ? { phase: "failed", captureId, reason: "CAPTURE_TIMEOUT" }
+              : { phase: "captured", captureId, facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -916,14 +936,18 @@ describe("createShopeeQueueController — file-import identity hardening end-to-
         attemptsByUrl.set(affiliateUrl, attempt);
         bridge.state = IDLE_CAPTURE_STATE;
 
+        const captureId = `capture-${affiliateUrl}-${attempt}`;
+
         setTimeout(() => {
           // Row B's FIRST attempt fails transiently; every other attempt
           // (including row B's own retry) succeeds.
           bridge.state =
             affiliateUrl === "https://s.shopee.com.my/row-B" && attempt === 1
-              ? { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" }
-              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+              ? { phase: "failed", captureId, reason: "CAPTURE_IDENTITY_MISMATCH" }
+              : { phase: "captured", captureId, facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -972,12 +996,16 @@ describe("createShopeeQueueController — file-import identity hardening end-to-
         attemptsByUrl.set(affiliateUrl, attempt);
         bridge.state = IDLE_CAPTURE_STATE;
 
+        const captureId = `capture-${affiliateUrl}-${attempt}`;
+
         setTimeout(() => {
           bridge.state =
             affiliateUrl === "https://s.shopee.com.my/row-D" && attempt === 1
-              ? { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" }
-              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+              ? { phase: "failed", captureId, reason: "CAPTURE_IDENTITY_MISMATCH" }
+              : { phase: "captured", captureId, facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -1037,13 +1065,18 @@ describe("createShopeeQueueController — file-import capture navigates the Prod
       state: IDLE_CAPTURE_STATE,
       startCapture: vi.fn((navigationUrl: string, shopId: string | null, itemId: string | null, queueItemId?: string) => {
         calls.push({ navigationUrl, shopId, itemId, queueItemId });
+        const captureId = crypto.randomUUID();
+
         bridge.state = IDLE_CAPTURE_STATE;
         setTimeout(() => {
           bridge.state = {
             phase: "captured",
+            captureId,
             facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: `product-${itemId}`, currentPrice: 100 } as never,
           };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -1139,12 +1172,16 @@ describe("createShopeeQueueController — file-import capture navigates the Prod
         attemptsByUrl.set(navigationUrl, attempt);
         bridge.state = IDLE_CAPTURE_STATE;
 
+        const captureId = `capture-${navigationUrl}-${attempt}`;
+
         setTimeout(() => {
           bridge.state =
             navigationUrl === "https://shopee.com.my/product/shop-B/item-B" && attempt === 1
-              ? { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" }
-              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+              ? { phase: "failed", captureId, reason: "CAPTURE_IDENTITY_MISMATCH" }
+              : { phase: "captured", captureId, facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -1181,12 +1218,16 @@ describe("createShopeeQueueController — file-import capture navigates the Prod
         attemptsByUrl.set(navigationUrl, attempt);
         bridge.state = IDLE_CAPTURE_STATE;
 
+        const captureId = `capture-${navigationUrl}-${attempt}`;
+
         setTimeout(() => {
           bridge.state =
             navigationUrl === "https://shopee.com.my/product/shop-D/item-D" && attempt === 1
-              ? { phase: "failed", reason: "CAPTURE_IDENTITY_MISMATCH" }
-              : { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
+              ? { phase: "failed", captureId, reason: "CAPTURE_IDENTITY_MISMATCH" }
+              : { phase: "captured", captureId, facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 100 } as never };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -1246,13 +1287,17 @@ describe("createShopeeQueueController — file-import capture navigates the Prod
     const bridge: ShopeeCaptureBridge = {
       state: IDLE_CAPTURE_STATE,
       startCapture: vi.fn((_navigationUrl: string, shopId: string | null, itemId: string | null) => {
+        const captureId = crypto.randomUUID();
+
         bridge.state = IDLE_CAPTURE_STATE;
         setTimeout(() => {
           // A genuinely captured price, unrelated to anything a CSV "Price"
           // column might have hinted (which ShopeeQueueSourceRow doesn't
           // even carry a field for).
-          bridge.state = { phase: "captured", facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 555.55 } as never };
+          bridge.state = { phase: "captured", captureId, facts: { shopId: shopId ?? "unknown", itemId: itemId ?? "unknown", title: "p", currentPrice: 555.55 } as never };
         }, 5);
+
+        return captureId;
       }),
     };
 
@@ -1261,5 +1306,162 @@ describe("createShopeeQueueController — file-import capture navigates the Prod
     await waitFor(() => controller.getState().processing === false, 5000);
 
     expect(controller.getState().items[0].currentPrice).toBe(555.55);
+  });
+});
+
+// -----------------------------------------------------------------------------
+// N (cleanup task section 7): deterministic 10-item regression reproducing the
+// ACTUAL async event/render-timing race, not just pure queue objects.
+//
+// Every other bridge mock in this file synchronously resets `bridge.state =
+// IDLE_CAPTURE_STATE` inside `startCapture()`, before any async outcome
+// lands. That is NOT how the real `useShopeeCapture()` hook behaves: its
+// `setState({ phase: "waiting", captureId })` call only becomes visible to
+// an OUTSIDE reader (shopee-queue-controller.ts's `getBridge().state`,
+// wired through useShopeeQueue.ts's `useEffect([capture, controller])`)
+// after a React commit + effect propagation delay — never synchronously in
+// the same tick as `startCapture()` returning. That gap is exactly the
+// production bug: `runBrowserCapture`'s FIRST poll (`check()`) runs
+// synchronously, in the same tick as `startCapture()`, and previously had
+// nothing to distinguish "stale state left over from the PREVIOUS item's
+// own capture" from "a genuine result for THIS item" — producing the
+// reported odd/even CAPTURE_IDENTITY_MISMATCH alternation.
+//
+// `makeRealisticRaceBridge` below faithfully reproduces that gap: it never
+// touches `state` synchronously inside `startCapture()`, and only updates
+// it after a macrotask delay — so the very first synchronous `check()`
+// call for item N always sees whatever item N-1's own capture last left
+// behind (a genuine "captured"/"failed" terminal phase, not idle) for
+// every item after the first. This is the realistic shape the task asked
+// for, not a simplified queue-object simulation.
+// -----------------------------------------------------------------------------
+
+describe("createShopeeQueueController — 10-item async event/render-timing regression (task section 7, letter N)", () => {
+  function makeRealisticRaceBridge(): ShopeeCaptureBridge & { startCapture: ReturnType<typeof vi.fn> } {
+    let counter = 0;
+    const bridge = {
+      state: IDLE_CAPTURE_STATE as ShopeeCaptureState,
+      startCapture: vi.fn(),
+    };
+
+    bridge.startCapture.mockImplementation((affiliateUrl: string, shopId: string | null, itemId: string | null) => {
+      const captureId = `capture-${counter}`;
+
+      counter += 1;
+
+      // Deliberately NOT synchronous, and deliberately does NOT reset
+      // `bridge.state` before scheduling — the real hook leaves whatever
+      // state was last committed sitting there until its OWN next commit,
+      // exactly the gap that produced the production bug.
+      setTimeout(() => {
+        bridge.state = { phase: "waiting", captureId };
+
+        setTimeout(() => {
+          bridge.state = {
+            phase: "captured",
+            captureId,
+            facts: { shopId: shopId ?? affiliateUrl, itemId: itemId ?? affiliateUrl, title: affiliateUrl, currentPrice: 100 } as never,
+          };
+        }, 15);
+      }, 15);
+
+      return captureId;
+    });
+
+    return bridge;
+  }
+
+  it("N: 10 file-import items, each needing browser capture — every terminal result belongs to exactly ONE queue item, no odd/even cross-contamination", async () => {
+    const letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
+    const rows: ShopeeQueueSourceRow[] = letters.map((letter) => ({
+      affiliateUrl: `https://s.shopee.com.my/row-${letter}`,
+      expectedShopId: `shop-${letter}`,
+      expectedItemId: `item-${letter}`,
+    }));
+
+    const analyzeLink = vi.fn().mockImplementation(() => Promise.resolve({ status: "result" as const, result: { status: "BROWSER_RESOLUTION_REQUIRED" as const } }));
+    const analyzeCaptured = vi.fn().mockImplementation((_affiliateUrl: string, facts: unknown) =>
+      Promise.resolve({ status: "result" as const, result: { status: "STRONG_DEAL" as const, score: 90, facts } })
+    );
+    const deps: ShopeeQueueControllerDeps = {
+      analyzeLink,
+      analyzeCaptured,
+      checkExtensionReady: vi.fn().mockResolvedValue(true),
+    };
+    const controller = createShopeeQueueController(deps);
+    const bridge = makeRealisticRaceBridge();
+
+    controller.setCaptureBridge(bridge);
+
+    await controller.processImportedRows(rows);
+    await waitFor(() => controller.getState().processing === false, 15000);
+
+    const state = controller.getState();
+
+    expect(state.items).toHaveLength(10);
+    // Every single item — odd AND even queue positions alike — reached
+    // PUBLISHED with its OWN correct identity. No item was ever resolved
+    // using another item's stale leftover capture state.
+    expect(bridge.startCapture).toHaveBeenCalledTimes(10);
+
+    for (const letter of letters) {
+      const item = state.items.find((candidate) => candidate.affiliateUrl === `https://s.shopee.com.my/row-${letter}`);
+
+      expect(item?.status).toBe("PUBLISHED");
+      expect(item?.shopId).toBe(`shop-${letter}`);
+      expect(item?.itemId).toBe(`item-${letter}`);
+    }
+  }, 20000);
+
+  it("without captureId correlation, the same realistic race bridge WOULD misattribute a stale result (proves the fix is load-bearing, not incidental)", async () => {
+    // A minimal standalone reproduction of the OLD buggy `runBrowserCapture`
+    // (pre-fix): its very first `check()` call only ever tested `!captureState`,
+    // never correlating against the captureId `startCapture()` returned.
+    function legacyRunBrowserCapture(
+      bridge: ShopeeCaptureBridge,
+      affiliateUrl: string,
+      shopId: string | null,
+      itemId: string | null
+    ): Promise<ShopeeCaptureState> {
+      bridge.startCapture(affiliateUrl, shopId, itemId);
+
+      return new Promise((resolve) => {
+        const check = () => {
+          const captureState = bridge.state;
+
+          // The bug: no captureId correlation at all — only "does SOME
+          // terminal-shaped state exist right now."
+          if (!captureState || captureState.phase === "idle" || captureState.phase === "waiting") {
+            setTimeout(check, 20);
+
+            return;
+          }
+
+          resolve(captureState);
+        };
+
+        check();
+      });
+    }
+
+    const bridge = makeRealisticRaceBridge();
+
+    // Item 1: nothing stale exists yet, so this one is never at risk —
+    // exactly matching the production report ("item 1 works").
+    const first = await legacyRunBrowserCapture(bridge, "https://s.shopee.com.my/row-1", "shop-1", "item-1");
+
+    expect(first).toMatchObject({ phase: "captured", facts: { shopId: "shop-1" } });
+
+    // Item 2: `legacyRunBrowserCapture` calls `startCapture` for item 2 and
+    // immediately, synchronously, calls `check()` in the same tick — at
+    // that exact instant `bridge.state` still holds item 1's own leftover
+    // "captured" result (the real gap: the new capture's "waiting" state
+    // has not been scheduled to land for another 15ms). The legacy check
+    // has nothing to tell these apart, so it misattributes item 1's facts
+    // to item 2 — the exact reported odd/even bug.
+    const second = await legacyRunBrowserCapture(bridge, "https://s.shopee.com.my/row-2", "shop-2", "item-2");
+
+    expect((second as { facts: { shopId: string } }).facts.shopId).toBe("shop-1");
+    expect((second as { facts: { shopId: string } }).facts.shopId).not.toBe("shop-2");
   });
 });

@@ -613,4 +613,41 @@ export const en: Dictionary = {
       },
     ],
   },
+
+  howItWorksPage: {
+    pageTitle: "How Cheapskit Works",
+    metaDescription: "How Cheapskit discovers, verifies, and judges deals before they appear on the site — in plain terms, with no invented capabilities.",
+    intro:
+      "Cheapskit surfaces deals through a factual, largely automated process. Here is exactly what happens between a price changing somewhere and a deal appearing on Cheapskit.",
+    sections: [
+      {
+        heading: "1. Cheapskit Discovers Deals",
+        body: "Cheapskit continuously tracks prices across the online stores and marketplaces it covers — both dedicated marketplace listings and ordinary retailer websites. When a price drops or a new offer appears, our systems pick it up automatically; nothing needs to be submitted by hand.",
+      },
+      {
+        heading: "2. We Verify the Underlying Facts",
+        body: "Before anything is judged as a deal, Cheapskit checks the basic facts: the current price, the product it belongs to, and (where genuinely available) a real previous or reference price. We do not act on a price we have not actually observed.",
+      },
+      {
+        heading: "3. Marketplace Listings Are Compared Against Malaysia Retail Evidence",
+        body: "For listings on marketplaces like Shopee, Lazada, TikTok Shop, and Zalora, Cheapskit also looks for independently sourced Malaysia retail price evidence — what the same or an equivalent product genuinely sells for elsewhere — so a marketplace \"discount\" can be checked against real market prices, not just a seller's own claimed original price. This independent comparison step does not run for ordinary retailer or official-store websites, whose own listed price and price history are already the direct, first-party facts — there is no third marketplace price to compare them against in the same way.",
+      },
+      {
+        heading: "4. Our Decision Engine Judges Whether It's Worth Surfacing",
+        body: "With the factual price data gathered, Cheapskit's decision engine (we call it DealJudge internally) determines whether a price movement is commercially meaningful enough to show — for example, distinguishing a genuine, worthwhile drop from routine price noise or a trivial change. This step only ever assesses facts that were already gathered beforehand; it does not invent prices or source them on its own.",
+      },
+      {
+        heading: "5. A Qualifying Deal Appears Publicly",
+        body: "Once a deal passes that judgement, it appears on Cheapskit — on the homepage, in category and marketplace pages, and on the product's own page — with the price, savings, and evidence we actually have, never more than that.",
+      },
+      {
+        heading: "6. Prices Can Change, and We Recheck Periodically",
+        body: "A price we showed you can change at the retailer at any time, including before your own checkout. Cheapskit rechecks listings periodically rather than in true real time, and updates or expires a deal once our systems observe that it is no longer active or no longer meaningfully different from the regular price. Always confirm the final price at the retailer's own checkout.",
+      },
+      {
+        heading: "7. Affiliate Disclosure",
+        body: "Many of the links on Cheapskit are affiliate links — if you make a purchase after following one, Cheapskit may earn a commission from the retailer or marketplace, at no extra cost to you. Affiliate eligibility never influences which deals we surface or how we score them; see our Affiliate Disclosure page for the full detail.",
+      },
+    ],
+  },
 };

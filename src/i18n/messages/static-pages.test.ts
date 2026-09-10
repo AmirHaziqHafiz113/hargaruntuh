@@ -5,7 +5,7 @@ import { ms } from "./ms";
 import { zhCN } from "./zh-CN";
 import type { StaticContentPageCopy } from "./types";
 
-const STATIC_PAGE_KEYS = ["about", "contact", "terms", "privacy", "affiliateDisclosure"] as const;
+const STATIC_PAGE_KEYS = ["about", "contact", "terms", "privacy", "affiliateDisclosure", "howItWorksPage"] as const;
 
 const LOCALES = [
   ["en", en],
