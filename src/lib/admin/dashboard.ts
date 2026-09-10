@@ -21,11 +21,13 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import type {
   AdminDashboardOverview,
+  AttentionItem,
   CatalogMetrics,
   ClickMetrics,
   DealMetrics,
   ImportMetrics,
   MetricValue,
+  RecentActivityEvent,
   RecentDealActivity,
   RecentDealActivityResult,
   RecentImportRun,
@@ -84,10 +86,18 @@ function startOfTodayInMalaysia(now: Date): Date {
 }
 
 export async function getCatalogMetrics(): Promise<CatalogMetrics> {
-  const [totalProducts, activeListings, merchants, marketplaces] = await Promise.all([
+  const [totalProducts, activeProducts, activeListings, merchants, marketplaces] = await Promise.all([
     toCountMetric(
       () => supabaseAdmin.from("products").select("*", { count: "exact", head: true }),
       "total products"
+    ),
+    toCountMetric(
+      () =>
+        supabaseAdmin
+          .from("products")
+          .select("*", { count: "exact", head: true })
+          .eq("status", "active"),
+      "active products"
     ),
     toCountMetric(
       () =>
@@ -113,6 +123,7 @@ export async function getCatalogMetrics(): Promise<CatalogMetrics> {
 
   return {
     totalProducts,
+    activeProducts,
     activeListings,
     merchants,
     marketplaces,
@@ -420,11 +431,13 @@ export async function getRecentDealActivity(
  * reads the single newest run (recentImportRuns is already ordered newest
  * first, so its first element IS the latest run globally — no separate
  * query needed). `deals` and `clickTracking` summarize what the other
- * already-fetched metrics show.
+ * already-fetched metrics show. `scheduler` summarizes `imports.sourcesOverdue`
+ * — a schedule-enabled source whose `next_run_at` has already passed.
  */
 function deriveSystemStatus(
   deals: DealMetrics,
   clicks: ClickMetrics,
+  imports: ImportMetrics,
   recentImportRuns: RecentImportRunsResult
 ): SystemStatus {
   const ingestion: SystemStatus["ingestion"] = (() => {
@@ -462,7 +475,104 @@ function deriveSystemStatus(
       ? "unavailable"
       : "operational";
 
-  return { ingestion, deals: dealsStatus, clickTracking };
+  const scheduler: SystemStatus["scheduler"] =
+    imports.sourcesOverdue.status === "error"
+      ? "unavailable"
+      : imports.sourcesOverdue.value > 0
+        ? "needs-attention"
+        : "healthy";
+
+  return { ingestion, deals: dealsStatus, clickTracking, scheduler };
+}
+
+/**
+ * The Dashboard's "Attention Required" block (Admin IA cleanup, section 5B)
+ * — only ever non-empty when something genuinely needs a look. Built from
+ * signals this file already computes; no new query. A failed run within the
+ * last 24h is reported as a COUNT (more actionable than a single "latest
+ * run failed" line); a failed run OLDER than 24h with nothing since is
+ * still surfaced via the ingestion status, so a stale failure is never
+ * silently dropped just because it isn't within the 24h window anymore.
+ */
+export function deriveAttentionItems(
+  systemStatus: SystemStatus,
+  imports: ImportMetrics
+): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const failedLast24h = imports.failedRunsLast24h.status === "ok" ? imports.failedRunsLast24h.value : 0;
+
+  if (failedLast24h > 0) {
+    items.push({
+      id: "failed-imports-24h",
+      label: `${failedLast24h} failed import${failedLast24h === 1 ? "" : "s"} in the last 24 hours`,
+      description: "Review the import history for details.",
+      href: "/admin/imports",
+    });
+  } else if (systemStatus.ingestion === "needs-attention") {
+    items.push({
+      id: "latest-import-failed",
+      label: "Latest import did not complete successfully",
+      description: "No successful run since — check the import history.",
+      href: "/admin/imports",
+    });
+  }
+
+  const overdue = imports.sourcesOverdue.status === "ok" ? imports.sourcesOverdue.value : 0;
+
+  if (overdue > 0) {
+    items.push({
+      id: "sources-overdue",
+      label: `${overdue} source${overdue === 1 ? "" : "s"} overdue for a scheduled import`,
+      description: "A retailer/source is due for its next scheduled run.",
+      href: "/admin/sources",
+    });
+  }
+
+  return items;
+}
+
+/**
+ * The Dashboard's compact "Recent Activity" feed (Admin IA cleanup, section
+ * 5B) — merges the two existing, already-fetched result sets (import runs +
+ * deal activity) into one chronological list, newest first, capped at
+ * `limit`. Replaces the two separate full-history tables the old dashboard
+ * rendered inline; the full tables remain available at their own pages
+ * (/admin/imports, /admin/deals) via the "View all" links this task adds.
+ */
+export function buildRecentActivityFeed(
+  recentImportRuns: RecentImportRunsResult,
+  recentDealActivity: RecentDealActivityResult,
+  limit = 5
+): RecentActivityEvent[] {
+  const importEvents: RecentActivityEvent[] =
+    recentImportRuns.status === "ok"
+      ? recentImportRuns.runs.map((run) => ({
+          id: `import-${run.id}`,
+          kind: "import" as const,
+          title: run.sourceName ?? "Unknown source",
+          detail: `${run.itemsProcessed} processed, ${run.errorCount} errors`,
+          status: run.status,
+          timestamp: run.startedAt,
+          href: "/admin/imports",
+        }))
+      : [];
+
+  const dealEvents: RecentActivityEvent[] =
+    recentDealActivity.status === "ok"
+      ? recentDealActivity.deals.map((deal) => ({
+          id: `deal-${deal.dealId}`,
+          kind: "deal" as const,
+          title: deal.listingTitle,
+          detail: `${deal.marketplaceName} · score ${deal.score}`,
+          status: deal.status,
+          timestamp: deal.detectedAt,
+          href: deal.productSlug ? `/products/${deal.productSlug}` : null,
+        }))
+      : [];
+
+  return [...importEvents, ...dealEvents]
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+    .slice(0, limit);
 }
 
 /**
@@ -488,6 +598,6 @@ export async function getAdminDashboardOverview(): Promise<AdminDashboardOvervie
     clicks,
     recentImportRuns,
     recentDealActivity,
-    systemStatus: deriveSystemStatus(deals, clicks, recentImportRuns),
+    systemStatus: deriveSystemStatus(deals, clicks, imports, recentImportRuns),
   };
 }

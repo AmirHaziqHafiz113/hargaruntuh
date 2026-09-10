@@ -11,6 +11,15 @@ import type { AnalyticsDateRange, AnalyticsRangePreset, TrendBucket } from "./da
 export type { AnalyticsDateRange, AnalyticsRangePreset, TrendBucket };
 
 // -----------------------------------------------------------------------------
+// Tabs (Admin IA cleanup, section 5C) — `?tab=` URL state, same GET/searchParams
+// convention every other filter on this page already uses (no client JS).
+// -----------------------------------------------------------------------------
+
+export const ADMIN_ANALYTICS_TABS = ["overview", "products", "deals", "sources", "campaigns"] as const;
+export type AdminAnalyticsTab = (typeof ADMIN_ANALYTICS_TABS)[number];
+export const DEFAULT_ADMIN_ANALYTICS_TAB: AdminAnalyticsTab = "overview";
+
+// -----------------------------------------------------------------------------
 // Page-level (shared) filters
 // -----------------------------------------------------------------------------
 

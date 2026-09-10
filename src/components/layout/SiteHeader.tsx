@@ -39,7 +39,7 @@ export async function SiteHeader() {
     <header className="sticky top-0 z-50 border-b border-line bg-header/95 backdrop-blur">
       <Container>
         <div className="flex h-16 items-center gap-2 sm:gap-4">
-          <Logo homeLabel={homeLabel} className="shrink-0" />
+          <Logo homeLabel={homeLabel} size="lg" className="shrink-0" />
 
           {/*
             lg, not md: this must line up with the mobile block's own

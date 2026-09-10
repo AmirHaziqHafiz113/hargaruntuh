@@ -6,6 +6,15 @@ interface LogoProps {
   className?: string;
   /** Already-localized accessible label, e.g. dictionary.common.homeLinkLabel(siteConfig.name) — Logo itself stays locale-agnostic. */
   homeLabel: string;
+  /**
+   * "default" (unchanged) — used by the footer. "lg" — used only by
+   * SiteHeader (task: "increase the visual size of the logo" in the
+   * navbar specifically, without changing its footer rendering, which
+   * nothing in that task touched). Scoped as a prop rather than changing
+   * Logo's own base classes so the footer's sizing/layout stays exactly
+   * as it was.
+   */
+  size?: "default" | "lg";
 }
 
 /**
@@ -36,14 +45,25 @@ const LOGO_SRC = "/brand/Logo%20Black%20bg.png";
  * One asset, used identically in the header and the footer — sized purely
  * with CSS (`w-auto` + explicit heights + `object-contain`), never
  * stretched, never cropped. The source lockup is wide (2172x724, ~3:1), so
- * it's shown smaller on the narrowest phones (`h-7`) and at full size from
- * `sm` up (`h-9`) — verified empirically not to reintroduce the 320px
- * header overflow a previous pass already fixed (see the report this
- * shipped under). It stays visible at every width rather than being hidden
- * below some breakpoint — an invisible logo would leave the header with no
- * visible home link at all on the narrowest phones, worse than a smaller one.
+ * it's shown smaller on the narrowest phones and larger from `sm` up —
+ * verified empirically not to reintroduce the 320px header overflow a
+ * previous pass already fixed (see the report this shipped under). It
+ * stays visible at every width rather than being hidden below some
+ * breakpoint — an invisible logo would leave the header with no visible
+ * home link at all on the narrowest phones, worse than a smaller one.
+ *
+ * `size="lg"` (SiteHeader only — the footer keeps `size="default"`, the
+ * original sizing) moderately increases every step (h-7→h-8 mobile,
+ * h-9→h-11 from `sm`, plus a new h-12 from `lg`) while staying well inside
+ * the header's own fixed `h-16` (64px) row — 48px at `lg` leaves 8px of
+ * vertical breathing room each side, so the header never grows taller.
  */
-export function Logo({ className, homeLabel }: LogoProps) {
+const SIZE_CLASSES: Record<NonNullable<LogoProps["size"]>, string> = {
+  default: "h-7 sm:h-9",
+  lg: "h-8 sm:h-11 lg:h-12",
+};
+
+export function Logo({ className, homeLabel, size = "default" }: LogoProps) {
   return (
     <Link href="/" aria-label={homeLabel} className={cn("inline-flex items-center", className)}>
       {/* eslint-disable-next-line @next/next/no-img-element -- local static brand asset, no remote-image pipeline needed */}
@@ -52,7 +72,7 @@ export function Logo({ className, homeLabel }: LogoProps) {
         alt="Cheapskit"
         width={2172}
         height={724}
-        className="h-7 w-auto max-w-[45vw] object-contain sm:h-9 sm:max-w-none"
+        className={cn(SIZE_CLASSES[size], "w-auto max-w-[45vw] object-contain sm:max-w-none")}
       />
     </Link>
   );

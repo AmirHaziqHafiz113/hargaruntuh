@@ -86,7 +86,7 @@ export default async function HomePage() {
 
   return (
     <>
-      <HeroSection dictionary={dictionary} />
+      <HeroSection dictionary={dictionary} trending={trending} />
       <TrendingDealsSection result={trending} dictionary={dictionary} locale={locale} />
       <PriceDropsSection result={priceDrops} dictionary={dictionary} locale={locale} />
       <CategoriesSection categoryCounts={categoryCounts} dictionary={dictionary} />

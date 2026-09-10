@@ -28,13 +28,16 @@ export interface AdminNavGroup {
 }
 
 /**
- * The full admin area map, grouped for the sidebar (task's own suggested
- * grouping: Overview / Catalog / Operations / Growth). "Overview",
- * "Deals", "Products", "Listings", "Imports", "Sources", "Analytics",
- * "Social", "Alerts" and "Operations" are enabled; "Merchants" and
- * "Clicks" are intentionally not clickable rather than linking to a 404
- * or a placeholder page — this keeps the nav honest about what exists
- * without needing a stub route file per future section.
+ * The full admin area map, grouped for the sidebar (Admin IA cleanup task:
+ * Overview / Catalog / Acquisition / Monitoring / Growth — a route
+ * reorganization of NAVIGATION only, every href is unchanged from before
+ * this task; no route was moved, renamed, or added). "Merchants" and
+ * "Clicks" are intentionally not clickable rather than linking to a 404 or
+ * a placeholder page — this keeps the nav honest about what exists without
+ * needing a stub route file per future section; "Merchants" in particular
+ * is deliberately NOT promoted anywhere despite the new grouping (task:
+ * "if Merchants is currently disabled/incomplete, do not artificially
+ * promote it") — it stays exactly where it already was, still disabled.
  */
 export const adminNavGroups: AdminNavGroup[] = [
   {
@@ -51,13 +54,19 @@ export const adminNavGroups: AdminNavGroup[] = [
     ],
   },
   {
-    label: "Operations",
+    label: "Acquisition",
     items: [
-      { label: "Imports", href: "/admin/imports", icon: ImportsIcon, enabled: true },
       { label: "Sources", href: "/admin/sources", icon: SourcesIcon, enabled: true },
       { label: "Shopee Intake", href: "/admin/sources/shopee", icon: DealsIcon, enabled: true },
+      { label: "Imports", href: "/admin/imports", icon: ImportsIcon, enabled: true },
+    ],
+  },
+  {
+    label: "Monitoring",
+    items: [
       { label: "Operations", href: "/admin/operations", icon: OperationsIcon, enabled: true },
       { label: "Watch Diagnostic", href: "/admin/watcher/diagnostic", icon: OperationsIcon, enabled: true },
+      { label: "Alerts", href: "/admin/alerts", icon: AlertsIcon, enabled: true },
     ],
   },
   {
@@ -65,7 +74,6 @@ export const adminNavGroups: AdminNavGroup[] = [
     items: [
       { label: "Analytics", href: "/admin/analytics", icon: AnalyticsIcon, enabled: true },
       { label: "Social", href: "/admin/social", icon: SocialIcon, enabled: true },
-      { label: "Alerts", href: "/admin/alerts", icon: AlertsIcon, enabled: true },
       { label: "Clicks", href: "/admin/clicks", icon: AnalyticsIcon, enabled: false },
     ],
   },

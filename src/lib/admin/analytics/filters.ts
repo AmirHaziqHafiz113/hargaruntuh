@@ -26,12 +26,15 @@ import {
   ADMIN_ANALYTICS_DEAL_SORT_MODES,
   ADMIN_ANALYTICS_DEAL_STATUS_FILTERS,
   ADMIN_ANALYTICS_PRODUCT_SORT_MODES,
+  ADMIN_ANALYTICS_TABS,
   DEFAULT_ADMIN_ANALYTICS_DEAL_SORT,
   DEFAULT_ADMIN_ANALYTICS_PRODUCT_SORT,
+  DEFAULT_ADMIN_ANALYTICS_TAB,
   type AdminAnalyticsDealFilters,
   type AdminAnalyticsProductFilters,
   type AdminAnalyticsRecentClicksFilters,
   type AdminAnalyticsSharedFilters,
+  type AdminAnalyticsTab,
 } from "./types";
 
 export const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
@@ -39,6 +42,40 @@ const DEFAULT_PAGE_SIZE = 25;
 const DEFAULT_BREAKDOWN_PAGE_SIZE = 10;
 
 const DEFAULT_RANGE_PRESET: AnalyticsRangePreset = "30d";
+
+/** `?tab=` — an unrecognized/missing value falls back to "overview", never a blank/broken page. */
+export function parseAdminAnalyticsTab(searchParams: RawSearchParams): AdminAnalyticsTab {
+  return parseEnumFilter(searchParams.tab, ADMIN_ANALYTICS_TABS, DEFAULT_ADMIN_ANALYTICS_TAB);
+}
+
+/**
+ * Builds the href for a tab link that preserves every OTHER existing query
+ * param (range/marketplace/placement/campaign/product & deal filters, etc.)
+ * — switching tabs must never reset a filter the admin already set. Only
+ * `tab` itself is overridden; array-valued params (none exist on this page
+ * today, but handled for correctness) keep every value.
+ */
+export function buildAdminAnalyticsTabHref(searchParams: RawSearchParams, tab: AdminAnalyticsTab): string {
+  const params = new URLSearchParams();
+
+  for (const [key, value] of Object.entries(searchParams)) {
+    if (key === "tab" || value === undefined) {
+      continue;
+    }
+
+    if (Array.isArray(value)) {
+      for (const entry of value) {
+        params.append(key, entry);
+      }
+    } else {
+      params.set(key, value);
+    }
+  }
+
+  params.set("tab", tab);
+
+  return `/admin/analytics?${params.toString()}`;
+}
 
 export function parseAdminAnalyticsSharedFilters(searchParams: RawSearchParams, now: Date = new Date()): AdminAnalyticsSharedFilters {
   const preset = parseEnumFilter(searchParams.range, ANALYTICS_RANGE_PRESETS, DEFAULT_RANGE_PRESET);

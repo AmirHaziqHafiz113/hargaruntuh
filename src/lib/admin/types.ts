@@ -15,6 +15,8 @@ export type MetricValue = { status: "ok"; value: number } | { status: "error" };
 
 export interface CatalogMetrics {
   totalProducts: MetricValue;
+  /** `products.status = 'active'` (migration 0025_product_lifecycle_status.sql) — the compact dashboard's own "Active Products" KPI card; distinct from `totalProducts`, which counts every lifecycle state (active + hidden + archived). */
+  activeProducts: MetricValue;
   activeListings: MetricValue;
   merchants: MetricValue;
   /** Count of `marketplaces` — see `marketplacesFilteredActive` for whether this is "active only" or "all". */
@@ -97,6 +99,9 @@ export type DealsStatus = "active" | "no-active-deals" | "unavailable";
 
 export type ClickTrackingStatus = "operational" | "unavailable";
 
+/** Derived from `imports.sourcesOverdue` — a schedule-enabled source whose `next_run_at` has already passed. Not infrastructure monitoring of the Cloudflare Cron job itself, just what the current `data_sources` rows already show. */
+export type SchedulerStatus = "healthy" | "needs-attention" | "unavailable";
+
 /**
  * Simple derived labels for the dashboard's "system status" section — NOT
  * infrastructure monitoring, just a summary of what the current database
@@ -107,6 +112,37 @@ export interface SystemStatus {
   ingestion: IngestionStatus;
   deals: DealsStatus;
   clickTracking: ClickTrackingStatus;
+  scheduler: SchedulerStatus;
+}
+
+/**
+ * One entry in the Dashboard's "Attention Required" block (Admin IA
+ * cleanup, section 5B) — this block only ever renders when
+ * deriveAttentionItems returns a non-empty array; an empty array means
+ * nothing currently needs attention, and the whole section is omitted
+ * rather than shown empty.
+ */
+export interface AttentionItem {
+  id: string;
+  label: string;
+  description: string;
+  href: string;
+}
+
+/**
+ * One entry in the Dashboard's compact "Recent Activity" feed — a single
+ * chronological merge of import runs AND deal activity (Admin IA cleanup,
+ * section 5B: "show only approximately 5 most recent meaningful deal/import
+ * events", replacing the old two separate full-history tables).
+ */
+export interface RecentActivityEvent {
+  id: string;
+  kind: "import" | "deal";
+  title: string;
+  detail: string;
+  status: string;
+  timestamp: string;
+  href: string | null;
 }
 
 export interface AdminDashboardOverview {

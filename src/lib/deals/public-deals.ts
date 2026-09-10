@@ -170,12 +170,42 @@ interface DealOrder {
   ascending: boolean;
 }
 
+/**
+ * Homepage Trending window (UX pass, section 3): "no older than 4 days".
+ * `detected_at` (see getTrendingDeals's own doc for why this exact column,
+ * not `last_evaluated_at`/`updated_at`) is set ONCE, at the moment a deal
+ * row is first created (src/deals/repository.ts's upsertQualifyingDeal —
+ * an UPDATE to an already-existing deal never touches it), so it faithfully
+ * represents "when this deal became a qualifying deal" and is never bumped
+ * by a later recheck that merely re-confirms an already-active deal is
+ * still active. Exactly 4 days old is still ELIGIBLE ("no older than 4
+ * days" — inclusive), so the comparison is `detected_at >= cutoff`, not `>`.
+ */
+export const TRENDING_MAX_AGE_MS = 4 * 24 * 60 * 60 * 1000;
+
+/** Pure — the ISO instant `TRENDING_MAX_AGE_MS` before `now`. Exported so the exact 4-day-boundary comparison is independently unit-testable without a live clock or a database. */
+export function trendingCutoffIso(now: Date): string {
+  return new Date(now.getTime() - TRENDING_MAX_AGE_MS).toISOString();
+}
+
+/**
+ * `minDetectedAtIso`, when given, restricts to deals whose `detected_at` is
+ * on or after that instant — used ONLY by getTrendingDeals (the homepage
+ * Trending section and the hero Trending slider, UX pass section 3). Every
+ * other caller (getBiggestPriceDrops, getLatestDeals, getPublicDealsPage's
+ * own `sort=trending` on /deals) omits it entirely and is completely
+ * unaffected — an active deal older than 4 days still appears everywhere
+ * else it always did (/deals, product pages, search, category pages,
+ * marketplace pages); it simply stops occupying the homepage's own
+ * Trending areas.
+ */
 async function fetchPublicDeals(
   order: DealOrder,
-  limit: number
+  limit: number,
+  minDetectedAtIso?: string
 ): Promise<PublicDealsResult> {
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from("deals")
       .select(buildDealSelect(false))
       .eq("status", "active")
@@ -183,9 +213,13 @@ async function fetchPublicDeals(
       // deal must never appear on any public surface, even if its own deal
       // row is otherwise "active". `product:products!inner` above makes this
       // a real row filter, not just a narrowed embed.
-      .eq("listing.product.status", "active")
-      .order(order.column, { ascending: order.ascending })
-      .limit(limit);
+      .eq("listing.product.status", "active");
+
+    if (minDetectedAtIso !== undefined) {
+      query = query.gte("detected_at", minDetectedAtIso);
+    }
+
+    const { data, error } = await query.order(order.column, { ascending: order.ascending }).limit(limit);
 
     if (error) {
       // Safe server-side diagnostic only — never reaches the response.
@@ -202,17 +236,25 @@ async function fetchPublicDeals(
   }
 }
 
-/** Active deals ordered by deal score, highest first. */
-export function getTrendingDeals(limit = 6): Promise<PublicDealsResult> {
-  return fetchPublicDeals({ column: "score", ascending: false }, limit);
+/**
+ * Active deals ordered by deal score, highest first — restricted to deals
+ * whose `detected_at` is no older than 4 days (UX pass, section 3: this is
+ * the homepage Trending section AND the hero Trending slider's own data
+ * source; the existing score-based ranking still applies WITHIN that
+ * eligible pool, never re-ordered by recency instead of score). `now` is
+ * injectable for deterministic boundary testing; production always uses
+ * the real current time.
+ */
+export function getTrendingDeals(limit = 6, now: Date = new Date()): Promise<PublicDealsResult> {
+  return fetchPublicDeals({ column: "score", ascending: false }, limit, trendingCutoffIso(now));
 }
 
-/** Active deals ordered by discount depth, biggest first. */
+/** Active deals ordered by discount depth, biggest first. No age restriction — Price Drops is unaffected by the Trending 4-day rule. */
 export function getBiggestPriceDrops(limit = 6): Promise<PublicDealsResult> {
   return fetchPublicDeals({ column: "discount_percent", ascending: false }, limit);
 }
 
-/** Active deals ordered by when they were detected, newest first. */
+/** Active deals ordered by when they were detected, newest first. No age restriction — Latest is unaffected by the Trending 4-day rule (and would be redundant with one: it already surfaces the newest deals by definition). */
 export function getLatestDeals(limit = 8): Promise<PublicDealsResult> {
   return fetchPublicDeals({ column: "detected_at", ascending: false }, limit);
 }

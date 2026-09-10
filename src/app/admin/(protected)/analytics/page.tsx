@@ -7,6 +7,7 @@ import { AdminAnalyticsFilterBar } from "@/components/admin/analytics/AdminAnaly
 import { AdminAnalyticsProductsSection } from "@/components/admin/analytics/AdminAnalyticsProductsSection";
 import { AdminAnalyticsRecentClicksSection } from "@/components/admin/analytics/AdminAnalyticsRecentClicksSection";
 import { AdminAnalyticsSocialCampaignsSection } from "@/components/admin/analytics/AdminAnalyticsSocialCampaignsSection";
+import { AdminAnalyticsTabs } from "@/components/admin/analytics/AdminAnalyticsTabs";
 import { AdminAnalyticsTrendChart } from "@/components/admin/analytics/AdminAnalyticsTrendChart";
 import { MetricCardGroup } from "@/components/admin/MetricCardGroup";
 import { granularityForPreset } from "@/lib/admin/analytics/date-range";
@@ -15,6 +16,7 @@ import {
   parseAdminAnalyticsProductFilters,
   parseAdminAnalyticsRecentClicksFilters,
   parseAdminAnalyticsSharedFilters,
+  parseAdminAnalyticsTab,
 } from "@/lib/admin/analytics/filters";
 import { getAdminAnalyticsPageData } from "@/lib/admin/analytics/queries";
 
@@ -41,7 +43,12 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
   const productFilters = parseAdminAnalyticsProductFilters(rawSearchParams);
   const dealFilters = parseAdminAnalyticsDealFilters(rawSearchParams);
   const recentClicksFilters = parseAdminAnalyticsRecentClicksFilters(rawSearchParams);
+  const activeTab = parseAdminAnalyticsTab(rawSearchParams);
 
+  // ONE shared fetch, reused across every tab below — switching tabs never
+  // re-queries anything; it only changes which already-fetched sections of
+  // `data` get rendered (Admin IA cleanup, section 5C: "do not create five
+  // separate expensive versions of the same DB query").
   const data = await getAdminAnalyticsPageData(sharedFilters, productFilters, dealFilters, recentClicksFilters);
 
   const trendGranularity = granularityForPreset(sharedFilters.range.preset);
@@ -65,171 +72,170 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
         </div>
       ) : null}
 
-      <MetricCardGroup
-        title="Click Summary"
-        metrics={[
-          { label: "Today (MYT)", metric: data.summary.clicksToday },
-          { label: "Today — Unique", metric: data.summary.uniqueClicksToday },
-          { label: "Last 7 Days", metric: data.summary.clicksLast7Days },
-          { label: "Last 7 Days — Unique", metric: data.summary.uniqueClicksLast7Days },
-          { label: "Last 30 Days", metric: data.summary.clicksLast30Days },
-          { label: "Last 30 Days — Unique", metric: data.summary.uniqueClicksLast30Days },
-          {
-            label: "Unique Listings (selected range)",
-            metric: data.summary.uniqueClickedListings,
-          },
-          {
-            label: "Unique Products (selected range)",
-            metric: data.summary.uniqueClickedProducts,
-          },
-        ]}
-      />
+      <AdminAnalyticsTabs activeTab={activeTab} searchParams={rawSearchParams} />
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <p className="text-xs text-ink-500">Top Marketplace (selected range)</p>
-          <p className="mt-1 text-lg font-bold text-ink-900">
-            {data.summary.topMarketplace ? data.summary.topMarketplace.name : "—"}
-          </p>
-          {data.summary.topMarketplace ? (
-            <p className="text-xs text-ink-500 tabular-nums">{data.summary.topMarketplace.clicks} clicks</p>
-          ) : null}
-        </div>
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <p className="text-xs text-ink-500">Top Product (selected range)</p>
-          <p className="mt-1 truncate text-lg font-bold text-ink-900">
-            {data.summary.topProduct ? data.summary.topProduct.name : "—"}
-          </p>
-          {data.summary.topProduct ? (
-            <p className="text-xs text-ink-500 tabular-nums">{data.summary.topProduct.clicks} clicks</p>
-          ) : null}
-        </div>
-      </div>
+      {activeTab === "overview" ? (
+        <>
+          <AdminAnalyticsFilterBar
+            filters={sharedFilters}
+            availablePlacements={data.availablePlacements}
+            availableCampaigns={data.availableCampaigns}
+          />
 
-      <AdminAnalyticsFilterBar
-        filters={sharedFilters}
-        availablePlacements={data.availablePlacements}
-        availableCampaigns={data.availableCampaigns}
-      />
+          <MetricCardGroup
+            title="Click Summary"
+            metrics={[
+              { label: "Today (MYT)", metric: data.summary.clicksToday },
+              { label: "Today — Unique", metric: data.summary.uniqueClicksToday },
+              { label: "Last 7 Days", metric: data.summary.clicksLast7Days },
+              { label: "Last 7 Days — Unique", metric: data.summary.uniqueClicksLast7Days },
+              { label: "Last 30 Days", metric: data.summary.clicksLast30Days },
+              { label: "Last 30 Days — Unique", metric: data.summary.uniqueClicksLast30Days },
+              {
+                label: "Unique Listings (selected range)",
+                metric: data.summary.uniqueClickedListings,
+              },
+              {
+                label: "Unique Products (selected range)",
+                metric: data.summary.uniqueClickedProducts,
+              },
+            ]}
+          />
 
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">Click Trend</h2>
-        {data.trend.status === "ok" ? (
-          <AdminAnalyticsTrendChart buckets={data.trend.buckets} granularity={trendGranularity} />
-        ) : (
-          <p className="text-sm text-ink-500">Trend is unavailable right now.</p>
-        )}
-      </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="rounded-xl border border-line bg-surface p-4">
+              <p className="text-xs text-ink-500">Top Marketplace (selected range)</p>
+              <p className="mt-1 text-lg font-bold text-ink-900">
+                {data.summary.topMarketplace ? data.summary.topMarketplace.name : "—"}
+              </p>
+              {data.summary.topMarketplace ? (
+                <p className="text-xs text-ink-500 tabular-nums">{data.summary.topMarketplace.clicks} clicks</p>
+              ) : null}
+            </div>
+            <div className="rounded-xl border border-line bg-surface p-4">
+              <p className="text-xs text-ink-500">Top Product (selected range)</p>
+              <p className="mt-1 truncate text-lg font-bold text-ink-900">
+                {data.summary.topProduct ? data.summary.topProduct.name : "—"}
+              </p>
+              {data.summary.topProduct ? (
+                <p className="text-xs text-ink-500 tabular-nums">{data.summary.topProduct.clicks} clicks</p>
+              ) : null}
+            </div>
+          </div>
 
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink-900">Daily Clicks — Last 30 Days</h2>
-        {data.dailySeries.status === "ok" ? (
-          <AdminAnalyticsDailySeriesTable days={data.dailySeries.days} />
-        ) : (
-          <p className="text-sm text-ink-500">Unavailable right now.</p>
-        )}
-      </div>
+          <div className="rounded-xl border border-line bg-surface p-4">
+            <h2 className="mb-3 text-sm font-semibold text-ink-900">Click Trend</h2>
+            {data.trend.status === "ok" ? (
+              <AdminAnalyticsTrendChart buckets={data.trend.buckets} granularity={trendGranularity} />
+            ) : (
+              <p className="text-sm text-ink-500">Trend is unavailable right now.</p>
+            )}
+          </div>
+        </>
+      ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Marketplace</h2>
-          {data.marketplaceBreakdown.status === "ok" ? (
-            <AdminAnalyticsBreakdownList
-              entries={data.marketplaceBreakdown.entries.map((entry) => ({
-                label: entry.marketplaceName,
-                clicks: entry.clicks,
-                uniqueClicks: entry.uniqueClicks,
-                percentage: entry.percentage,
-              }))}
-              emptyMessage="No clicks recorded for this range."
-            />
-          ) : (
-            <p className="text-sm text-ink-500">Unavailable right now.</p>
-          )}
-        </div>
+      {activeTab === "products" ? (
+        <AdminAnalyticsProductsSection result={data.products} filters={productFilters} searchParams={rawSearchParams} />
+      ) : null}
 
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Placement</h2>
-          {data.placementBreakdown.status === "ok" ? (
-            <AdminAnalyticsBreakdownList
-              entries={data.placementBreakdown.entries.map((entry) => ({
-                label: entry.label ?? "Unattributed",
-                clicks: entry.clicks,
-                uniqueClicks: entry.uniqueClicks,
-                percentage: entry.percentage,
-              }))}
-              emptyMessage="No clicks recorded for this range."
-            />
-          ) : (
-            <p className="text-sm text-ink-500">Unavailable right now.</p>
-          )}
-        </div>
+      {activeTab === "deals" ? (
+        <AdminAnalyticsDealsSection result={data.deals} filters={dealFilters} searchParams={rawSearchParams} />
+      ) : null}
 
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Campaign</h2>
-          {data.campaignBreakdown.status === "ok" ? (
-            <AdminAnalyticsBreakdownList
-              entries={data.campaignBreakdown.entries.map((entry) => ({
-                label: entry.label ?? "Unattributed",
-                clicks: entry.clicks,
-                uniqueClicks: entry.uniqueClicks,
-                percentage: entry.percentage,
-              }))}
-              emptyMessage="No clicks recorded for this range."
-            />
-          ) : (
-            <p className="text-sm text-ink-500">Unavailable right now.</p>
-          )}
-        </div>
-      </div>
+      {activeTab === "sources" ? (
+        <>
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="rounded-xl border border-line bg-surface p-4">
+              <h2 className="mb-3 text-sm font-semibold text-ink-900">By Marketplace</h2>
+              {data.marketplaceBreakdown.status === "ok" ? (
+                <AdminAnalyticsBreakdownList
+                  entries={data.marketplaceBreakdown.entries.map((entry) => ({
+                    label: entry.marketplaceName,
+                    clicks: entry.clicks,
+                    uniqueClicks: entry.uniqueClicks,
+                    percentage: entry.percentage,
+                  }))}
+                  emptyMessage="No clicks recorded for this range."
+                />
+              ) : (
+                <p className="text-sm text-ink-500">Unavailable right now.</p>
+              )}
+            </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Source</h2>
-          {data.sourceBreakdown.status === "ok" ? (
-            <AdminAnalyticsBreakdownList
-              entries={data.sourceBreakdown.entries.map((entry) => ({
-                label: entry.label ?? "Unattributed",
-                clicks: entry.clicks,
-                uniqueClicks: entry.uniqueClicks,
-                percentage: entry.percentage,
-              }))}
-              emptyMessage="No clicks recorded for this range."
-            />
-          ) : (
-            <p className="text-sm text-ink-500">Unavailable right now.</p>
-          )}
-        </div>
+            <div className="rounded-xl border border-line bg-surface p-4">
+              <h2 className="mb-3 text-sm font-semibold text-ink-900">By Placement</h2>
+              {data.placementBreakdown.status === "ok" ? (
+                <AdminAnalyticsBreakdownList
+                  entries={data.placementBreakdown.entries.map((entry) => ({
+                    label: entry.label ?? "Unattributed",
+                    clicks: entry.clicks,
+                    uniqueClicks: entry.uniqueClicks,
+                    percentage: entry.percentage,
+                  }))}
+                  emptyMessage="No clicks recorded for this range."
+                />
+              ) : (
+                <p className="text-sm text-ink-500">Unavailable right now.</p>
+              )}
+            </div>
 
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink-900">By Category</h2>
-          {data.categoryBreakdown.status === "ok" ? (
-            <AdminAnalyticsBreakdownList
-              entries={data.categoryBreakdown.entries.map((entry) => ({
-                label: entry.categoryName,
-                clicks: entry.clicks,
-                uniqueClicks: entry.uniqueClicks,
-                percentage: entry.percentage,
-              }))}
-              emptyMessage="No clicks recorded for this range."
-            />
-          ) : (
-            <p className="text-sm text-ink-500">Unavailable right now.</p>
-          )}
-        </div>
-      </div>
+            <div className="rounded-xl border border-line bg-surface p-4">
+              <h2 className="mb-3 text-sm font-semibold text-ink-900">By Category</h2>
+              {data.categoryBreakdown.status === "ok" ? (
+                <AdminAnalyticsBreakdownList
+                  entries={data.categoryBreakdown.entries.map((entry) => ({
+                    label: entry.categoryName,
+                    clicks: entry.clicks,
+                    uniqueClicks: entry.uniqueClicks,
+                    percentage: entry.percentage,
+                  }))}
+                  emptyMessage="No clicks recorded for this range."
+                />
+              ) : (
+                <p className="text-sm text-ink-500">Unavailable right now.</p>
+              )}
+            </div>
+          </div>
 
-      <AdminAnalyticsSocialCampaignsSection result={data.socialCampaigns} />
+          <div className="rounded-xl border border-line bg-surface p-4">
+            <h2 className="mb-3 text-sm font-semibold text-ink-900">Daily Clicks — Last 30 Days</h2>
+            {data.dailySeries.status === "ok" ? (
+              <AdminAnalyticsDailySeriesTable days={data.dailySeries.days} />
+            ) : (
+              <p className="text-sm text-ink-500">Unavailable right now.</p>
+            )}
+          </div>
 
-      <AdminAnalyticsProductsSection result={data.products} filters={productFilters} searchParams={rawSearchParams} />
+          <AdminAnalyticsRecentClicksSection
+            result={data.recentClicks}
+            filters={recentClicksFilters}
+            searchParams={rawSearchParams}
+          />
+        </>
+      ) : null}
 
-      <AdminAnalyticsDealsSection result={data.deals} filters={dealFilters} searchParams={rawSearchParams} />
+      {activeTab === "campaigns" ? (
+        <>
+          <div className="rounded-xl border border-line bg-surface p-4">
+            <h2 className="mb-3 text-sm font-semibold text-ink-900">By Campaign</h2>
+            {data.campaignBreakdown.status === "ok" ? (
+              <AdminAnalyticsBreakdownList
+                entries={data.campaignBreakdown.entries.map((entry) => ({
+                  label: entry.label ?? "Unattributed",
+                  clicks: entry.clicks,
+                  uniqueClicks: entry.uniqueClicks,
+                  percentage: entry.percentage,
+                }))}
+                emptyMessage="No clicks recorded for this range."
+              />
+            ) : (
+              <p className="text-sm text-ink-500">Unavailable right now.</p>
+            )}
+          </div>
 
-      <AdminAnalyticsRecentClicksSection
-        result={data.recentClicks}
-        filters={recentClicksFilters}
-        searchParams={rawSearchParams}
-      />
+          <AdminAnalyticsSocialCampaignsSection result={data.socialCampaigns} />
+        </>
+      ) : null}
     </div>
   );
 }

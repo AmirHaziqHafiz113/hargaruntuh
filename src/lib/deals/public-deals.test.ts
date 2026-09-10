@@ -259,3 +259,70 @@ describe("getTrendingDeals — up to 8 deals, Shopee and Senheng can coexist (ta
     expect(marketplaces).toEqual(new Set(["shopee", "senheng"]));
   });
 });
+
+describe("getTrendingDeals — 4-day recency window (UX pass, section 3)", () => {
+  it("D: applies a gte(detected_at, cutoff) filter — the query itself is scoped to the eligible pool", async () => {
+    const builder = chain([WEBSITE_DEAL_ROW]);
+    fromSpy.mockReturnValue(builder);
+
+    const now = new Date("2026-09-11T12:00:00.000Z");
+
+    await getTrendingDeals(6, now);
+
+    // 4 days before 2026-09-11T12:00:00Z.
+    expect(builder.gte).toHaveBeenCalledWith("detected_at", "2026-09-07T12:00:00.000Z");
+  });
+
+  it("E: trendingCutoffIso is exactly TRENDING_MAX_AGE_MS (4 days) before `now` — the inclusive boundary a deal detected EXACTLY 4 days ago must still pass (detected_at >= cutoff)", async () => {
+    const { trendingCutoffIso, TRENDING_MAX_AGE_MS } = await import("./public-deals");
+
+    expect(TRENDING_MAX_AGE_MS).toBe(4 * 24 * 60 * 60 * 1000);
+
+    const now = new Date("2026-09-11T12:00:00.000Z");
+    const cutoff = trendingCutoffIso(now);
+
+    expect(cutoff).toBe("2026-09-07T12:00:00.000Z");
+    // A deal detected EXACTLY at the cutoff instant satisfies `>=` — still eligible.
+    expect(new Date(cutoff).getTime()).toBe(now.getTime() - TRENDING_MAX_AGE_MS);
+  });
+
+  it("F/G: score ranking (existing trending order) is still applied WITHIN the eligible pool — the gte filter narrows rows, order() still sorts by score desc", async () => {
+    const builder = chain([WEBSITE_DEAL_ROW]);
+    fromSpy.mockReturnValue(builder);
+
+    await getTrendingDeals(6, new Date("2026-09-11T12:00:00.000Z"));
+
+    expect(builder.order).toHaveBeenCalledWith("score", { ascending: false });
+  });
+});
+
+describe("getBiggestPriceDrops / getLatestDeals — unaffected by the Trending 4-day rule (UX pass, section 3)", () => {
+  it("G: getBiggestPriceDrops never applies a detected_at age filter — an old active deal remains eligible for Price Drops", async () => {
+    const { getBiggestPriceDrops } = await import("./public-deals");
+    const builder = chain([WEBSITE_DEAL_ROW]);
+
+    fromSpy.mockReturnValue(builder);
+    await getBiggestPriceDrops(6);
+
+    expect(builder.gte).not.toHaveBeenCalled();
+  });
+
+  it("G: getLatestDeals never applies a detected_at age filter", async () => {
+    const { getLatestDeals } = await import("./public-deals");
+    const builder = chain([WEBSITE_DEAL_ROW]);
+
+    fromSpy.mockReturnValue(builder);
+    await getLatestDeals(8);
+
+    expect(builder.gte).not.toHaveBeenCalled();
+  });
+
+  it("G: getPublicDealsPage (/deals, including ?sort=trending) never applies a detected_at age filter — old active deals remain visible there", async () => {
+    const builder = chain([WEBSITE_DEAL_ROW]);
+
+    fromSpy.mockReturnValue(builder);
+    await getPublicDealsPage({ sort: "trending", page: 1 });
+
+    expect(builder.gte).not.toHaveBeenCalled();
+  });
+});

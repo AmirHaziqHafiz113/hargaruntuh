@@ -274,22 +274,31 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
   const productJsonLd = buildProductJsonLd(product, primaryListing);
   const breadcrumbJsonLd = buildProductBreadcrumbSchema(product);
 
-  // Related Products / current alternatives (SEO/organic-discovery
-  // readiness task, sections 7-9): every item here already has its own
+  // Related Products / current alternatives (UX pass, section 4:
+  // category-first randomization): every item here already has its own
   // currently-active deal (getPublicProductsPage's own deal-first
-  // eligibility, public-product-catalog.ts) — this is exactly the "show
-  // current alternatives where available" behavior the task asks for when
-  // THIS product's own deal has expired, and ordinary internal-linking
-  // otherwise. Best-deal-first, same ranking /category pages use.
-  let relatedProducts: ProductSearchResultItem[] = [];
+  // eligibility, public-product-catalog.ts, including the existing
+  // active/hidden/archived product-status gate) — this is exactly the "show
+  // current alternatives where available" behavior for when THIS product's
+  // own deal has expired, and ordinary internal-linking otherwise. Both
+  // pools are fetched concurrently (never a second, sequential round trip
+  // gated on "was the same-category pool insufficient") — each is already
+  // bounded to CATALOG_PAGE_SIZE (24) by getPublicProductsPage itself, and
+  // selectRelatedProducts shuffles/bounds in application code from there,
+  // never an expensive `ORDER BY random()` query.
+  const [sameCategoryResult, fallbackResult] = await Promise.all([
+    product.categorySlug
+      ? getPublicProductsPage({ categorySlug: product.categorySlug, sort: "best-deal", page: 1 })
+      : Promise.resolve({ status: "ok" as const, items: [], page: 1, pageSize: 0, total: 0, totalPages: 1 }),
+    getPublicProductsPage({ sort: "best-deal", page: 1 }),
+  ]);
 
-  if (product.categorySlug) {
-    const relatedResult = await getPublicProductsPage({ categorySlug: product.categorySlug, sort: "best-deal", page: 1 });
-
-    if (relatedResult.status === "ok") {
-      relatedProducts = selectRelatedProducts(relatedResult.items, product.id);
-    }
-  }
+  const relatedProducts: ProductSearchResultItem[] = selectRelatedProducts(
+    sameCategoryResult.status === "ok" ? sameCategoryResult.items : [],
+    fallbackResult.status === "ok" ? fallbackResult.items : [],
+    product.id,
+    product.categorySlug
+  );
 
   // The primary listing's marketplace, when it's one of Cheapskit's own
   // real marketplace landing pages (never "other" — see

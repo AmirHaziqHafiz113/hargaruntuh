@@ -101,6 +101,11 @@ export interface Dictionary {
     heroCtaPrimary: string;
     heroCtaSecondary: string;
     comingSoon: (marketplaceNames: string) => string;
+    /** Small label above the hero Trending Deal slider (UX pass, section 2) — distinct from `trendingTitle` (the homepage section's own, longer heading further down the page). */
+    heroSliderHeading: string;
+    heroSliderPreviousLabel: string;
+    heroSliderNextLabel: string;
+    heroSliderGoToSlideLabel: (index: number) => string;
     howItWorksTitle: (siteName: string) => string;
     howItWorksDescription: string;
     step1Title: string;

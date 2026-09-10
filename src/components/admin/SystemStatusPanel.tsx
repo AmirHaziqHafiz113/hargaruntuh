@@ -23,6 +23,12 @@ const CLICK_LABELS: Record<SystemStatus["clickTracking"], string> = {
   unavailable: "Unavailable",
 };
 
+const SCHEDULER_LABELS: Record<SystemStatus["scheduler"], string> = {
+  healthy: "Healthy",
+  "needs-attention": "Needs Attention",
+  unavailable: "Unavailable",
+};
+
 const INGESTION_STATUS_KEY: Record<SystemStatus["ingestion"], string> = {
   healthy: "healthy",
   "needs-attention": "attention",
@@ -39,6 +45,12 @@ const DEALS_STATUS_KEY: Record<SystemStatus["deals"], string> = {
 
 const CLICK_STATUS_KEY: Record<SystemStatus["clickTracking"], string> = {
   operational: "active",
+  unavailable: "not_configured",
+};
+
+const SCHEDULER_STATUS_KEY: Record<SystemStatus["scheduler"], string> = {
+  healthy: "healthy",
+  "needs-attention": "attention",
   unavailable: "not_configured",
 };
 
@@ -61,7 +73,7 @@ export function SystemStatusPanel({ status, recentImportRuns }: SystemStatusPane
 
   return (
     <AdminCard title="System Status">
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div>
           <dt className="text-xs text-ink-500">Ingestion</dt>
           <dd className="mt-1">
@@ -71,7 +83,7 @@ export function SystemStatusPanel({ status, recentImportRuns }: SystemStatusPane
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-ink-500">Deals</dt>
+          <dt className="text-xs text-ink-500">Deal Engine</dt>
           <dd className="mt-1">
             <Badge tone={statusBadgeTone(DEALS_STATUS_KEY[status.deals])}>{DEALS_LABELS[status.deals]}</Badge>
           </dd>
@@ -81,6 +93,14 @@ export function SystemStatusPanel({ status, recentImportRuns }: SystemStatusPane
           <dd className="mt-1">
             <Badge tone={statusBadgeTone(CLICK_STATUS_KEY[status.clickTracking])}>
               {CLICK_LABELS[status.clickTracking]}
+            </Badge>
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-ink-500">Scheduler / Watcher</dt>
+          <dd className="mt-1">
+            <Badge tone={statusBadgeTone(SCHEDULER_STATUS_KEY[status.scheduler])}>
+              {SCHEDULER_LABELS[status.scheduler]}
             </Badge>
           </dd>
         </div>

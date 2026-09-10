@@ -54,3 +54,74 @@ describe("adminNavGroups / adminNav — structure", () => {
     }
   });
 });
+
+describe("adminNavGroups — Admin IA cleanup grouping (section 5A, letter P)", () => {
+  it("P: groups are exactly Overview / Catalog / Acquisition / Monitoring / Growth, in that order", () => {
+    expect(adminNavGroups.map((group) => group.label)).toEqual([
+      "Overview",
+      "Catalog",
+      "Acquisition",
+      "Monitoring",
+      "Growth",
+    ]);
+  });
+
+  it("P: Overview contains only Dashboard", () => {
+    const overview = adminNavGroups.find((group) => group.label === "Overview")!;
+
+    expect(overview.items.map((item) => item.label)).toEqual(["Dashboard"]);
+  });
+
+  it("P: Catalog contains Deals, Products, Listings (plus the still-disabled Merchants)", () => {
+    const catalog = adminNavGroups.find((group) => group.label === "Catalog")!;
+
+    expect(catalog.items.map((item) => item.label)).toEqual(["Deals", "Products", "Listings", "Merchants"]);
+  });
+
+  it("P: Acquisition contains Sources, Shopee Intake, Imports", () => {
+    const acquisition = adminNavGroups.find((group) => group.label === "Acquisition")!;
+
+    expect(acquisition.items.map((item) => item.label)).toEqual(["Sources", "Shopee Intake", "Imports"]);
+  });
+
+  it("P: Monitoring contains Operations, Watch Diagnostic, Alerts", () => {
+    const monitoring = adminNavGroups.find((group) => group.label === "Monitoring")!;
+
+    expect(monitoring.items.map((item) => item.label)).toEqual(["Operations", "Watch Diagnostic", "Alerts"]);
+  });
+
+  it("P: Growth contains Analytics, Social (plus the still-disabled Clicks)", () => {
+    const growth = adminNavGroups.find((group) => group.label === "Growth")!;
+
+    expect(growth.items.map((item) => item.label)).toEqual(["Analytics", "Social", "Clicks"]);
+  });
+
+  it("P: Merchants is never promoted — stays disabled, exactly as before this task", () => {
+    const merchants = adminNav.find((item) => item.label === "Merchants")!;
+
+    expect(merchants.enabled).toBe(false);
+  });
+
+  it("P: no route/href changed — the flat set of hrefs is identical to before this reorganization", () => {
+    const hrefs = new Set(adminNav.map((item) => item.href));
+
+    expect(hrefs).toEqual(
+      new Set([
+        "/admin",
+        "/admin/deals",
+        "/admin/products",
+        "/admin/listings",
+        "/admin/merchants",
+        "/admin/sources",
+        "/admin/sources/shopee",
+        "/admin/imports",
+        "/admin/operations",
+        "/admin/watcher/diagnostic",
+        "/admin/alerts",
+        "/admin/analytics",
+        "/admin/social",
+        "/admin/clicks",
+      ])
+    );
+  });
+});
