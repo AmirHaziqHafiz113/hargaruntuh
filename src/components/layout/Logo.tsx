@@ -53,14 +53,16 @@ const LOGO_SRC = "/brand/Logo%20Black%20bg.png";
  * home link at all on the narrowest phones, worse than a smaller one.
  *
  * `size="lg"` (SiteHeader only — the footer keeps `size="default"`, the
- * original sizing) moderately increases every step (h-7→h-8 mobile,
- * h-9→h-11 from `sm`, plus a new h-12 from `lg`) while staying well inside
- * the header's own fixed `h-16` (64px) row — 48px at `lg` leaves 8px of
- * vertical breathing room each side, so the header never grows taller.
+ * original sizing) — h-10 (40px) mobile, h-[52px] from `sm` (Tailwind's
+ * default spacing scale has no h-13 step between h-12/48px and h-14/56px,
+ * so an arbitrary value is used to land on the requested ~52px exactly —
+ * same bracket-value convention this file already uses for `max-w-[45vw]`
+ * above), h-14 (56px) from `lg` — still comfortably inside the header's own
+ * fixed `h-16` (64px) row, so the header row height did not need to change.
  */
 const SIZE_CLASSES: Record<NonNullable<LogoProps["size"]>, string> = {
   default: "h-7 sm:h-9",
-  lg: "h-8 sm:h-11 lg:h-12",
+  lg: "h-10 sm:h-[52px] lg:h-14",
 };
 
 export function Logo({ className, homeLabel, size = "default" }: LogoProps) {

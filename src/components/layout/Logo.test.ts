@@ -31,17 +31,17 @@ describe("Logo — size variants (task section 1, letter A)", () => {
     expect(source).toMatch(/default:\s*"h-7 sm:h-9"/);
   });
 
-  it("the lg (header) size is moderately larger at every step: h-8 mobile, h-11 from sm, h-12 from lg — never smaller than default at any breakpoint", () => {
+  it("the lg (header) size is noticeably larger at every step: h-10 (40px) mobile, ~52px from sm, h-14 (56px) from lg — never smaller than default at any breakpoint", () => {
     const source = readLogoSource();
 
-    expect(source).toMatch(/lg:\s*"h-8 sm:h-11 lg:h-12"/);
+    expect(source).toMatch(/lg:\s*"h-10 sm:h-\[52px\] lg:h-14"/);
   });
 
-  it("the lg variant never exceeds the header's own fixed h-16 (64px) row — 48px (h-12) leaves headroom, doesn't grow the navbar", () => {
-    // h-12 = 3rem = 48px < h-16 = 4rem = 64px. Encoded as an explicit
+  it("the lg variant never exceeds the header's own fixed h-16 (64px) row — 56px (h-14) still leaves headroom, doesn't grow the navbar", () => {
+    // h-14 = 3.5rem = 56px < h-16 = 4rem = 64px. Encoded as an explicit
     // assertion (not just a comment) so a future change to either constant
     // is forced to re-confirm this relationship.
-    const LG_LOGO_HEIGHT_PX = 48;
+    const LG_LOGO_HEIGHT_PX = 56;
     const HEADER_ROW_HEIGHT_PX = 64;
 
     expect(LG_LOGO_HEIGHT_PX).toBeLessThan(HEADER_ROW_HEIGHT_PX);
