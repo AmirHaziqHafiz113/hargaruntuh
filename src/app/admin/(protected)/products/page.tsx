@@ -47,12 +47,20 @@ export default async function AdminProductsPage(props: PageProps<"/admin/product
           title="Products"
           description="Every canonical product tracked — including those with no active listing."
         />
-        <Link
-          href="/admin/products/new"
-          className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600"
-        >
-          Add Product
-        </Link>
+        <div className="flex shrink-0 items-center gap-2">
+          <Link
+            href="/admin/products/duplicates"
+            className="inline-flex h-9 items-center justify-center rounded-lg border border-line px-4 text-sm font-semibold text-ink-700 hover:bg-canvas"
+          >
+            Potential Duplicates
+          </Link>
+          <Link
+            href="/admin/products/new"
+            className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600"
+          >
+            Add Product
+          </Link>
+        </div>
       </div>
 
       <MetricCardGroup

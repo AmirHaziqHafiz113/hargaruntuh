@@ -14,8 +14,8 @@ interface ProductListingsTableProps {
   attribution?: GoHrefAttribution;
 }
 
-/** currentPrice ASC, `listingId` ascending as a deterministic tiebreaker — never marketplace identity. */
-function sortByPrice(listings: PublicProductListing[]): PublicProductListing[] {
+/** currentPrice ASC, `listingId` ascending as a deterministic tiebreaker — never marketplace identity. Exported for direct unit coverage (production-safety hardening pass, task section 3). */
+export function sortByPrice(listings: PublicProductListing[]): PublicProductListing[] {
   return [...listings].sort((a, b) => {
     const priceDiff = a.currentPrice - b.currentPrice;
 

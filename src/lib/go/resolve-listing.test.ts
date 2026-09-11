@@ -98,6 +98,18 @@ describe("resolveRedirectTarget — affiliate_url / product_url fallback (task i
     expect(target?.marketplaceId).toBe("marketplace-1");
   });
 
+  it("production-safety hardening (task section 3/6): two DIFFERENT listings under the same canonical product resolve to their OWN distinct affiliate_url — never a shared/cross-listing URL", async () => {
+    mockListingAndDeal({ affiliate_url: "https://shopee-affiliate.example.com/a", product_url: "https://shopee.com.my/a" });
+    const shopeeTarget = await resolveRedirectTarget(LISTING_ID);
+
+    mockListingAndDeal({ affiliate_url: "https://lazada-affiliate.example.com/b", product_url: "https://lazada.com.my/b" });
+    const lazadaTarget = await resolveRedirectTarget(LISTING_ID);
+
+    expect(shopeeTarget?.destinationUrl.toString()).toBe("https://shopee-affiliate.example.com/a");
+    expect(lazadaTarget?.destinationUrl.toString()).toBe("https://lazada-affiliate.example.com/b");
+    expect(shopeeTarget?.destinationUrl.toString()).not.toBe(lazadaTarget?.destinationUrl.toString());
+  });
+
   it("resolves dealId to the listing's currently active deal, so a website deal's clicks are attributed", async () => {
     mockListingAndDeal({ affiliate_url: null, product_url: "https://www.senheng.com.my/product/widget" }, { id: "deal-1" });
 

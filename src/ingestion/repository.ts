@@ -10,6 +10,10 @@ import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { createProductSlug } from "@/lib/slug";
+import { findCanonicalProductCandidates } from "@/catalog/product-identity/candidates";
+import { logProductIdentityResolution } from "@/catalog/product-identity/log";
+import { resolveCanonicalProductIdentity } from "@/catalog/product-identity/resolve-canonical-product-identity";
+import { normalizeProductIdentity } from "@/catalog/product-identity/tokens";
 
 import type { ImportRunCounters, ImportRunStatus, ValidatedListing } from "./types";
 
@@ -726,6 +730,39 @@ async function createProduct(
   fail("product insert failed", "exhausted slug retry attempts");
 }
 
+/**
+ * Universal Canonical Product Identity (task Part C) — reached only after
+ * `findSiblingProductId` finds no same-marketplace sibling (this is the
+ * "different marketplace/source, possibly the same real-world product"
+ * case §findSiblingProductId's own doc calls out as unimplemented). Every
+ * production ingestion path bottoms out at `persistListing`, so wiring the
+ * resolver HERE is sufficient to cover every path — see
+ * no-source-specific-identity.test.ts for the structural proof that no
+ * caller bypasses this.
+ *
+ * EXACT_MATCH/HIGH_CONFIDENCE_MATCH -> attach to the existing product.
+ * AMBIGUOUS/CONFLICT/NO_MATCH -> create a new product (prefer a false
+ * negative — a temporary duplicate product — over a false-positive merge,
+ * task section 6).
+ */
+async function resolveOrCreateProduct(listing: ValidatedListing, context: PersistListingContext): Promise<string> {
+  const normalized = normalizeProductIdentity(listing.title, listing.brand ?? null);
+  const candidates = await findCanonicalProductCandidates(normalized);
+  const resolution = await resolveCanonicalProductIdentity({
+    title: listing.title,
+    brand: listing.brand ?? null,
+    candidates,
+  });
+
+  logProductIdentityResolution(context.marketplaceId, resolution);
+
+  if ((resolution.result === "EXACT_MATCH" || resolution.result === "HIGH_CONFIDENCE_MATCH") && resolution.matchedProductId) {
+    return resolution.matchedProductId;
+  }
+
+  return createProduct(listing, context.categoryId);
+}
+
 /** Listing columns the engine is allowed to overwrite on every import. */
 function mutableListingFields(
   listing: ValidatedListing,
@@ -788,10 +825,8 @@ export async function persistListing(
   }
 
   const productId =
-    (await findSiblingProductId(
-      context.marketplaceId,
-      listing.externalProductId
-    )) ?? (await createProduct(listing, context.categoryId));
+    (await findSiblingProductId(context.marketplaceId, listing.externalProductId)) ??
+    (await resolveOrCreateProduct(listing, context));
 
   const { data, error } = await supabaseAdmin
     .from("listings")
