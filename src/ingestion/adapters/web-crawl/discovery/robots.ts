@@ -182,6 +182,7 @@ export async function fetchRobots(
     // general maxResponseBytes so a misconfigured retailer serving a huge
     // "robots.txt" can never eat the same budget a real sitemap needs.
     maxResponseBytes: Math.min(limits.maxResponseBytes, 512 * 1024),
+    operation: "discovery",
   });
 
   if (!result.ok) {

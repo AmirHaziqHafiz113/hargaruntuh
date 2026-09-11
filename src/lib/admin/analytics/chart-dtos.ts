@@ -12,6 +12,8 @@
  * client chart component, which never receives a formatter callback.
  */
 
+import type { AdminLineChartPoint, AdminLineChartSeries } from "@/components/admin/charts/AdminLineChart";
+
 import type { AdminAnalyticsDailyClickRow, AdminAnalyticsLabeledEntry } from "./types";
 
 function formatCount(value: number): string {
@@ -22,17 +24,14 @@ function formatCount(value: number): string {
 // Line chart — Click Activity (task section 5)
 // -----------------------------------------------------------------------------
 
-export interface ChartLinePoint {
-  /** X-axis label, already short/human-readable (e.g. "23 Aug"). */
-  x: string;
-  /** ISO date, kept alongside `x` for a precise tooltip line the label alone can't carry (e.g. year-crossing ranges). */
-  isoDate: string;
-  totalClicks: number;
-  uniqueVisitors: number;
-}
+export const CLICK_ACTIVITY_SERIES: AdminLineChartSeries[] = [
+  { key: "totalClicks", label: "Total Clicks", color: "#2563eb" },
+  { key: "uniqueVisitors", label: "Unique Visitors", color: "#10b981", dashed: true },
+];
 
 export interface AdminLineChartData {
-  points: ChartLinePoint[];
+  points: AdminLineChartPoint[];
+  series: AdminLineChartSeries[];
   emptyMessage: string;
 }
 
@@ -41,10 +40,10 @@ export function toClickActivityLineChart(days: readonly AdminAnalyticsDailyClick
   return {
     points: days.map((day) => ({
       x: shortDayLabel(day.date),
-      isoDate: day.date,
-      totalClicks: day.totalClicks,
-      uniqueVisitors: day.uniqueClicks,
+      key: day.date,
+      values: { totalClicks: day.totalClicks, uniqueVisitors: day.uniqueClicks },
     })),
+    series: CLICK_ACTIVITY_SERIES,
     emptyMessage: "No click data for this period yet.",
   };
 }

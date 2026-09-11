@@ -1,7 +1,17 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { recordServiceUsageEventMock } = vi.hoisted(() => ({
+  recordServiceUsageEventMock: vi.fn(async (_input: Record<string, unknown>) => undefined),
+}));
+
+vi.mock("@/lib/observability/usage-events", () => ({ recordServiceUsageEvent: recordServiceUsageEventMock }));
 
 import type { FetchBudget } from "./fetch";
 import { createSingleFetchBudget, safeFetchText, spend } from "./fetch";
+
+beforeEach(() => {
+  recordServiceUsageEventMock.mockClear();
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -16,6 +26,7 @@ function baseOptions(overrides: Partial<Parameters<typeof safeFetchText>[0]> = {
     timeoutMs: 5_000,
     maxRedirects: 3,
     maxResponseBytes: 1_000_000,
+    operation: "discovery",
     ...overrides,
   };
 }
@@ -280,5 +291,86 @@ describe("safeFetchText", () => {
     await safeFetchText(baseOptions());
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("safeFetchText — retailer_fetch usage instrumentation (accuracy hardening pass, task Part E section 1)", () => {
+  it("A: one successful fetch records exactly one retailer_fetch usage event", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => textResponse(200, "<urlset></urlset>")));
+
+    await safeFetchText(baseOptions({ operation: "watch_page" }));
+
+    expect(recordServiceUsageEventMock).toHaveBeenCalledTimes(1);
+    expect(recordServiceUsageEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({ service: "retailer_fetch", operation: "watch_page", status: "success" })
+    );
+  });
+
+  it("B: the SAME target fetched 5 times records 5 separate events, never deduplicated to 1", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => textResponse(200, "ok")));
+
+    for (let i = 0; i < 5; i += 1) {
+      await safeFetchText(baseOptions({ operation: "watch_page" }));
+    }
+
+    expect(recordServiceUsageEventMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("C: a failed fetch (network error) is also recorded once, with status='failure'", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("network down");
+      })
+    );
+
+    const result = await safeFetchText(baseOptions({ operation: "discovery" }));
+
+    expect(result).toEqual({ ok: false, reason: "network_error" });
+    expect(recordServiceUsageEventMock).toHaveBeenCalledTimes(1);
+    expect(recordServiceUsageEventMock).toHaveBeenCalledWith(expect.objectContaining({ service: "retailer_fetch", status: "failure" }));
+  });
+
+  it("D: a usage-logging failure never breaks the actual retailer fetch", async () => {
+    recordServiceUsageEventMock.mockRejectedValueOnce(new Error("usage ledger unavailable"));
+    vi.stubGlobal("fetch", vi.fn(async () => textResponse(200, "<urlset></urlset>")));
+
+    const result = await safeFetchText(baseOptions());
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("E: no raw HTML/response body is ever passed to the usage logger", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => textResponse(200, "<urlset><secret>do-not-log-me</secret></urlset>")));
+
+    await safeFetchText(baseOptions());
+
+    const payload = recordServiceUsageEventMock.mock.calls[0][0];
+
+    expect(JSON.stringify(payload)).not.toContain("do-not-log-me");
+  });
+
+  it("only counts a hop that actually reached the network — budget/scope/URL-validation rejections never log a fetch attempt", async () => {
+    const fetchSpy = vi.fn(async () => textResponse(200, "ok"));
+
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await safeFetchText(baseOptions({ budget: { remaining: 0 } }));
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(recordServiceUsageEventMock).not.toHaveBeenCalled();
+  });
+
+  it("a redirect hop records one usage event PER hop — each hop is its own real network attempt", async () => {
+    const redirectThenOk = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "https://www.example.com/final" } }))
+      .mockResolvedValueOnce(textResponse(200, "<urlset></urlset>"));
+
+    vi.stubGlobal("fetch", redirectThenOk);
+
+    await safeFetchText(baseOptions());
+
+    expect(recordServiceUsageEventMock).toHaveBeenCalledTimes(2);
   });
 });

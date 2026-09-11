@@ -43,6 +43,7 @@ export async function fetchAndExtractRetailProduct(params: FetchRetailProductPar
     timeoutMs: params.timeoutMs,
     maxRedirects: params.maxRedirects,
     maxResponseBytes: params.maxResponseBytes,
+    operation: "market_benchmark",
   });
 
   if (!fetched.ok) {

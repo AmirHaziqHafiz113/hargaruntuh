@@ -467,6 +467,7 @@ async function collectOnePage(page: DiscoveredPageRow, target: CollectorTarget, 
       timeoutMs: DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs,
       maxRedirects: DEFAULT_DISCOVERY_LIMITS.maxRedirects,
       maxResponseBytes: DEFAULT_DISCOVERY_LIMITS.maxResponseBytes,
+      operation: "product_detail",
     });
 
     if (!fetchResult.ok) {

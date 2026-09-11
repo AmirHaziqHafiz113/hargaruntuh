@@ -245,6 +245,7 @@ export async function discoverRetailerSite(
         timeoutMs: limits.requestTimeoutMs,
         maxRedirects: limits.maxRedirects,
         maxResponseBytes: limits.maxResponseBytes,
+        operation: "discovery",
       });
 
       if (!rootFetch.ok) {
@@ -311,6 +312,7 @@ export async function discoverRetailerSite(
             timeoutMs: limits.requestTimeoutMs,
             maxRedirects: limits.maxRedirects,
             maxResponseBytes: limits.maxResponseBytes,
+            operation: "discovery",
           });
 
           htmlPagesFetched += 1;

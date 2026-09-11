@@ -84,10 +84,10 @@ describe("adminNavGroups — Admin IA cleanup grouping (section 5A, letter P)", 
     expect(acquisition.items.map((item) => item.label)).toEqual(["Sources", "Shopee Intake", "Imports"]);
   });
 
-  it("P: Monitoring contains Operations, Watch Diagnostic, Alerts", () => {
+  it("P: Monitoring contains Operations, Watch Diagnostic, Product Freshness, Alerts", () => {
     const monitoring = adminNavGroups.find((group) => group.label === "Monitoring")!;
 
-    expect(monitoring.items.map((item) => item.label)).toEqual(["Operations", "Watch Diagnostic", "Alerts"]);
+    expect(monitoring.items.map((item) => item.label)).toEqual(["Operations", "Watch Diagnostic", "Product Freshness", "Alerts"]);
   });
 
   it("P: Growth contains Analytics, Social (plus the still-disabled Clicks)", () => {
@@ -102,7 +102,7 @@ describe("adminNavGroups — Admin IA cleanup grouping (section 5A, letter P)", 
     expect(merchants.enabled).toBe(false);
   });
 
-  it("P: no route/href changed — the flat set of hrefs is identical to before this reorganization", () => {
+  it("P: no route/href changed since the IA cleanup reorganization, other than Admin Product Freshness & Cost Monitoring's own new nav entry", () => {
     const hrefs = new Set(adminNav.map((item) => item.href));
 
     expect(hrefs).toEqual(
@@ -117,6 +117,7 @@ describe("adminNavGroups — Admin IA cleanup grouping (section 5A, letter P)", 
         "/admin/imports",
         "/admin/operations",
         "/admin/watcher/diagnostic",
+        "/admin/monitoring/freshness",
         "/admin/alerts",
         "/admin/analytics",
         "/admin/social",

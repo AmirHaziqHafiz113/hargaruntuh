@@ -30,6 +30,7 @@
 import "server-only";
 
 import { fetchWithTimeout, parseJsonSafely } from "@/social/providers/shared/fetch-with-timeout";
+import { recordServiceUsageEvent } from "@/lib/observability/usage-events";
 
 import { getTavilySearchConfig, type TavilySearchEnv } from "./config";
 
@@ -53,8 +54,23 @@ interface TavilyApiResponse {
   results?: Array<{ title?: string; url?: string; content?: string }>;
 }
 
-function logCall(status: TavilySearchStatus, latencyMs: number, resultCount: number, httpStatus?: number): void {
+/**
+ * `operation` is hardcoded to "market_discovery" — Tavily has exactly one
+ * call site in this codebase today (tavily-retail-url-discovery.ts, task
+ * section 9's own "market benchmark discovery"); a second operation
+ * appearing later would need a real second call site anyway, at which
+ * point this can take an `operation` param — never guessed ahead of time.
+ */
+async function logCall(status: TavilySearchStatus, latencyMs: number, resultCount: number, httpStatus?: number): Promise<void> {
   console.log("[tavily-search] call", { provider: "tavily", status, httpStatus, latencyMs, resultCount });
+
+  await recordServiceUsageEvent({
+    service: "tavily",
+    operation: "market_discovery",
+    status,
+    outputUnits: resultCount,
+    latencyMs,
+  });
 }
 
 export interface SearchTavilyWebInput {
@@ -116,13 +132,13 @@ export async function searchTavilyWeb(input: SearchTavilyWebInput): Promise<Tavi
   const latencyMs = Date.now() - startedAt;
 
   if (timed.kind === "timeout") {
-    logCall("timeout", latencyMs, 0);
+    await logCall("timeout", latencyMs, 0);
 
     return { status: "timeout", results: [], latencyMs };
   }
 
   if (timed.kind === "network_error") {
-    logCall("network_error", latencyMs, 0);
+    await logCall("network_error", latencyMs, 0);
 
     return { status: "network_error", results: [], latencyMs };
   }
@@ -130,7 +146,7 @@ export async function searchTavilyWeb(input: SearchTavilyWebInput): Promise<Tavi
   const response = timed.response;
 
   if (response.status === 429) {
-    logCall("rate_limited", latencyMs, 0, response.status);
+    await logCall("rate_limited", latencyMs, 0, response.status);
 
     return { status: "rate_limited", httpStatus: response.status, results: [], latencyMs };
   }
@@ -140,7 +156,7 @@ export async function searchTavilyWeb(input: SearchTavilyWebInput): Promise<Tavi
   // one non-retryable http_error bucket — the distinguishing httpStatus is
   // still preserved for diagnostics, never treated as sensitive.
   if (!response.ok) {
-    logCall("http_error", latencyMs, 0, response.status);
+    await logCall("http_error", latencyMs, 0, response.status);
 
     return { status: "http_error", httpStatus: response.status, results: [], latencyMs };
   }
@@ -148,7 +164,7 @@ export async function searchTavilyWeb(input: SearchTavilyWebInput): Promise<Tavi
   const parsedBody = await parseJsonSafely(response);
 
   if (parsedBody === null || typeof parsedBody !== "object") {
-    logCall("invalid_response", latencyMs, 0);
+    await logCall("invalid_response", latencyMs, 0);
 
     return { status: "invalid_response", results: [], latencyMs };
   }
@@ -159,7 +175,7 @@ export async function searchTavilyWeb(input: SearchTavilyWebInput): Promise<Tavi
     .filter((entry): entry is { title: string; url: string; content?: string } => typeof entry.title === "string" && typeof entry.url === "string")
     .map((entry) => ({ title: entry.title, url: entry.url, content: typeof entry.content === "string" ? entry.content : null }));
 
-  logCall("ok", latencyMs, results.length);
+  await logCall("ok", latencyMs, results.length);
 
   return { status: "ok", results, latencyMs };
 }

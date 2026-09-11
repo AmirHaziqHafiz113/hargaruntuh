@@ -22,13 +22,14 @@ describe("toClickActivityLineChart", () => {
     const chart = toClickActivityLineChart(days);
 
     expect(chart.points).toEqual([
-      { x: "1 Sep", isoDate: "2026-09-01", totalClicks: 10, uniqueVisitors: 6 },
-      { x: "2 Sep", isoDate: "2026-09-02", totalClicks: 0, uniqueVisitors: 0 },
+      { x: "1 Sep", key: "2026-09-01", values: { totalClicks: 10, uniqueVisitors: 6 } },
+      { x: "2 Sep", key: "2026-09-02", values: { totalClicks: 0, uniqueVisitors: 0 } },
     ]);
   });
 
   it("M: an empty series produces an empty-state chart, not a broken one", () => {
-    expect(toClickActivityLineChart([])).toEqual({ points: [], emptyMessage: "No click data for this period yet." });
+    expect(toClickActivityLineChart([]).points).toEqual([]);
+    expect(toClickActivityLineChart([]).emptyMessage).toBe("No click data for this period yet.");
   });
 
   it("N: a single data point still renders", () => {

@@ -222,7 +222,7 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
           />
 
           <AdminChartCard title="Click Activity" description="Total clicks and approximate unique visitors, per day, for the selected range.">
-            {lineChart ? <AdminLineChart points={lineChart.points} emptyMessage={lineChart.emptyMessage} /> : <p className="text-sm text-ink-500">Unavailable right now.</p>}
+            {lineChart ? <AdminLineChart points={lineChart.points} series={lineChart.series} emptyMessage={lineChart.emptyMessage} /> : <p className="text-sm text-ink-500">Unavailable right now.</p>}
           </AdminChartCard>
 
           <div className="grid gap-4 lg:grid-cols-2">
@@ -306,7 +306,7 @@ export default async function AdminAnalyticsPage(props: PageProps<"/admin/analyt
           ) : null}
 
           <AdminChartCard title="Daily Clicks" description={`Selected range: ${QUICK_RANGE_LABELS[sharedFilters.range.preset]}`}>
-            {lineChart ? <AdminLineChart points={lineChart.points} emptyMessage={lineChart.emptyMessage} /> : <p className="text-sm text-ink-500">Unavailable right now.</p>}
+            {lineChart ? <AdminLineChart points={lineChart.points} series={lineChart.series} emptyMessage={lineChart.emptyMessage} /> : <p className="text-sm text-ink-500">Unavailable right now.</p>}
           </AdminChartCard>
 
           <AdminAnalyticsRecentClicksSection result={data.recentClicks} filters={recentClicksFilters} searchParams={rawSearchParams} />

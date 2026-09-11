@@ -141,6 +141,7 @@ export async function walkSitemaps(params: WalkSitemapsParams): Promise<SitemapW
       timeoutMs: limits.requestTimeoutMs,
       maxRedirects: limits.maxRedirects,
       maxResponseBytes: limits.maxResponseBytes,
+      operation: "discovery",
     });
 
     if (!result.ok) {

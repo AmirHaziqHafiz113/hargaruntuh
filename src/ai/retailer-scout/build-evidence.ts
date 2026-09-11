@@ -96,6 +96,7 @@ export async function buildScoutEvidence(input: BuildScoutEvidenceInput): Promis
       timeoutMs: DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs,
       maxRedirects: DEFAULT_DISCOVERY_LIMITS.maxRedirects,
       maxResponseBytes: DEFAULT_DISCOVERY_LIMITS.maxResponseBytes,
+      operation: "discovery",
     });
 
     if (!fetchResult.ok) {

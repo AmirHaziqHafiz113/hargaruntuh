@@ -92,6 +92,7 @@ export async function inspectWatchPage(rawUrl: string): Promise<WatchPageDiagnos
     timeoutMs: DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs,
     maxRedirects: DEFAULT_DISCOVERY_LIMITS.maxRedirects,
     maxResponseBytes: DEFAULT_DISCOVERY_LIMITS.maxResponseBytes,
+    operation: "watch_page",
   });
 
   if (!fetchResult.ok) {

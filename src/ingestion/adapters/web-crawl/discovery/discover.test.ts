@@ -19,6 +19,12 @@ vi.mock("@/lib/supabase-admin", () => ({
   },
 }));
 
+// Best-effort retailer-fetch usage logging (Admin Product Freshness & Cost
+// Monitoring) is a separate, deliberately-isolated observability concern —
+// mocked to a no-op here so it never shows up in this suite's own
+// discovered_pages-only write assertions.
+vi.mock("@/lib/observability/usage-events", () => ({ recordServiceUsageEvent: vi.fn(async () => undefined) }));
+
 import { DEFAULT_DISCOVERY_LIMITS, type DiscoveryLimits } from "./config";
 import { discoverRetailerSite } from "./discover";
 

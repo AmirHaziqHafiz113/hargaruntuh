@@ -40,6 +40,7 @@
 import "server-only";
 
 import { fetchWithTimeout, parseJsonSafely, truncateForSummary } from "@/social/providers/shared/fetch-with-timeout";
+import { recordServiceUsageEvent } from "@/lib/observability/usage-events";
 
 import { getDeepSeekConfig, type DeepSeekEnv } from "./config";
 
@@ -115,8 +116,15 @@ interface DeepSeekChatCompletionResponse {
   usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
 }
 
-/** One log line per call — never the API key, Authorization header, raw HTML, or full prompts. Every field here is a bounded count/enum/short string. */
-function logCall(model: string, operation: string, result: DeepSeekChatResult): void {
+/**
+ * One log line per call — never the API key, Authorization header, raw
+ * HTML, or full prompts. Every field here is a bounded count/enum/short
+ * string. Also durably records the same shape to `service_usage_events`
+ * (Admin Product Freshness & Cost Monitoring) — see
+ * src/lib/observability/usage-events.ts's own doc for why this is a
+ * harmless best-effort no-op until that table's migration is applied.
+ */
+async function logCall(model: string, operation: string, result: DeepSeekChatResult): Promise<void> {
   console.log("[deepseek] call", {
     aiProvider: "deepseek",
     aiModel: model,
@@ -129,6 +137,15 @@ function logCall(model: string, operation: string, result: DeepSeekChatResult): 
     promptTokens: result.usage?.inputTokens,
     completionTokens: result.usage?.outputTokens,
     totalTokens: result.usage?.totalTokens,
+    latencyMs: result.latencyMs,
+  });
+
+  await recordServiceUsageEvent({
+    service: "deepseek",
+    operation,
+    status: result.status,
+    inputUnits: result.usage?.inputTokens ?? null,
+    outputUnits: result.usage?.outputTokens ?? null,
     latencyMs: result.latencyMs,
   });
 }
@@ -254,14 +271,14 @@ export async function callDeepSeekChatJSON(input: CallDeepSeekChatJSONInput): Pr
   const first = await performOnce(config.baseUrl, config.apiKey, config.model, input);
 
   if (!first.retryable) {
-    logCall(config.model, input.operation, first.result);
+    await logCall(config.model, input.operation, first.result);
 
     return first.result;
   }
 
   const second = await performOnce(config.baseUrl, config.apiKey, config.model, input);
 
-  logCall(config.model, input.operation, second.result);
+  await logCall(config.model, input.operation, second.result);
 
   return second.result;
 }

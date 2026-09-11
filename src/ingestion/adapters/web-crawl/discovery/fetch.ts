@@ -34,8 +34,22 @@
  * forwarding) is applied here and nowhere weakened to compensate.
  */
 
+import { recordServiceUsageEvent } from "@/lib/observability/usage-events";
+
 import { CRAWLER_USER_AGENT } from "./config";
 import { isWithinSourceScope, normalizeCandidateUrl } from "./url";
+
+/**
+ * Which real-world purpose this fetch serves — the SAME small, fixed
+ * vocabulary Admin Product Freshness & Cost Monitoring's usage ledger uses
+ * to break down "how much network work is Cheapskit actually doing, and
+ * why" (task: "Operations may distinguish: watch_page, product_detail,
+ * discovery... or follow existing safe conventions"). Required, not
+ * optional/defaulted — every one of this module's callers already knows
+ * exactly why it's fetching, so a silent "other" bucket would only hide a
+ * real miscategorization rather than surface it at compile time.
+ */
+export type RetailerFetchOperation = "watch_page" | "product_detail" | "discovery" | "manual_validation" | "market_benchmark";
 
 export interface FetchBudget {
   /** Requests remaining in the current discovery run — see config.ts's maxRequestsPerRun. Mutated in place by spend(). */
@@ -109,6 +123,8 @@ export interface SafeFetchOptions {
   timeoutMs: number;
   maxRedirects: number;
   maxResponseBytes: number;
+  /** See RetailerFetchOperation's own doc — used only for the usage ledger's operation breakdown, never for fetch/scope/budget behavior. */
+  operation: RetailerFetchOperation;
 }
 
 function isAcceptedContentType(contentType: string, accepted: string[]): boolean {
@@ -169,6 +185,23 @@ async function readBodyWithLimit(response: Response, maxBytes: number): Promise<
 }
 
 /**
+ * Best-effort, defense-in-depth wrapper around recordServiceUsageEvent —
+ * that function's own contract is already "never throws" (see
+ * src/lib/observability/usage-events.ts's own doc), but this second layer
+ * of try/catch means a retailer fetch can NEVER be broken by usage logging
+ * even if that contract were ever violated (task Part E section 1: "usage
+ * logging failure must NEVER break the retailer fetch"). Never logs the
+ * response body/HTML — only the hostname, operation, status, and latency.
+ */
+async function logRetailerFetchUsage(operation: RetailerFetchOperation, status: "success" | "failure", latencyMs: number, hostname: string): Promise<void> {
+  try {
+    await recordServiceUsageEvent({ service: "retailer_fetch", operation, status, latencyMs, metadata: { hostname } });
+  } catch {
+    // Never let a usage-logging failure propagate into the actual fetch.
+  }
+}
+
+/**
  * Fetches ONE resource (following redirects itself, manually) with every
  * protection described in this module's own doc. Never throws.
  */
@@ -192,6 +225,7 @@ export async function safeFetchText(options: SafeFetchOptions): Promise<SafeFetc
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs);
+    const fetchStartedAt = Date.now();
 
     let response: Response;
 
@@ -209,10 +243,19 @@ export async function safeFetchText(options: SafeFetchOptions): Promise<SafeFetc
     } catch (error) {
       const isTimeout = error instanceof Error && error.name === "AbortError";
 
+      // Exactly ONE usage event per actual outbound HTTP attempt (task
+      // Part E section 1) — this hop genuinely reached the network and
+      // failed, unlike the budget/scope/URL-validation checks above, which
+      // never made a real request at all and are correctly never logged
+      // here.
+      await logRetailerFetchUsage(options.operation, "failure", Date.now() - fetchStartedAt, validated.value.hostname);
+
       return { ok: false, reason: isTimeout ? "timeout" : "network_error" };
     } finally {
       clearTimeout(timeoutId);
     }
+
+    await logRetailerFetchUsage(options.operation, "success", Date.now() - fetchStartedAt, validated.value.hostname);
 
     // `redirect: "manual"` surfaces a redirect as an opaqueredirect-shaped
     // response in a browser, but in the Workers/undici fetch implementation

@@ -124,6 +124,7 @@ export async function registerWatchUrl(input: RegisterWatchUrlInput): Promise<Re
     timeoutMs: DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs,
     maxRedirects: DEFAULT_DISCOVERY_LIMITS.maxRedirects,
     maxResponseBytes: DEFAULT_DISCOVERY_LIMITS.maxResponseBytes,
+    operation: "manual_validation",
   });
 
   if (!fetchResult.ok) {

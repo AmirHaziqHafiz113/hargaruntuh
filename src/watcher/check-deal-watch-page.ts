@@ -177,6 +177,7 @@ export async function checkDealWatchPage(
       timeoutMs: DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs,
       maxRedirects: DEFAULT_DISCOVERY_LIMITS.maxRedirects,
       maxResponseBytes: DEFAULT_DISCOVERY_LIMITS.maxResponseBytes,
+      operation: "watch_page",
     });
 
     timings.fetchMs = Date.now() - fetchStartedAt;
