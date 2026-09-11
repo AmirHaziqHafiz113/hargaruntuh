@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * A (UX pass — larger header logo): structural source checks, mirroring the
+ * UX pass — navbar + logo sizing: structural source checks, mirroring the
  * technique already used for SiteHeader.test.ts (no .tsx render
  * infrastructure exists in this repo for a Server Component / client leaf
- * like Logo). Confirms the header gets a moderately larger, still fully
- * responsive logo via an explicit `size="lg"` variant, while the footer
- * (which passes no `size` prop at all) keeps its original, unchanged
- * sizing — this task only asked to enlarge the NAVBAR logo.
+ * like Logo). Confirms the header gets a noticeably larger logo AND a
+ * taller row (so the logo never touches the header's edges), while the
+ * footer (which passes no `size` prop at all) keeps its original,
+ * unchanged sizing — this task only asked to enlarge the NAVBAR.
  */
 function readLogoSource(): string {
   return readFileSync(join(__dirname, "Logo.tsx"), "utf8");
@@ -24,27 +24,33 @@ function readSiteFooterSource(): string {
   return readFileSync(join(__dirname, "SiteFooter.tsx"), "utf8");
 }
 
-describe("Logo — size variants (task section 1, letter A)", () => {
-  it("the default (footer) size is unchanged from before this task: h-7 on mobile, h-9 from sm", () => {
+describe("Logo — size variants", () => {
+  it("the default (footer) size is unchanged: h-7 on mobile, h-9 from sm", () => {
     const source = readLogoSource();
 
     expect(source).toMatch(/default:\s*"h-7 sm:h-9"/);
   });
 
-  it("the lg (header) size is noticeably larger at every step: h-10 (40px) mobile, ~52px from sm, h-14 (56px) from lg — never smaller than default at any breakpoint", () => {
+  it("the lg (header) size is noticeably larger at every step: h-12 (48px) mobile, h-14 (56px) from sm, h-16 (64px) from lg", () => {
     const source = readLogoSource();
 
-    expect(source).toMatch(/lg:\s*"h-10 sm:h-\[52px\] lg:h-14"/);
+    expect(source).toMatch(/lg:\s*"h-12 sm:h-14 lg:h-16"/);
   });
 
-  it("the lg variant never exceeds the header's own fixed h-16 (64px) row — 56px (h-14) still leaves headroom, doesn't grow the navbar", () => {
-    // h-14 = 3.5rem = 56px < h-16 = 4rem = 64px. Encoded as an explicit
-    // assertion (not just a comment) so a future change to either constant
-    // is forced to re-confirm this relationship.
-    const LG_LOGO_HEIGHT_PX = 56;
-    const HEADER_ROW_HEIGHT_PX = 64;
+  it("the logo never exceeds the header's own row height at any breakpoint, and leaves >=8px breathing room top+bottom", () => {
+    // mobile: 72 - 48 = 24px total padding (12px each side)
+    // sm: 76 - 56 = 20px total padding (10px each side)
+    // lg: 80 - 64 = 16px total padding (8px each side)
+    const steps = [
+      { logoPx: 48, rowPx: 72 },
+      { logoPx: 56, rowPx: 76 },
+      { logoPx: 64, rowPx: 80 },
+    ];
 
-    expect(LG_LOGO_HEIGHT_PX).toBeLessThan(HEADER_ROW_HEIGHT_PX);
+    for (const { logoPx, rowPx } of steps) {
+      expect(logoPx).toBeLessThan(rowPx);
+      expect((rowPx - logoPx) / 2).toBeGreaterThanOrEqual(8);
+    }
   });
 
   it("SiteHeader renders Logo with size=\"lg\"", () => {
@@ -58,5 +64,16 @@ describe("Logo — size variants (task section 1, letter A)", () => {
     const logoUsage = source.slice(source.indexOf("<Logo"), source.indexOf("<Logo") + 120);
 
     expect(logoUsage).not.toMatch(/size=/);
+  });
+});
+
+describe("SiteHeader — taller row to match the larger logo", () => {
+  it("the main row grows from the original h-16 (64px) to 72px/76px/80px across breakpoints", () => {
+    const source = readSiteHeaderSource();
+
+    expect(source).toMatch(/h-\[72px\]/);
+    expect(source).toMatch(/sm:h-\[76px\]/);
+    expect(source).toMatch(/lg:h-20\b/);
+    expect(source).not.toMatch(/className="flex h-16 items-center/);
   });
 });

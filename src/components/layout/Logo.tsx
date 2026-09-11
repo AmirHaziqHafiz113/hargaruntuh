@@ -53,16 +53,30 @@ const LOGO_SRC = "/brand/Logo%20Black%20bg.png";
  * home link at all on the narrowest phones, worse than a smaller one.
  *
  * `size="lg"` (SiteHeader only — the footer keeps `size="default"`, the
- * original sizing) — h-10 (40px) mobile, h-[52px] from `sm` (Tailwind's
- * default spacing scale has no h-13 step between h-12/48px and h-14/56px,
- * so an arbitrary value is used to land on the requested ~52px exactly —
- * same bracket-value convention this file already uses for `max-w-[45vw]`
- * above), h-14 (56px) from `lg` — still comfortably inside the header's own
- * fixed `h-16` (64px) row, so the header row height did not need to change.
+ * original sizing) — h-12 (48px) mobile, sm:h-14 (56px), lg:h-16 (64px),
+ * paired with SiteHeader's own taller row (72px / 76px / 80px) so the logo
+ * keeps >=8px of breathing room top and bottom at every step, never
+ * touching the header's edges.
+ *
+ * Audited whether the ASSET itself (not CSS sizing) explains why the logo
+ * still looked small: decoded public/brand/Logo Black bg.png's actual
+ * alpha channel directly. Content (any pixel with alpha > 10) spans y=13
+ * to y=715 of a 724px-tall canvas — the wordmark already fills ~97% of the
+ * canvas HEIGHT (13px top / 8px bottom transparent margin only). Since
+ * this component sizes the logo by height (`w-auto` derives width from
+ * that), there is NO meaningful internal vertical padding suppressing the
+ * rendered height — the glyph is essentially edge-to-edge already.
+ * Horizontally there IS real transparent margin (content spans only ~64%
+ * of the canvas WIDTH, x=387 to x=1784 of 2172px, roughly symmetric), but
+ * that only affects the logo's rendered bounding-box WIDTH, not its
+ * visible height — it does not make the mark look vertically small. So
+ * the actual fix here is CSS sizing (this change), not asset re-export;
+ * the horizontal-padding finding is reported separately per this task's
+ * own instruction rather than used to justify further height increases.
  */
 const SIZE_CLASSES: Record<NonNullable<LogoProps["size"]>, string> = {
   default: "h-7 sm:h-9",
-  lg: "h-10 sm:h-[52px] lg:h-14",
+  lg: "h-12 sm:h-14 lg:h-16",
 };
 
 export function Logo({ className, homeLabel, size = "default" }: LogoProps) {

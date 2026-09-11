@@ -23,24 +23,30 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("loadWatchTargets — reuses discovered_pages, page_type='sale' (task item 1)", () => {
-  it("scopes the query to page_type sale and discovery_status discovered", async () => {
+describe("loadWatchTargets — reuses discovered_pages, page_type IN ('sale','category') [generic Website Retailer discovery, Part A Tier 1+2]", () => {
+  it("scopes the query to page_type in (sale, category) and discovery_status discovered", async () => {
     fromSpy.mockReturnValue({
       select: () => ({
-        eq: (col: string, val: unknown) => ({
-          eq: (col2: string, val2: unknown) => ({
-            eq: (col3: string, val3: unknown) => {
-              expect(col).toBe("data_source_id");
-              expect(val).toBe("source-1");
-              expect(col2).toBe("page_type");
-              expect(val2).toBe("sale");
-              expect(col3).toBe("discovery_status");
-              expect(val3).toBe("discovered");
+        eq: (col: string, val: unknown) => {
+          expect(col).toBe("data_source_id");
+          expect(val).toBe("source-1");
 
-              return Promise.resolve({ data: [], error: null });
+          return {
+            in: (col2: string, val2: unknown) => {
+              expect(col2).toBe("page_type");
+              expect(val2).toEqual(["sale", "category"]);
+
+              return {
+                eq: (col3: string, val3: unknown) => {
+                  expect(col3).toBe("discovery_status");
+                  expect(val3).toBe("discovered");
+
+                  return Promise.resolve({ data: [], error: null });
+                },
+              };
             },
-          }),
-        }),
+          };
+        },
       }),
     });
 
@@ -53,7 +59,7 @@ describe("loadWatchTargets — reuses discovered_pages, page_type='sale' (task i
     fromSpy.mockReturnValue({
       select: () => ({
         eq: () => ({
-          eq: () => ({
+          in: () => ({
             eq: () =>
               Promise.resolve({
                 data: [{ id: "page-1", url: "https://www.example.com/hot-deals", normalized_url: "https://www.example.com/hot-deals" }],
@@ -73,7 +79,7 @@ describe("loadWatchTargets — reuses discovered_pages, page_type='sale' (task i
 
   it("degrades to an empty array on a query error, never throws", async () => {
     fromSpy.mockReturnValue({
-      select: () => ({ eq: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) }),
+      select: () => ({ eq: () => ({ in: () => ({ eq: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) }),
     });
 
     await expect(loadWatchTargets("source-1")).resolves.toEqual([]);

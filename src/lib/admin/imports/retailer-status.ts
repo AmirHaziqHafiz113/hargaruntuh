@@ -43,6 +43,22 @@
  * before.
  */
 
+/**
+ * -----------------------------------------------------------------------------
+ * Generic Website Retailer discovery (task Part A, section 7) — "Watching"
+ * no longer requires a deal hub specifically
+ * -----------------------------------------------------------------------------
+ * Previously "Watching" meant EXACTLY "has >=1 confirmed sale/promo hub".
+ * A retailer successfully monitored via Tier 2 (catalog fallback) or Tier 3
+ * (product-sitemap fallback) — see src/watcher/retailer-discovery-mode.ts —
+ * is now ALSO "Watching": it has real, currently-checked watch targets,
+ * just not a deal hub. `watchTargetCount` (dealPageCount + categoryPageCount
+ * + productPageCount) is the new, broader signal `deriveRetailerDisplayStatus`
+ * checks; `dealPageCount` alone is kept as its own field only for the
+ * DEAL_HUB-vs-fallback mode distinction (retailer-discovery-mode.ts), never
+ * re-derived from `watchTargetCount`.
+ */
+
 export const RETAILER_DISPLAY_STATUSES = ["watching", "paused", "no_deal_pages", "needs_attention"] as const;
 export type RetailerDisplayStatus = (typeof RETAILER_DISPLAY_STATUSES)[number];
 
@@ -53,21 +69,29 @@ export const RETAILER_STATUS_LABELS: Record<RetailerDisplayStatus, string> = {
   needs_attention: "Needs Attention",
 };
 
-/** Shown under the "Needs Attention" badge — a scan genuinely ran and found nothing worth watching, not a silent failure. Kept generic (not per-reason) since the ScanNowButton's own last result already carries the specific pages-discovered/registered breakdown when the admin just triggered it themselves. */
+/** Generic fallback shown when a more specific reason (deriveRetailerDiscoveryMode's own UNSUPPORTED reason) isn't available to the caller. */
 export const NEEDS_ATTENTION_EXPLANATION =
   "No usable deal or product discovery pages were found from this retailer root. Try Scan Now again, or add a watch URL manually in Manage → Advanced.";
 
 export interface DeriveRetailerDisplayStatusInput {
   isActive: boolean;
-  /** Count of this source's CURRENT watch targets — discovered_pages rows with page_type='sale' AND discovery_status='discovered'. */
-  dealPageCount: number;
+  /**
+   * Count of this source's CURRENT watch targets across EVERY supported
+   * discovery tier (discovered_pages rows with page_type IN ('sale',
+   * 'category', 'product') AND discovery_status='discovered') — a
+   * catalog-fallback or product-fallback retailer is "Watching" exactly
+   * like a deal-hub one (task Part A section 7).
+   */
+  watchTargetCount: number;
   /** True when a scan has ever actually run for this source (ANY discovered_pages row exists, of any page_type, OR a retailer_discovery_failed operational event was recorded) — see this module's own "Needs Attention" doc above. */
   hasDiscoveryActivity: boolean;
 }
 
 /**
- * active source + >=1 watch target -> Watching (Part 10: the watcher
- * already picks these up automatically, no "enable" step exists).
+ * active source + >=1 watch target (any supported tier) -> Watching (Part
+ * 10 / Part A section 7: the watcher already picks these up automatically,
+ * no "enable" step exists, and Watching never requires a deal hub
+ * specifically).
  * active source + 0 watch targets + a scan has actually run -> Needs
  * Attention (a genuine "found nothing usable" outcome, not silence).
  * active source + 0 watch targets + never scanned -> No Deal Pages.
@@ -78,7 +102,7 @@ export function deriveRetailerDisplayStatus(input: DeriveRetailerDisplayStatusIn
     return "paused";
   }
 
-  if (input.dealPageCount > 0) {
+  if (input.watchTargetCount > 0) {
     return "watching";
   }
 

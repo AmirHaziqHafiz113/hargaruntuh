@@ -4,8 +4,22 @@
  * Server-only.
  *
  * Due means, at the database level:
- *   - `discovered_pages.page_type = 'sale'` (a watch target, never a
- *     general catalogue/product/category page)
+ *   - `discovered_pages.page_type IN WATCHABLE_HUB_PAGE_TYPES` (generic
+ *     Website Retailer discovery, Part A: `'sale'` — Tier 1, a confirmed
+ *     deal/promo hub, unchanged — OR `'category'` — Tier 2, a catalog page
+ *     that has demonstrated real product links. Both page types are
+ *     processed through the EXACT SAME downstream pipeline below
+ *     (checkDealWatchPage -> processOneWatchTarget): that pipeline already
+ *     only cares about "does this page's product-card links change over
+ *     time," never the literal page_type string, so widening this ONE
+ *     predicate is the entire Tier 2 integration — no new watcher code
+ *     path. A 'category' page that turns out NOT to actually contain
+ *     usable product signals is caught by the EXISTING
+ *     assessDealWatchTarget gate inside checkDealWatchPage on its very
+ *     first check and flipped to `page_type = 'other'`
+ *     (markDiscoveredPageNotWatchable) — the "a page must demonstrate real
+ *     product links before it counts as a target" requirement is already
+ *     enforced by that pre-existing gate, not reimplemented here.)
  *   - `discovered_pages.discovery_status = 'discovered'` ("valid URL" —
  *     never `blocked` (robots-disallowed) or `error`)
  *   - `data_sources.is_active = true`
@@ -17,10 +31,18 @@
  * was checked a moment ago).
  *
  * A row whose source turns out to be missing a marketplace or an invalid
- * `web-crawl` configuration (both should be rare — a source with `sale`
- * watch targets already implies successful onboarding/discovery) is
- * skipped defensively rather than failing the whole pass; every other
- * genuinely due target is still returned.
+ * `web-crawl` configuration (both should be rare — a source with a watch
+ * target already implies successful onboarding/discovery) is skipped
+ * defensively rather than failing the whole pass; every other genuinely
+ * due target is still returned.
+ *
+ * Tier 3 (rotating individual `'product'`-type pages, no hub to diff) is
+ * DELIBERATELY NOT included here — a raw product-detail page has no links
+ * to diff via checkDealWatchPage's hub logic; it needs its own direct
+ * inspect-and-verify pass. See due-product-fallback-targets.ts /
+ * run-due-product-fallback-targets.ts, a separate, additive scheduled pass
+ * that reuses the same product-detail/filter/verify pipeline without
+ * touching this hub-diffing query or its own tuned budgets.
  */
 
 import "server-only";
@@ -31,6 +53,16 @@ import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 
 import { WATCH_PAGE_MIN_INTERVAL_SECONDS } from "./config";
 import type { DealWatchRetailerContext, WatchTarget } from "./types";
+
+/**
+ * Generic Website Retailer discovery, Tier 1 + Tier 2 (task Part A):
+ * `'sale'` (a confirmed deal/promo hub) and `'category'` (a catalog page
+ * that discovery/watching has kept classified as watchable — see this
+ * file's own top doc for why no separate validation step is needed here).
+ * Deliberately excludes `'product'` (Tier 3 has its own, separate due
+ * query — a single product-detail page is not a hub to diff).
+ */
+export const WATCHABLE_HUB_PAGE_TYPES = ["sale", "category"] as const;
 
 export interface DueWatchTarget {
   context: DealWatchRetailerContext;
@@ -111,7 +143,7 @@ export async function loadDueWatchTargets(now: Date, limit: number): Promise<Due
       .select(
         "id, url, normalized_url, data_source:data_sources!inner ( id, slug, name, is_active, source_type, configuration, marketplace_id )"
       )
-      .eq("page_type", "sale")
+      .in("page_type", WATCHABLE_HUB_PAGE_TYPES)
       .eq("discovery_status", "discovered")
       .eq("data_source.is_active", true)
       .eq("data_source.source_type", WEB_CRAWL_SOURCE_TYPE)

@@ -38,7 +38,15 @@ export async function SiteHeader() {
   return (
     <header className="sticky top-0 z-50 border-b border-line bg-header/95 backdrop-blur">
       <Container>
-        <div className="flex h-16 items-center gap-2 sm:gap-4">
+        {/*
+          h-[72px]/sm:h-[76px] are arbitrary values (Tailwind's default
+          scale has no step at exactly 72px/76px between h-16/64px and
+          h-20/80px); lg:h-20 (80px) IS an exact default-scale step. Sized
+          specifically to keep >=8px of breathing room around the new,
+          larger logo (h-12/sm:h-14/lg:h-16) at every breakpoint, per this
+          task's own requirement.
+        */}
+        <div className="flex h-[72px] items-center gap-2 sm:h-[76px] sm:gap-4 lg:h-20">
           <Logo homeLabel={homeLabel} size="lg" className="shrink-0" />
 
           {/*

@@ -139,6 +139,7 @@
 import "server-only";
 
 import { runDueDealWatchPages } from "./run-due-deal-watch-pages";
+import { runDueProductFallbackTargets } from "./run-due-product-fallback-targets";
 import { runDueWebsiteDealVerifications } from "./run-due-website-deal-verifications";
 import { formatDealWatchTickSummaryLine } from "./deal-watch-log-summary";
 import { formatWebsiteDealVerificationTickSummaryLine } from "./website-deal-verification-log-summary";
@@ -214,6 +215,28 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     }
   } catch (error) {
     console.error("[scheduler] deal watcher pass threw unexpectedly:", error);
+  }
+
+  try {
+    // Generic Website Retailer discovery, Tier 3 (task Part A) — a
+    // separate, additive pass for retailers with no deal hub/catalog page
+    // but a usable product sitemap. Deliberately runs AFTER the Tier 1/2
+    // hub pass (never competes with it for the same tick's early budget
+    // headroom) and uses its own small, LOCAL budgets rather than the
+    // shared scheduledBudget — see that module's own doc for why.
+    const productFallbackResult = await runDueProductFallbackTargets(new Date());
+
+    if (productFallbackResult.status === "ok" && productFallbackResult.summary.checked > 0) {
+      console.log(
+        `[product-fallback] checked=${productFallbackResult.summary.checked} ` +
+          `candidatesInspected=${productFallbackResult.summary.candidatesInspected} ` +
+          `filteredOut=${productFallbackResult.summary.candidatesFilteredOut} ` +
+          `dealCandidatesCreated=${productFallbackResult.summary.dealCandidatesCreated} ` +
+          `dealsExpired=${productFallbackResult.summary.dealsExpired}`
+      );
+    }
+  } catch (error) {
+    console.error("[scheduler] product fallback (Tier 3) pass threw unexpectedly:", error);
   }
 
   try {

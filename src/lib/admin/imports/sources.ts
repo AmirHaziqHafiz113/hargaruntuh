@@ -34,6 +34,7 @@ import "server-only";
 import type { ImportRunStatus } from "@/ingestion/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
+import { deriveRetailerDiscoveryMode } from "@/watcher/retailer-discovery-mode";
 
 import { deriveSourceHealth } from "./health";
 import type { AdminSourceMetrics, AdminSourceRow, AdminSourcesResult } from "./types";
@@ -179,6 +180,12 @@ async function loadWebCrawlRootUrls(): Promise<Map<string, string>> {
 
 interface WebCrawlWatchSummary {
   dealPageCount: number;
+  /** Generic Website Retailer discovery, Tier 2 (task Part A) — discovered_pages: page_type='category', discovery_status='discovered'. */
+  categoryPageCount: number;
+  /** Generic Website Retailer discovery, Tier 3 (task Part A) — discovered_pages: page_type='product', discovery_status='discovered'. */
+  productPageCount: number;
+  /** discovered_pages: discovery_method='manual' AND discovery_status='discovered' — src/watcher/register-watch-url.ts's "Add Watch URL" admin action. */
+  hasManualWatchUrl: boolean;
   lastWatchCheckedAt: string | null;
   /** True when a scan has ever actually run for this source — see retailer-status.ts's own "Needs Attention" doc for why this is a DIFFERENT, broader signal than dealPageCount > 0. */
   hasDiscoveryActivity: boolean;
@@ -190,6 +197,7 @@ interface RawWatchTargetRow {
   data_source_id: string;
   page_type: string;
   discovery_status: string;
+  discovery_method: string;
   last_checked_at: string | null;
   last_discovered_at: string;
 }
@@ -207,15 +215,19 @@ function laterOf(a: string | null, b: string | null): string | null {
 }
 
 /**
- * Step 0 Part 5/18 + the Scan Now "Needs Attention" fix: how many CURRENT
- * watch targets (`page_type='sale'`, `discovery_status='discovered'`) each
- * web-crawl source has, plus the most recent `last_checked_at` among them
+ * Step 0 Part 5/18 + the Scan Now "Needs Attention" fix, extended for
+ * generic Website Retailer discovery (task Part A): how many CURRENT watch
+ * targets each web-crawl source has, broken out per supported tier —
+ * `dealPageCount` (`page_type='sale'`, Tier 1), `categoryPageCount`
+ * (`page_type='category'`, Tier 2), `productPageCount`
+ * (`page_type='product'`, Tier 3), all `discovery_status='discovered'` —
+ * plus the most recent `last_checked_at` among ANY of them
  * (`lastWatchCheckedAt`) — AND, separately, whether a scan has EVER
  * actually run for this source at all (`hasDiscoveryActivity`) and the most
  * recent activity of any kind (`lastAnyActivityAt`) — see
  * retailer-status.ts's own doc for why these are necessary, distinct
- * signals. Reads EVERY `discovered_pages` row (not just sale/discovered
- * ones) in one query, grouped in JS, plus one further query over
+ * signals. Reads EVERY `discovered_pages` row (not just watchable ones) in
+ * one query, grouped in JS, plus one further query over
  * `retailer_discovery_failed` operational events for the true
  * zero-discovered-pages case (e.g. robots.txt itself was unreachable, so
  * discovery never even got a page to classify) — still bounded, still no
@@ -227,7 +239,7 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
   try {
     const { data, error } = await supabaseAdmin
       .from("discovered_pages")
-      .select("data_source_id, page_type, discovery_status, last_checked_at, last_discovered_at");
+      .select("data_source_id, page_type, discovery_status, discovery_method, last_checked_at, last_discovered_at");
 
     if (error) {
       console.error("[admin-sources] web-crawl watch-summary query failed:", error.message);
@@ -238,14 +250,22 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
     const rows = (data ?? []) as unknown as RawWatchTargetRow[];
 
     for (const row of rows) {
-      const isWatchTarget = row.page_type === "sale" && row.discovery_status === "discovered";
+      const isDiscovered = row.discovery_status === "discovered";
+      const isSaleTarget = row.page_type === "sale" && isDiscovered;
+      const isCategoryTarget = row.page_type === "category" && isDiscovered;
+      const isProductTarget = row.page_type === "product" && isDiscovered;
+      const isManualTarget = row.discovery_method === "manual" && isDiscovered;
+      const isAnyWatchTarget = isSaleTarget || isCategoryTarget || isProductTarget;
       const existing = result.get(row.data_source_id);
       const rowActivityAt = laterOf(row.last_checked_at, row.last_discovered_at);
 
       if (!existing) {
         result.set(row.data_source_id, {
-          dealPageCount: isWatchTarget ? 1 : 0,
-          lastWatchCheckedAt: isWatchTarget ? row.last_checked_at : null,
+          dealPageCount: isSaleTarget ? 1 : 0,
+          categoryPageCount: isCategoryTarget ? 1 : 0,
+          productPageCount: isProductTarget ? 1 : 0,
+          hasManualWatchUrl: isManualTarget,
+          lastWatchCheckedAt: isAnyWatchTarget ? row.last_checked_at : null,
           hasDiscoveryActivity: true,
           lastAnyActivityAt: rowActivityAt,
         });
@@ -254,13 +274,14 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
 
       existing.hasDiscoveryActivity = true;
       existing.lastAnyActivityAt = laterOf(existing.lastAnyActivityAt, rowActivityAt);
+      existing.hasManualWatchUrl = existing.hasManualWatchUrl || isManualTarget;
 
-      if (isWatchTarget) {
-        existing.dealPageCount += 1;
+      if (isSaleTarget) existing.dealPageCount += 1;
+      if (isCategoryTarget) existing.categoryPageCount += 1;
+      if (isProductTarget) existing.productPageCount += 1;
 
-        if (row.last_checked_at && (!existing.lastWatchCheckedAt || row.last_checked_at > existing.lastWatchCheckedAt)) {
-          existing.lastWatchCheckedAt = row.last_checked_at;
-        }
+      if (isAnyWatchTarget && row.last_checked_at && (!existing.lastWatchCheckedAt || row.last_checked_at > existing.lastWatchCheckedAt)) {
+        existing.lastWatchCheckedAt = row.last_checked_at;
       }
     }
   } catch (error) {
@@ -301,6 +322,9 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
       if (!existing) {
         result.set(row.source_id, {
           dealPageCount: 0,
+          categoryPageCount: 0,
+          productPageCount: 0,
+          hasManualWatchUrl: false,
           lastWatchCheckedAt: null,
           hasDiscoveryActivity: true,
           lastAnyActivityAt: row.occurred_at,
@@ -351,10 +375,34 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
 
     const watchSummary = watchSummariesBySourceId.get(source.id) ?? {
       dealPageCount: 0,
+      categoryPageCount: 0,
+      productPageCount: 0,
+      hasManualWatchUrl: false,
       lastWatchCheckedAt: null,
       hasDiscoveryActivity: false,
       lastAnyActivityAt: null,
     };
+
+    const isWebCrawl = source.source_type === WEB_CRAWL_SOURCE_TYPE;
+    const watchTargetCount = watchSummary.dealPageCount + watchSummary.categoryPageCount + watchSummary.productPageCount;
+    const discoveryMode = isWebCrawl
+      ? deriveRetailerDiscoveryMode({
+          watchableSaleCount: watchSummary.dealPageCount,
+          watchableCategoryCount: watchSummary.categoryPageCount,
+          watchableProductCount: watchSummary.productPageCount,
+          hasManualWatchUrl: watchSummary.hasManualWatchUrl,
+          hasDiscoveryActivity: watchSummary.hasDiscoveryActivity,
+          // No separate robots-unreachable signal is threaded through this
+          // read path yet (that lives only in the retailer_discovery_failed
+          // operational event's own payload, not queried here) — a
+          // genuinely robots-blocked retailer still correctly reports
+          // UNSUPPORTED with the generic "catalog discovery is available"
+          // reason rather than the more specific robots one; the ScanNowButton's
+          // own last-run result already surfaces the precise robots outcome
+          // when the admin triggers a scan themselves.
+          blockedByRobots: false,
+        })
+      : null;
 
     return {
       sourceId: source.id,
@@ -374,6 +422,11 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       latestRunErrorCount: latest?.error_count ?? null,
       health,
       dealPageCount: watchSummary.dealPageCount,
+      categoryPageCount: watchSummary.categoryPageCount,
+      productPageCount: watchSummary.productPageCount,
+      watchTargetCount,
+      discoveryMode: discoveryMode?.mode ?? null,
+      discoveryModeReason: discoveryMode?.reason ?? null,
       lastWatchCheckedAt: watchSummary.lastWatchCheckedAt,
       hasDiscoveryActivity: watchSummary.hasDiscoveryActivity,
       lastAnyActivityAt: watchSummary.lastAnyActivityAt,

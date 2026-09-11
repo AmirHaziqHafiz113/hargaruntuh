@@ -4,7 +4,7 @@ const { fromSpy } = vi.hoisted(() => ({ fromSpy: vi.fn() }));
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
-import { loadDueWatchTargets } from "./due-watch-targets";
+import { loadDueWatchTargets, WATCHABLE_HUB_PAGE_TYPES } from "./due-watch-targets";
 
 const SALE_ROW = {
   id: "page-1",
@@ -25,10 +25,11 @@ function mockDiscoveredPagesQuery(rows: unknown[]) {
   const orSpy = vi.fn().mockReturnThis();
   const orderSpy = vi.fn().mockReturnThis();
   const limitSpy = vi.fn().mockResolvedValue({ data: rows, error: null });
-  const builder: Record<string, unknown> = { select: vi.fn(), eq: vi.fn(), or: orSpy, order: orderSpy, limit: limitSpy };
+  const builder: Record<string, unknown> = { select: vi.fn(), eq: vi.fn(), in: vi.fn(), or: orSpy, order: orderSpy, limit: limitSpy };
 
   builder.select = vi.fn(() => builder);
   builder.eq = vi.fn(() => builder);
+  builder.in = vi.fn(() => builder);
 
   return builder;
 }
@@ -67,7 +68,7 @@ describe("loadDueWatchTargets — due sale page selected (task item 3/12)", () =
     ]);
   });
 
-  it("filters on page_type sale, discovery_status discovered, source active, and web-crawl source_type", async () => {
+  it("filters on page_type IN (sale, category) [generic Website Retailer discovery, Part A Tier 1+2], discovery_status discovered, source active, and web-crawl source_type", async () => {
     const builder = mockDiscoveredPagesQuery([]);
 
     fromSpy.mockImplementation((table: string) => {
@@ -77,8 +78,10 @@ describe("loadDueWatchTargets — due sale page selected (task item 3/12)", () =
 
     await loadDueWatchTargets(new Date("2026-01-01T00:00:00Z"), 3);
 
+    expect(builder.in).toHaveBeenCalledWith("page_type", WATCHABLE_HUB_PAGE_TYPES);
+    expect(WATCHABLE_HUB_PAGE_TYPES).toEqual(["sale", "category"]);
+
     const eqCalls = (builder.eq as ReturnType<typeof vi.fn>).mock.calls;
-    expect(eqCalls).toContainEqual(["page_type", "sale"]);
     expect(eqCalls).toContainEqual(["discovery_status", "discovered"]);
     expect(eqCalls).toContainEqual(["data_source.is_active", true]);
     expect(eqCalls).toContainEqual(["data_source.source_type", "web-crawl"]);
@@ -136,7 +139,7 @@ describe("loadDueWatchTargets — skips non-matching rows (task item 12)", () =>
   it("degrades to an empty array on a query error, never throws", async () => {
     fromSpy.mockReturnValue({
       select: () => ({
-        eq: () => ({
+        in: () => ({
           eq: () => ({
             eq: () => ({
               eq: () => ({
@@ -154,6 +157,28 @@ describe("loadDueWatchTargets — skips non-matching rows (task item 12)", () =>
   it("returns an empty array without querying when limit is zero", async () => {
     await expect(loadDueWatchTargets(new Date(), 0)).resolves.toEqual([]);
     expect(fromSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("loadDueWatchTargets — Tier 2 catalog fallback (generic Website Retailer discovery, Part A)", () => {
+  it("C/D: a watchable 'category' page (no 'sale' pages exist for this source at all) is returned as a due target through the SAME query/pipeline as a 'sale' page", async () => {
+    const categoryRow = { ...SALE_ROW, id: "page-2", url: "https://www.example.com/category/appliances" };
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "discovered_pages") return mockDiscoveredPagesQuery([categoryRow]);
+      if (table === "marketplaces") return mockMarketplacesQuery([{ id: "marketplace-1", slug: "senheng", name: "Senheng" }]);
+      throw new Error(`unexpected table ${table}`);
+    });
+
+    const result = await loadDueWatchTargets(new Date("2026-01-01T00:00:00Z"), 3);
+
+    // The query itself does not distinguish 'sale' from 'category' rows —
+    // both are already restricted to page_type IN WATCHABLE_HUB_PAGE_TYPES
+    // by the mock's own `.in()` filter above; this asserts the row still
+    // comes back as a fully-resolved due target either way, proving Tier 2
+    // flows through the identical code path as Tier 1, not a parallel one.
+    expect(result).toHaveLength(1);
+    expect(result[0].target.url).toBe(categoryRow.url);
   });
 });
 

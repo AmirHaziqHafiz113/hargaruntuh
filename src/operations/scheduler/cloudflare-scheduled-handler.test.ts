@@ -8,6 +8,7 @@ const {
   recoverStaleWebsiteRunsMock,
   runDueDealWatchPagesMock,
   runDueWebsiteDealVerificationsMock,
+  runDueProductFallbackTargetsMock,
 } = vi.hoisted(() => ({
   runDueSourcesMock: vi.fn(),
   recordSchedulerTickMock: vi.fn(),
@@ -16,6 +17,7 @@ const {
   recoverStaleWebsiteRunsMock: vi.fn(),
   runDueDealWatchPagesMock: vi.fn(),
   runDueWebsiteDealVerificationsMock: vi.fn(),
+  runDueProductFallbackTargetsMock: vi.fn(),
 }));
 
 vi.mock("./run-due-sources", () => ({ runDueSources: runDueSourcesMock }));
@@ -23,6 +25,7 @@ vi.mock("./run-queued-manual-collections", () => ({ runQueuedManualCollections: 
 vi.mock("./recover-stale-website-runs", () => ({ recoverStaleWebsiteRuns: recoverStaleWebsiteRunsMock }));
 vi.mock("./run-due-deal-watch-pages", () => ({ runDueDealWatchPages: runDueDealWatchPagesMock }));
 vi.mock("./run-due-website-deal-verifications", () => ({ runDueWebsiteDealVerifications: runDueWebsiteDealVerificationsMock }));
+vi.mock("./run-due-product-fallback-targets", () => ({ runDueProductFallbackTargets: runDueProductFallbackTargetsMock }));
 vi.mock("@/operations/monitoring/scheduler-tick-recorder", () => ({ recordSchedulerTick: recordSchedulerTickMock }));
 vi.mock("@/social/publishing/outbox-service", () => ({ processDueSocialPosts: processDueSocialPostsMock }));
 
@@ -83,10 +86,14 @@ beforeEach(() => {
   recoverStaleWebsiteRunsMock.mockResolvedValue(OK_RECOVERY_RESULT);
   runDueDealWatchPagesMock.mockResolvedValue(OK_WATCH_RESULT);
   runDueWebsiteDealVerificationsMock.mockResolvedValue(OK_VERIFICATION_RESULT);
+  runDueProductFallbackTargetsMock.mockResolvedValue({
+    status: "ok",
+    summary: { checked: 0, candidatesInspected: 0, candidatesFilteredOut: 0, dealCandidatesCreated: 0, dealsExpired: 0, results: [] },
+  });
 });
 
 describe("handleCloudflareScheduledEvent — ordering (task: wire the watcher into the scheduler)", () => {
-  it("runs recovery, then queued/manual work, then due deal-watch pages, then due website deal verification, then recurring source processing, then social publishing", async () => {
+  it("runs recovery, then queued/manual work, then due deal-watch pages, then Tier 3 product-fallback (generic Website Retailer discovery), then due website deal verification, then recurring source processing, then social publishing", async () => {
     const order: string[] = [];
     recoverStaleWebsiteRunsMock.mockImplementation(async () => {
       order.push("stale-recovery");
@@ -102,6 +109,11 @@ describe("handleCloudflareScheduledEvent — ordering (task: wire the watcher in
       order.push("deal-watcher");
 
       return OK_WATCH_RESULT;
+    });
+    runDueProductFallbackTargetsMock.mockImplementation(async () => {
+      order.push("product-fallback");
+
+      return { status: "ok", summary: { checked: 0, candidatesInspected: 0, candidatesFilteredOut: 0, dealCandidatesCreated: 0, dealsExpired: 0, results: [] } };
     });
     runDueWebsiteDealVerificationsMock.mockImplementation(async () => {
       order.push("deal-verification");
@@ -119,7 +131,25 @@ describe("handleCloudflareScheduledEvent — ordering (task: wire the watcher in
 
     await handleCloudflareScheduledEvent();
 
-    expect(order).toEqual(["stale-recovery", "queued-collections", "deal-watcher", "deal-verification", "ingestion", "social"]);
+    expect(order).toEqual([
+      "stale-recovery",
+      "queued-collections",
+      "deal-watcher",
+      "product-fallback",
+      "deal-verification",
+      "ingestion",
+      "social",
+    ]);
+  });
+
+  it("G: a product-fallback pass failure never blocks the rest of the tick (deal verification/ingestion/social still run)", async () => {
+    runDueProductFallbackTargetsMock.mockRejectedValue(new Error("product-fallback pass exploded"));
+
+    await handleCloudflareScheduledEvent();
+
+    expect(runDueWebsiteDealVerificationsMock).toHaveBeenCalledTimes(1);
+    expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
+    expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
   });
 });
 

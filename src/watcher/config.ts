@@ -151,3 +151,19 @@ export const MAX_PRODUCT_DETAIL_HTML_CHARS = 1_800_000;
  * selectPeriodicRecheckCandidates's own doc for the rotation guarantee).
  */
 export const MAX_DEAL_PRODUCT_RECHECKS_PER_TICK = 3;
+
+/**
+ * Generic Website Retailer discovery, Tier 3 (task Part A) — a retailer
+ * with no deal hub AND no useful catalog page, but a sitemap exposing
+ * valid product-detail URLs, gets a small, bounded ROTATING pool of those
+ * product pages checked directly each tick (due-product-fallback-targets.ts
+ * / run-due-product-fallback-targets.ts) — never "watch thousands of
+ * products every minute" (task's own explicit instruction). Kept small and
+ * SEPARATE from MAX_WATCH_PAGES_PER_TICK (scheduler/config.ts) so Tier 3
+ * can never crowd out Tier 1/2 hub checks within the same scheduled
+ * invocation; fair rotation across many product pages (and, in turn,
+ * across many retailers sharing this same pass) comes from the due
+ * query's own oldest-checked-first ordering — the same mechanism
+ * due-watch-targets.ts already relies on for hub fairness, not a new one.
+ */
+export const MAX_PRODUCT_FALLBACK_TARGETS_PER_TICK = 3;

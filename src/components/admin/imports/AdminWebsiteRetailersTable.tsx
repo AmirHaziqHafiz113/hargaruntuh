@@ -11,6 +11,16 @@ import { deriveRetailerDisplayStatus, NEEDS_ATTENTION_EXPLANATION, RETAILER_STAT
 import { statusBadgeTone } from "@/lib/admin/status-badge";
 import type { AdminSourceRow } from "@/lib/admin/imports/types";
 import { formatTimeAgo } from "@/lib/format";
+import type { RetailerDiscoveryMode } from "@/watcher/retailer-discovery-mode";
+
+/** Generic Website Retailer discovery (task Part A section 6) — concise, future-proof labels; never a retailer name. */
+const DISCOVERY_MODE_LABELS: Record<RetailerDiscoveryMode, string> = {
+  DEAL_HUB: "Deal pages",
+  CATALOG_FALLBACK: "Catalog fallback",
+  PRODUCT_FALLBACK: "Product fallback",
+  MANUAL: "Manual URL",
+  UNSUPPORTED: "Unsupported",
+};
 
 interface AdminWebsiteRetailersTableProps {
   /** Every web-crawl source — both active and archived; this component splits them itself so the normal table never needs a second data fetch. */
@@ -56,7 +66,8 @@ export function AdminWebsiteRetailersTable({ sources }: AdminWebsiteRetailersTab
             <tr className="border-b border-line text-xs text-ink-500">
               <th scope="col" className="py-2 pr-4 font-medium">Retailer</th>
               <th scope="col" className="py-2 pr-4 font-medium">Status</th>
-              <th scope="col" className="py-2 pr-4 text-right font-medium">Deal Pages</th>
+              <th scope="col" className="py-2 pr-4 font-medium">Mode</th>
+              <th scope="col" className="py-2 pr-4 text-right font-medium">Watch Targets</th>
               <th scope="col" className="py-2 pr-4 font-medium">Last Checked</th>
               <th scope="col" className="py-2 font-medium">Actions</th>
             </tr>
@@ -65,9 +76,11 @@ export function AdminWebsiteRetailersTable({ sources }: AdminWebsiteRetailersTab
             {active.map((source) => {
               const status = deriveRetailerDisplayStatus({
                 isActive: source.isActive,
-                dealPageCount: source.dealPageCount,
+                watchTargetCount: source.watchTargetCount,
                 hasDiscoveryActivity: source.hasDiscoveryActivity,
               });
+              const needsAttentionReason =
+                status === "needs_attention" ? (source.discoveryModeReason ?? NEEDS_ATTENTION_EXPLANATION) : null;
               // Prefer the sale-watch-target timestamp when one exists (the
               // most specific, "this exact deal hub was last checked"
               // signal); fall back to the BROADER "any scan activity at
@@ -97,11 +110,14 @@ export function AdminWebsiteRetailersTable({ sources }: AdminWebsiteRetailersTab
                   </td>
                   <td className="py-2.5 pr-4">
                     <Badge tone={statusBadgeTone(STATUS_BADGE_KEY[status])}>{RETAILER_STATUS_LABELS[status]}</Badge>
-                    {status === "needs_attention" ? (
-                      <p className="mt-1 max-w-56 text-[11px] text-ink-500">{NEEDS_ATTENTION_EXPLANATION}</p>
+                    {needsAttentionReason ? (
+                      <p className="mt-1 max-w-56 text-[11px] text-ink-500">{needsAttentionReason}</p>
                     ) : null}
                   </td>
-                  <td className="py-2.5 pr-4 text-right tabular-nums">{source.dealPageCount}</td>
+                  <td className="py-2.5 pr-4 text-xs text-ink-700">
+                    {source.discoveryMode ? DISCOVERY_MODE_LABELS[source.discoveryMode] : "—"}
+                  </td>
+                  <td className="py-2.5 pr-4 text-right tabular-nums">{source.watchTargetCount}</td>
                   <td className="py-2.5 pr-4 text-xs text-ink-500">
                     {lastCheckedAt ? formatTimeAgo(lastCheckedAt) : "Never"}
                   </td>
@@ -122,6 +138,10 @@ export function AdminWebsiteRetailersTable({ sources }: AdminWebsiteRetailersTab
                         <details className="pt-0.5">
                           <summary className="cursor-pointer text-[11px] font-semibold text-ink-500">Advanced ▾</summary>
                           <div className="mt-1.5 space-y-1.5">
+                            <p className="text-[11px] text-ink-500">
+                              Deal pages: {source.dealPageCount} · Catalog pages: {source.categoryPageCount} · Product targets:{" "}
+                              {source.productPageCount}
+                            </p>
                             <AddWatchUrlForm sourceId={source.sourceId} />
                             <CollectProductsButton sourceId={source.sourceId} sourceName={source.name} />
                             <Link

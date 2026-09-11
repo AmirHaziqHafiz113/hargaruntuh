@@ -315,7 +315,16 @@ function logProductDetailPhaseTimings(
   );
 }
 
-async function inspectFilterVerifyAndCreate(
+/**
+ * Exported for Tier 3 reuse (generic Website Retailer discovery, Part A) —
+ * src/operations/scheduler/run-due-product-fallback-targets.ts calls this
+ * SAME function directly, for a rotating individual `page_type='product'`
+ * page that has no hub to diff, instead of duplicating the fetch -> filter
+ * -> verify -> create chain. `selection` stays `"delta"` for a Tier 3 call
+ * (there is no periodic-recheck concept for a page that already IS the one
+ * thing being checked) — see that module's own doc for the full rationale.
+ */
+export async function inspectFilterVerifyAndCreate(
   url: string,
   selection: "delta" | "periodic",
   context: DealWatchRetailerContext,

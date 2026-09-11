@@ -8,6 +8,7 @@
 
 import type { ImportRunStatus } from "@/ingestion/types";
 import type { MetricValue } from "@/lib/admin/types";
+import type { RetailerDiscoveryMode } from "@/watcher/retailer-discovery-mode";
 
 // -----------------------------------------------------------------------------
 // Import runs
@@ -208,9 +209,19 @@ export interface AdminSourceRow {
   latestRunRejectedCount: number | null;
   latestRunErrorCount: number | null;
   health: AdminSourceHealth;
-  /** Current watch-target count (discovered_pages: page_type='sale', discovery_status='discovered') — 0 for a non-web-crawl source. Drives the normal Sources row's "Deal pages: N" and the derived Watching/No Deal Pages status (retailer-status.ts). */
+  /** Current TIER 1 (deal hub) watch-target count only (discovered_pages: page_type='sale', discovery_status='discovered') — 0 for a non-web-crawl source, or a web-crawl source with no confirmed deal hub. Distinct from `watchTargetCount` (all supported tiers combined) — see retailer-discovery-mode.ts for why DEAL_HUB specifically needs its own count. */
   dealPageCount: number;
-  /** Most recent last_checked_at among this source's current watch targets — null if never checked (or non-web-crawl). Drives "Last checked: age". */
+  /** Current TIER 2 (catalog fallback) watch-target count (discovered_pages: page_type='category', discovery_status='discovered') — generic Website Retailer discovery, task Part A. */
+  categoryPageCount: number;
+  /** Current TIER 3 (product-sitemap fallback) watch-target count (discovered_pages: page_type='product', discovery_status='discovered') — generic Website Retailer discovery, task Part A. */
+  productPageCount: number;
+  /** dealPageCount + categoryPageCount + productPageCount — the broader "is this retailer being watched AT ALL, via any supported tier" signal (task Part A section 7: Watching no longer requires a deal hub specifically). Drives the normal Sources row's "Watch Targets: N" and the derived Watching/No Deal Pages status (retailer-status.ts). */
+  watchTargetCount: number;
+  /** Generic Website Retailer discovery mode (task Part A section 1) — DEAL_HUB / CATALOG_FALLBACK / PRODUCT_FALLBACK / MANUAL / UNSUPPORTED, purely derived from the counts above (retailer-discovery-mode.ts). Null for a non-web-crawl source. */
+  discoveryMode: RetailerDiscoveryMode | null;
+  /** Only set when discoveryMode is UNSUPPORTED — a concrete, honest reason (see retailer-discovery-mode.ts's own UNSUPPORTED_REASON_* constants), never a silent no-op. */
+  discoveryModeReason: string | null;
+  /** Most recent last_checked_at among this source's current watch targets (any supported tier) — null if never checked (or non-web-crawl). Drives "Last checked: age". */
   lastWatchCheckedAt: string | null;
   /** True when a scan has ever actually run for this source (any discovered_pages row of any page_type, or a recorded discovery failure) — see retailer-status.ts's own "Needs Attention" doc. False for a genuinely never-scanned source. */
   hasDiscoveryActivity: boolean;

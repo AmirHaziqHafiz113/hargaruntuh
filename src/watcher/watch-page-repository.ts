@@ -31,6 +31,7 @@ import { upsertDiscoveredPages, type UpsertDiscoveredPagesResult } from "@/inges
 import type { DiscoveredPageCandidate } from "@/ingestion/adapters/web-crawl/discovery/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
+import { WATCHABLE_HUB_PAGE_TYPES } from "./due-watch-targets";
 import type { WatchTarget } from "./types";
 
 /** Bounded, matching the existing EXISTENCE_CHECK_CHUNK_SIZE-style `.in()` usage elsewhere in this codebase (discovery/repository.ts) — a single watch-page check's link set is already bounded by MAX_LINKS_SCANNED_PER_WATCH_PAGE, well under this. */
@@ -47,11 +48,14 @@ function chunk<T>(items: T[], size: number): T[][] {
 }
 
 /**
- * Every current watch target for one source: `discovered_pages` rows
- * classified `page_type = 'sale'` with `discovery_status = 'discovered'`
- * (never `blocked`/`error` — those are never fetched, same rule the batch
- * collector already applies to `product`-typed rows). Unbounded query —
- * a retailer realistically has a small, fixed handful of promo/sale
+ * Every current HUB watch target for one source: `discovered_pages` rows
+ * classified `page_type IN WATCHABLE_HUB_PAGE_TYPES` ('sale' — Tier 1 — or
+ * 'category' — Tier 2, generic Website Retailer discovery, Part A; see
+ * due-watch-targets.ts's own doc for why both flow through the identical
+ * downstream pipeline) with `discovery_status = 'discovered'` (never
+ * `blocked`/`error` — those are never fetched, same rule the batch
+ * collector already applies to `product`-typed rows). Unbounded query — a
+ * retailer realistically has a small, fixed handful of promo/sale/catalog
  * sections, nothing like the scale of its product catalogue.
  */
 export async function loadWatchTargets(dataSourceId: string): Promise<WatchTarget[]> {
@@ -60,7 +64,7 @@ export async function loadWatchTargets(dataSourceId: string): Promise<WatchTarge
       .from("discovered_pages")
       .select("id, url, normalized_url")
       .eq("data_source_id", dataSourceId)
-      .eq("page_type", "sale")
+      .in("page_type", WATCHABLE_HUB_PAGE_TYPES)
       .eq("discovery_status", "discovered");
 
     if (error) {
