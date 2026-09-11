@@ -42,6 +42,35 @@ export interface FetchBudget {
   remaining: number;
 }
 
+/**
+ * Production bug fix: `safeFetchText` spends ONE unit of `budget` PER HOP
+ * of its redirect loop (line ~160 below), not once per logical "fetch this
+ * URL" call — a single request that redirects even ONCE (extremely common
+ * for a real retailer URL: http->https, www/non-www, a trailing-slash
+ * normalization, a WAF/CDN redirect) needs 2+ units, not 1. Every
+ * single-fetch call site in this codebase (register-watch-url.ts,
+ * check-deal-watch-page.ts, inspect-candidate.ts, inspect-watch-page.ts,
+ * verify-website-candidate.ts) previously hardcoded `{ remaining: 1 }` —
+ * correct ONLY for a URL that happens to resolve with zero redirects,
+ * which is exactly why a real Admin "Add Watch URL" submission reported
+ * "Couldn't fetch that page: budget exhausted" for a page that fetches
+ * completely normally in a browser: the manual budget was exhausted on
+ * hop 0, then refused hop 1 (the redirect target) outright, even though
+ * `maxRedirects` itself was never actually exceeded.
+ *
+ * This is a fresh, OPERATION-SCOPED budget every time it's called — never
+ * a shared/module-level counter, never reused across requests or between
+ * discovery and manual validation (each call site already constructs its
+ * own object; this only fixes what NUMBER they construct it with). Never
+ * unbounded: still exactly `maxRedirects + 1` units, matching the same
+ * `maxRedirects` value already passed to `safeFetchText` for that same
+ * call — one unit per hop the redirect loop could legitimately need
+ * (the initial request plus up to `maxRedirects` follow-ups), never more.
+ */
+export function createSingleFetchBudget(maxRedirects: number): FetchBudget {
+  return { remaining: maxRedirects + 1 };
+}
+
 export function spend(budget: FetchBudget): boolean {
   if (budget.remaining <= 0) {
     return false;

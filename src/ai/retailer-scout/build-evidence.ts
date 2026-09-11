@@ -15,7 +15,7 @@
 import "server-only";
 
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
-import { safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
+import { createSingleFetchBudget, safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
 import type { DiscoveredPageRow } from "@/ingestion/adapters/web-crawl/discovery/repository";
 
 import { extractDealPageProductSignals } from "@/watcher/product-card-extractor";
@@ -66,13 +66,25 @@ function extractPageTitle(html: string): string | null {
 }
 
 /**
- * Fetches every prefiltered candidate (bounded to candidates.length
- * requests — never more, since the caller has already capped the list at
+ * Fetches every prefiltered candidate (bounded to candidates.length LOGICAL
+ * fetches — never more, since the caller has already capped the list at
  * MAX_AI_SCOUT_CANDIDATES) and derives Part E's compact evidence shape from
  * each successfully-fetched page.
+ *
+ * Production bug fix (same class as register-watch-url.ts's "budget
+ * exhausted" incident, section 5): `safeFetchText` spends one budget unit
+ * PER REDIRECT HOP, not once per logical candidate. A budget sized to
+ * exactly `candidates.length` meant an EARLY candidate's own redirect
+ * (http->https, www normalization — common for real retailer pages) could
+ * silently starve a LATER candidate's fetch, dropping it from evidence for
+ * a reason that had nothing to do with how many candidates were requested.
+ * `createSingleFetchBudget(maxRedirects)` per candidate, summed, keeps the
+ * exact same "bounded to this candidate list, never more" ceiling while
+ * actually allowing every candidate its own full redirect allowance.
  */
 export async function buildScoutEvidence(input: BuildScoutEvidenceInput): Promise<ScoutEvidenceEntry[]> {
-  const budget: FetchBudget = { remaining: input.candidates.length };
+  const perCandidateBudget = createSingleFetchBudget(DEFAULT_DISCOVERY_LIMITS.maxRedirects).remaining;
+  const budget: FetchBudget = { remaining: input.candidates.length * perCandidateBudget };
   const entries: ScoutEvidenceEntry[] = [];
 
   for (const candidate of input.candidates) {

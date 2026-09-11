@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   aggregateByCampaign,
+  aggregateByCountry,
   aggregateByDeal,
+  aggregateByDevice,
   aggregateByListing,
   aggregateByMarketplace,
   aggregateByPlacement,
@@ -27,9 +29,44 @@ function click(overrides: Partial<ClickRecord> = {}): ClickRecord {
     productId: null,
     source: null,
     visitorHash: null,
+    deviceType: null,
+    countryCode: null,
     ...overrides,
   };
 }
+
+describe("aggregateByDevice", () => {
+  it("E: groups by device type and computes shares that sum to ~100%", () => {
+    const clicks = [
+      click({ deviceType: "mobile" }),
+      click({ deviceType: "mobile" }),
+      click({ deviceType: "mobile" }),
+      click({ deviceType: "desktop" }),
+    ];
+
+    const result = aggregateByDevice(clicks);
+    const totalPercentage = result.reduce((sum, entry) => sum + entry.percentage, 0);
+
+    expect(result.find((entry) => entry.label === "mobile")?.clicks).toBe(3);
+    expect(result.find((entry) => entry.label === "desktop")?.clicks).toBe(1);
+    expect(totalPercentage).toBeCloseTo(100, 0);
+  });
+
+  it("treats a null device type as Unattributed (label: null), never a fabricated device", () => {
+    const result = aggregateByDevice([click({ deviceType: null })]);
+
+    expect(result).toEqual([{ label: null, clicks: 1, uniqueClicks: 0, percentage: 100 }]);
+  });
+});
+
+describe("aggregateByCountry", () => {
+  it("groups by country code", () => {
+    const result = aggregateByCountry([click({ countryCode: "MY" }), click({ countryCode: "MY" }), click({ countryCode: "SG" })]);
+
+    expect(result.find((entry) => entry.label === "MY")?.clicks).toBe(2);
+    expect(result.find((entry) => entry.label === "SG")?.clicks).toBe(1);
+  });
+});
 
 describe("percentageOf", () => {
   it("computes a percentage rounded to one decimal", () => {

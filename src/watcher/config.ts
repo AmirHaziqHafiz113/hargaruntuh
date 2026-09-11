@@ -167,3 +167,38 @@ export const MAX_DEAL_PRODUCT_RECHECKS_PER_TICK = 3;
  * due-watch-targets.ts already relies on for hub fairness, not a new one.
  */
 export const MAX_PRODUCT_FALLBACK_TARGETS_PER_TICK = 3;
+
+/**
+ * Production bug fix (SenHeng reached 112 Watch Targets / SenQ reached 47):
+ * a per-retailer cap on how many CONFIRMED/VALIDATED hub targets
+ * (page_type IN ('sale','category') AND page_type_confidence=1 — see
+ * due-watch-targets.ts's own doc for exactly what "validated" means)
+ * participate in recurring scheduling at once — task section 3's own
+ * suggested "~5-12". A source with more validated hubs than this still
+ * keeps every row (nothing is ever deleted for being outside the cap —
+ * task's own explicit instruction); only this many of its OLDEST-due ones
+ * are ever selected as due in one query.
+ */
+export const MAX_ACTIVE_HUB_TARGETS_PER_SOURCE = 10;
+
+/**
+ * Same per-retailer bounding, applied to the Tier 3 rotating product-detail
+ * pool (due-product-fallback-targets.ts) — a source's RAW discovered
+ * product-page pool may be far larger (task: "a larger discovered pool may
+ * exist"), but only this many of its own oldest-checked pages ever
+ * participate in the per-tick fair rotation at once.
+ */
+export const MAX_ACTIVE_PRODUCT_TARGETS_PER_SOURCE = 12;
+
+/**
+ * How many raw, due-ordered candidate rows the Tier 1/2/3 due queries fetch
+ * from the database BEFORE applying selectFairlyAcrossSources' per-source
+ * cap + round-robin fairness (fair-source-rotation.ts) — a single bounded
+ * query, never per-source pagination. Generous enough that even several
+ * retailers each contributing their own MAX_ACTIVE_HUB_TARGETS_PER_SOURCE
+ * (or MAX_ACTIVE_PRODUCT_TARGETS_PER_SOURCE) worth of rows comfortably fit
+ * in one page, while staying a fixed, cheap, bounded read regardless of how
+ * many retailers Cheapskit eventually has (task section 4: "scale to many
+ * retailers").
+ */
+export const DUE_TARGET_CANDIDATE_POOL_SIZE = 300;

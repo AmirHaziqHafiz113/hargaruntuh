@@ -21,7 +21,7 @@
 import "server-only";
 
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
-import { safeFetchText, type SafeFetchFailureReason } from "@/ingestion/adapters/web-crawl/discovery/fetch";
+import { createSingleFetchBudget, safeFetchText, type SafeFetchFailureReason } from "@/ingestion/adapters/web-crawl/discovery/fetch";
 import { upsertManualWatchUrl } from "@/ingestion/adapters/web-crawl/discovery/repository";
 import { isWithinSourceScope, normalizeCandidateUrl } from "@/ingestion/adapters/web-crawl/discovery/url";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -107,7 +107,20 @@ export async function registerWatchUrl(input: RegisterWatchUrlInput): Promise<Re
     url: normalized.value.href,
     scopeHostname: configuration.hostname,
     acceptedContentTypes: ACCEPTED_CONTENT_TYPES,
-    budget: { remaining: 1 },
+    // Production bug fix (task section 5): a fresh, OPERATION-SCOPED
+    // budget allocated right here, every call — never shared with a
+    // discovery/scout run's own budget, never a module-level counter.
+    // Previously hardcoded to `{ remaining: 1 }`, which was only enough
+    // for a URL that resolves with ZERO redirects — safeFetchText spends
+    // one unit per redirect hop, so any realistic retailer URL with even
+    // one redirect (http->https, www normalization, a CDN/WAF redirect)
+    // exhausted this on the very first hop and refused the second,
+    // reported to the admin as "Couldn't fetch that page: budget
+    // exhausted" for a page that fetches completely normally in a
+    // browser. createSingleFetchBudget derives the correct, still-small,
+    // still-bounded size from the SAME maxRedirects value passed below —
+    // never unlimited, never reused across requests.
+    budget: createSingleFetchBudget(DEFAULT_DISCOVERY_LIMITS.maxRedirects),
     timeoutMs: DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs,
     maxRedirects: DEFAULT_DISCOVERY_LIMITS.maxRedirects,
     maxResponseBytes: DEFAULT_DISCOVERY_LIMITS.maxResponseBytes,

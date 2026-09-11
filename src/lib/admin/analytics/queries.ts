@@ -52,21 +52,23 @@ import { buildContainsPattern, splitSearchWords } from "@/lib/products/search-qu
 
 import {
   aggregateByCampaign,
+  aggregateByCountry,
   aggregateByDeal,
+  aggregateByDevice,
   aggregateByListing,
   aggregateByMarketplace,
   aggregateByPlacement,
   aggregateBySource,
   countUniqueListings,
+  countUniqueVisitors,
   percentageOf,
   type ClickRecord,
 } from "./aggregate";
-import { buildDailyClickSeries, buildTrendBuckets, granularityForPreset, startOfTodayInMalaysia } from "./date-range";
+import { buildRangeDailySeries, buildTrendBuckets, granularityForPreset, previousPeriodRange, startOfTodayInMalaysia } from "./date-range";
 import { toAggregationMeta, UNATTRIBUTED_FILTER_VALUE } from "./types";
 import type {
   AdminAnalyticsCategoryEntry,
   AdminAnalyticsClickRow,
-  AdminAnalyticsDailySeriesResult,
   AdminAnalyticsDealFilters,
   AdminAnalyticsDealRow,
   AdminAnalyticsDealsResult,
@@ -130,6 +132,8 @@ interface RawClickRow {
   product_id: string | null;
   source: string | null;
   visitor_hash: string | null;
+  device_type: string | null;
+  country_code: string | null;
 }
 
 /**
@@ -152,7 +156,8 @@ export interface ClicksInRangeData {
 async function loadClicksInRange(filters: AdminAnalyticsSharedFilters): Promise<ClicksInRangeData | null> {
   try {
     const filterByMarketplace = filters.marketplaceSlug !== undefined;
-    const baseColumns = "listing_id, deal_id, marketplace_id, placement, campaign, clicked_at, product_id, source, visitor_hash";
+    const baseColumns =
+      "listing_id, deal_id, marketplace_id, placement, campaign, clicked_at, product_id, source, visitor_hash, device_type, country_code";
     const selectString = filterByMarketplace
       ? `${baseColumns}, marketplace:marketplaces!inner ( slug )`
       : baseColumns;
@@ -202,6 +207,8 @@ async function loadClicksInRange(filters: AdminAnalyticsSharedFilters): Promise<
       productId: row.product_id,
       source: row.source,
       visitorHash: row.visitor_hash,
+      deviceType: row.device_type,
+      countryCode: row.country_code,
     }));
     // Defensive fallback only: `count` is always populated by PostgREST when
     // `{ count: "exact" }` is requested — records.length is used here purely
@@ -338,10 +345,26 @@ async function loadUniqueVisitorWindowCounts(now: Date): Promise<UniqueVisitorWi
 // Summary
 // -----------------------------------------------------------------------------
 
+/** Cheap — a single `count:exact head:true` query, no row transfer — see previousPeriodRange's own doc for why this comparison is worth the extra query. */
+async function loadPreviousPeriodTotalClicks(filters: AdminAnalyticsSharedFilters): Promise<AdminAnalyticsSummary["previousPeriodTotalClicks"]> {
+  const previous = previousPeriodRange(filters.range.range);
+
+  return toCountMetric(
+    () =>
+      supabaseAdmin
+        .from("affiliate_clicks")
+        .select("*", { count: "exact", head: true })
+        .gte("clicked_at", previous.start)
+        .lt("clicked_at", previous.end),
+    "previous-period clicks"
+  );
+}
+
 export async function getAdminAnalyticsSummary(
   filters: AdminAnalyticsSharedFilters,
   clicksInRange: ClickRecord[] | null,
-  marketplaceLookup: Map<string, MarketplaceLookup>
+  marketplaceLookup: Map<string, MarketplaceLookup>,
+  totalInRangeExact: number | null
 ): Promise<AdminAnalyticsSummary> {
   const now = new Date();
   const todayStart = startOfTodayInMalaysia(now);
@@ -349,7 +372,7 @@ export async function getAdminAnalyticsSummary(
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
-  const [clicksToday, clicksLast7Days, clicksLast30Days, uniqueVisitorWindows] = await Promise.all([
+  const [clicksToday, clicksLast7Days, clicksLast30Days, uniqueVisitorWindows, previousPeriodTotalClicks] = await Promise.all([
     toCountMetric(
       () =>
         supabaseAdmin
@@ -367,6 +390,7 @@ export async function getAdminAnalyticsSummary(
       "clicks last 30 days"
     ),
     loadUniqueVisitorWindowCounts(now),
+    loadPreviousPeriodTotalClicks(filters),
   ]);
 
   if (clicksInRange === null) {
@@ -383,13 +407,19 @@ export async function getAdminAnalyticsSummary(
       uniqueClickedProducts: failed,
       topMarketplace: null,
       topProduct: null,
+      topSource: null,
+      totalClicksInRange: failed,
+      uniqueVisitorsInRange: failed,
+      previousPeriodTotalClicks,
     };
   }
 
   const byListing = aggregateByListing(clicksInRange);
   const byMarketplace = aggregateByMarketplace(clicksInRange);
+  const bySource = aggregateBySource(clicksInRange);
   const topMarketplaceEntry = byMarketplace[0] ?? null;
   const topListingEntry = byListing[0] ?? null;
+  const topSourceEntry = bySource[0] ?? null;
 
   // "Unique clicked products" needs listing -> product resolution — done via
   // the same batched lookup Top Products already needs, so this reuses it
@@ -423,6 +453,13 @@ export async function getAdminAnalyticsSummary(
       topListingEntry !== null && topListingDetail !== null
         ? { name: topListingDetail, clicks: topListingEntry.clicks }
         : null,
+    topSource:
+      topSourceEntry !== null && topSourceEntry.clicks > 0
+        ? { name: topSourceEntry.label ?? "Unattributed", clicks: topSourceEntry.clicks }
+        : null,
+    totalClicksInRange: { status: "ok", value: totalInRangeExact ?? clicksInRange.length },
+    uniqueVisitorsInRange: { status: "ok", value: countUniqueVisitors(clicksInRange) },
+    previousPeriodTotalClicks,
   };
 }
 
@@ -554,6 +591,28 @@ export function getAdminAnalyticsSourceBreakdown(clicksInRange: ClickRecord[] | 
   }
 
   const entries: AdminAnalyticsLabeledEntry[] = aggregateBySource(clicksInRange);
+
+  return { status: "ok", entries };
+}
+
+/** "Device Mix" (mobile/tablet/desktop/other/Unattributed) — same bounded shared fetch as every other breakdown here. */
+export function getAdminAnalyticsDeviceBreakdown(clicksInRange: ClickRecord[] | null): AdminAnalyticsOverview["deviceBreakdown"] {
+  if (clicksInRange === null) {
+    return { status: "error" };
+  }
+
+  const entries: AdminAnalyticsLabeledEntry[] = aggregateByDevice(clicksInRange);
+
+  return { status: "ok", entries };
+}
+
+/** Country breakdown — same bounded shared fetch as every other breakdown here. Shown by the page only when at least one entry exists (task section 12: "only if enough meaningful country data exists"). */
+export function getAdminAnalyticsCountryBreakdown(clicksInRange: ClickRecord[] | null): AdminAnalyticsOverview["countryBreakdown"] {
+  if (clicksInRange === null) {
+    return { status: "error" };
+  }
+
+  const entries: AdminAnalyticsLabeledEntry[] = aggregateByCountry(clicksInRange);
 
   return { status: "ok", entries };
 }
@@ -743,53 +802,6 @@ export async function getAdminAnalyticsSocialCampaigns(clicksInRange: ClickRecor
     return { status: "ok", campaigns };
   } catch (error) {
     console.error("[admin-analytics] social campaign query threw:", error);
-
-    return { status: "error" };
-  }
-}
-
-// -----------------------------------------------------------------------------
-// Daily click series — last 30 days, total + unique (task section 11)
-// -----------------------------------------------------------------------------
-
-const DAILY_SERIES_WINDOW_DAYS = 30;
-/** Bounded fetch cap — same reasoning as MAX_UNIQUE_VISITOR_ROWS above. */
-const MAX_DAILY_SERIES_ROWS = 20_000;
-
-/**
- * Independent of the page's own selected date-range filter — always
- * exactly the last 30 days, same "fixed window" convention as
- * clicksToday/7d/30d. A SEPARATE bounded fetch from loadClicksInRange's
- * shared one (that one is scoped to whatever range/filters the admin
- * currently has selected, which will often NOT be "the last 30 days").
- */
-export async function getAdminAnalyticsDailySeries(now: Date = new Date()): Promise<AdminAnalyticsDailySeriesResult> {
-  const windowStart = new Date(now.getTime() - DAILY_SERIES_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-
-  try {
-    const { data, error } = await supabaseAdmin
-      .from("affiliate_clicks")
-      .select("clicked_at, visitor_hash")
-      .gte("clicked_at", windowStart.toISOString())
-      .order("clicked_at", { ascending: false })
-      .limit(MAX_DAILY_SERIES_ROWS);
-
-    if (error) {
-      console.error("[admin-analytics] daily series fetch failed:", error.message);
-
-      return { status: "error" };
-    }
-
-    const rows = (data ?? []) as Array<{ clicked_at: string; visitor_hash: string | null }>;
-    const days = buildDailyClickSeries(
-      rows.map((row) => ({ clickedAt: row.clicked_at, visitorHash: row.visitor_hash })),
-      DAILY_SERIES_WINDOW_DAYS,
-      now
-    );
-
-    return { status: "ok", days };
-  } catch (error) {
-    console.error("[admin-analytics] daily series fetch threw:", error);
 
     return { status: "error" };
   }
@@ -1337,11 +1349,10 @@ export async function getAdminAnalyticsPageData(
   dealFilters: AdminAnalyticsDealFilters,
   recentClicksFilters: AdminAnalyticsRecentClicksFilters
 ): Promise<AdminAnalyticsPageData> {
-  const [clicksData, marketplaceLookup, recentClicks, dailySeries] = await Promise.all([
+  const [clicksData, marketplaceLookup, recentClicks] = await Promise.all([
     loadClicksInRange(sharedFilters),
     loadMarketplaceLookup(),
     getAdminAnalyticsRecentClicksPage(sharedFilters, recentClicksFilters),
-    getAdminAnalyticsDailySeries(),
   ]);
 
   const clicksInRange = clicksData?.records ?? null;
@@ -1352,7 +1363,7 @@ export async function getAdminAnalyticsPageData(
   );
 
   const [summary, products, deals, categoryBreakdown, socialCampaigns] = await Promise.all([
-    getAdminAnalyticsSummary(sharedFilters, clicksInRange, marketplaceLookup),
+    getAdminAnalyticsSummary(sharedFilters, clicksInRange, marketplaceLookup, clicksData?.totalInRange ?? null),
     getAdminAnalyticsProductsPage(sharedFilters, productFilters, clicksInRange),
     getAdminAnalyticsDealsPage(sharedFilters, dealFilters, clicksInRange),
     getAdminAnalyticsCategoryBreakdown(clicksInRange),
@@ -1364,16 +1375,30 @@ export async function getAdminAnalyticsPageData(
   const placementBreakdown = getAdminAnalyticsPlacementBreakdown(clicksInRange);
   const campaignBreakdown = getAdminAnalyticsCampaignBreakdown(clicksInRange);
   const sourceBreakdown = getAdminAnalyticsSourceBreakdown(clicksInRange);
+  const deviceBreakdown = getAdminAnalyticsDeviceBreakdown(clicksInRange);
+  const countryBreakdown = getAdminAnalyticsCountryBreakdown(clicksInRange);
+  const rangeDailySeries: AdminAnalyticsOverview["rangeDailySeries"] =
+    clicksInRange === null
+      ? { status: "error" }
+      : {
+          status: "ok",
+          days: buildRangeDailySeries(
+            clicksInRange.map((click) => ({ clickedAt: click.clickedAt, visitorHash: click.visitorHash })),
+            sharedFilters.range.range
+          ),
+        };
 
   return {
     filters: sharedFilters,
     summary,
     trend,
-    dailySeries,
+    rangeDailySeries,
     marketplaceBreakdown,
     placementBreakdown,
     campaignBreakdown,
     sourceBreakdown,
+    deviceBreakdown,
+    countryBreakdown,
     categoryBreakdown,
     socialCampaigns,
     availablePlacements:

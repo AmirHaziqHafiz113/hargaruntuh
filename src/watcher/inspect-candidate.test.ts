@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { safeFetchTextMock } = vi.hoisted(() => ({ safeFetchTextMock: vi.fn() }));
 
-vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({ safeFetchText: safeFetchTextMock }));
+vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({
+  safeFetchText: safeFetchTextMock,
+  createSingleFetchBudget: (maxRedirects: number) => ({ remaining: maxRedirects + 1 }),
+}));
 
 import {
   JSON_LD_PRICE_SPECIFICATION_ONLY_HTML,

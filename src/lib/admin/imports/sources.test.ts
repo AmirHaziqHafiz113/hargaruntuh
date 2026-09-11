@@ -23,6 +23,7 @@ const WEB_CRAWL_SOURCE = {
 interface DiscoveredPageRow {
   data_source_id: string;
   page_type: string;
+  page_type_confidence?: number;
   discovery_status: string;
   discovery_method?: string;
   last_checked_at: string | null;
@@ -34,10 +35,12 @@ interface DiscoveryFailureEventRow {
   occurred_at: string;
 }
 
+/** Defaults to page_type_confidence=1 (VALIDATED) — most existing/new tests here represent a genuinely confirmed watch target; pass `{ page_type_confidence: 0.7 }` explicitly to simulate a raw, never-validated discovery candidate (production bug fix regression coverage). */
 function watchTargetRow(overrides: Partial<DiscoveredPageRow> = {}): DiscoveredPageRow {
   return {
     data_source_id: "source-1",
     page_type: "sale",
+    page_type_confidence: 1,
     discovery_status: "discovered",
     discovery_method: "sitemap",
     last_checked_at: null,
@@ -373,6 +376,48 @@ describe("getAdminSources — generic Website Retailer discovery mode (task Part
       // source named "Harvey Norman" — proving the classification is a
       // pure function of counts, never a name/hostname branch.
       expect(result.sources[0].discoveryMode).toBe("CATALOG_FALLBACK");
+    }
+  });
+});
+
+describe("getAdminSources — production bug fix: raw/unvalidated discovery candidates never inflate Watch Targets (SenHeng 112 / SenQ 47)", () => {
+  it("D: many RAW (unvalidated) category candidates from ONE scan do NOT count as Watch Targets — reproduces the exact SenHeng/SenQ scale bug and proves it's fixed", async () => {
+    const manyRawCandidates = Array.from({ length: 50 }, (_, i) =>
+      watchTargetRow({ page_type: "category", page_type_confidence: 0.7, last_discovered_at: `2026-01-01T00:00:0${i % 10}.000Z` })
+    );
+
+    mockTables({ discoveredPages: manyRawCandidates });
+
+    const result = await getAdminSources();
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.sources[0].categoryPageCount).toBe(0);
+      expect(result.sources[0].watchTargetCount).toBe(0);
+      expect(result.sources[0].rawCategoryCandidateCount).toBe(50);
+      // Not CATALOG_FALLBACK (would imply confirmed, actively-watched
+      // targets) — CATALOG_CANDIDATE (unvalidated) instead.
+      expect(result.sources[0].discoveryMode).toBe("CATALOG_CANDIDATE");
+    }
+  });
+
+  it("only VALIDATED (page_type_confidence=1) rows count toward dealPageCount/categoryPageCount/productPageCount/watchTargetCount", async () => {
+    mockTables({
+      discoveredPages: [
+        watchTargetRow({ page_type: "sale", page_type_confidence: 1 }),
+        watchTargetRow({ page_type: "sale", page_type_confidence: 0.7, last_discovered_at: "2026-01-02T00:00:00.000Z" }),
+        watchTargetRow({ page_type: "category", page_type_confidence: 0.7, last_discovered_at: "2026-01-03T00:00:00.000Z" }),
+      ],
+    });
+
+    const result = await getAdminSources();
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.sources[0].dealPageCount).toBe(1);
+      expect(result.sources[0].categoryPageCount).toBe(0);
+      expect(result.sources[0].watchTargetCount).toBe(1);
+      expect(result.sources[0].discoveryMode).toBe("DEAL_HUB");
     }
   });
 });

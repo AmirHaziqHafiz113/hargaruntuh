@@ -353,7 +353,10 @@ vi.mock("./website-repository", () => ({
 vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation: fakes.persistNormalizedListingObservation }));
 vi.mock("@/social/automation/queue-service", () => ({ autoQueueSocialCandidatesForActivatedDeals: fakes.socialQueueMock }));
 vi.mock("@/ingestion/adapters/web-crawl/configuration", () => ({ checkWebCrawlSourceReadiness: () => fakes.readiness }));
-vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({ safeFetchText: fakes.safeFetchTextMock }));
+vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({
+  safeFetchText: fakes.safeFetchTextMock,
+  createSingleFetchBudget: (maxRedirects: number) => ({ remaining: maxRedirects + 1 }),
+}));
 vi.mock("@/ingestion/adapters/web-crawl/extract", () => ({ extractProductFromHtml: fakes.extractProductFromHtmlMock }));
 vi.mock("@/ingestion/adapters/web-crawl/normalize", () => ({ normalizeRetailerCatalogItem: fakes.normalizeRetailerCatalogItemMock }));
 vi.mock("@/ingestion", () => ({

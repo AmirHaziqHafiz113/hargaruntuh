@@ -74,14 +74,14 @@ function mockSourceLookup(row: unknown) {
   });
 }
 
-function evidenceEntry(overrides: { productLinkCount?: number; structuredProductCount?: number } = {}) {
+function evidenceEntry(overrides: { productLinkCount?: number; structuredProductCount?: number; existingPageType?: string } = {}) {
   return {
     pathname: "/hot-deals/",
     evidence: {
       url: "https://www.example.com/hot-deals/",
       pathname: "/hot-deals/",
       pageTitle: "Hot Deals",
-      existingPageType: "sale",
+      existingPageType: overrides.existingPageType ?? "sale",
       productLinkCount: overrides.productLinkCount ?? 5,
       structuredProductCount: overrides.structuredProductCount ?? 3,
       productSignalCount: 5,
@@ -119,6 +119,38 @@ describe("runRetailerScout — WATCH + high confidence + deterministic pass -> r
       expect(result.result.failedFinalQualification).toBe(0);
     }
     expect(upsertVerifiedWatchTargetsMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("runRetailerScout — generic Website Retailer discovery mode accuracy fix (production follow-up)", () => {
+  it("preserves a 'category' candidate's own page_type through verification — never collapsed to 'sale', so Mode: Catalog fallback stays reportable after registration", async () => {
+    buildScoutEvidenceMock.mockResolvedValue([evidenceEntry({ existingPageType: "category" })]);
+    scoutMock.mockResolvedValue({
+      status: "ok",
+      verdicts: [{ url: "https://www.example.com/hot-deals/", verdict: "WATCH", confidence: 94, reason: "Repeated products" }],
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 10, outputTokens: 5, latencyMs: 100 },
+    });
+
+    await runRetailerScout("source-1");
+
+    expect(upsertVerifiedWatchTargetsMock).toHaveBeenCalledWith("source-1", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/", pageType: "category" },
+    ]);
+  });
+
+  it("still writes 'sale' for an ordinary sale-classified candidate (unchanged default)", async () => {
+    buildScoutEvidenceMock.mockResolvedValue([evidenceEntry({ existingPageType: "sale" })]);
+    scoutMock.mockResolvedValue({
+      status: "ok",
+      verdicts: [{ url: "https://www.example.com/hot-deals/", verdict: "WATCH", confidence: 94, reason: "Repeated products" }],
+      usage: { aiProvider: "deepseek", aiModel: "deepseek-v4-flash", aiCalls: 1, inputTokens: 10, outputTokens: 5, latencyMs: 100 },
+    });
+
+    await runRetailerScout("source-1");
+
+    expect(upsertVerifiedWatchTargetsMock).toHaveBeenCalledWith("source-1", [
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/", pageType: "sale" },
+    ]);
   });
 });
 
@@ -328,9 +360,9 @@ describe("runRetailerScout — bulk registration (Step 0 Part 5/7): ONE call for
 
     expect(upsertVerifiedWatchTargetsMock).toHaveBeenCalledTimes(1);
     expect(upsertVerifiedWatchTargetsMock).toHaveBeenCalledWith("source-1", [
-      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/" },
-      { rawUrl: "https://www.example.com/clearance/", normalizedUrl: "https://www.example.com/clearance/" },
-      { rawUrl: "https://www.example.com/warehouse-sale/", normalizedUrl: "https://www.example.com/warehouse-sale/" },
+      { rawUrl: "https://www.example.com/hot-deals/", normalizedUrl: "https://www.example.com/hot-deals/", pageType: "sale" },
+      { rawUrl: "https://www.example.com/clearance/", normalizedUrl: "https://www.example.com/clearance/", pageType: "sale" },
+      { rawUrl: "https://www.example.com/warehouse-sale/", normalizedUrl: "https://www.example.com/warehouse-sale/", pageType: "sale" },
     ]);
     expect(result.status).toBe("ok");
     if (result.status === "ok") {

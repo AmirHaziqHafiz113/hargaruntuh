@@ -38,7 +38,10 @@ const {
 
 vi.mock("./repository", () => repositoryMocks);
 vi.mock("./website-repository", () => websiteRepositoryMocks);
-vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({ safeFetchText: safeFetchTextMock }));
+vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({
+  safeFetchText: safeFetchTextMock,
+  createSingleFetchBudget: (maxRedirects: number) => ({ remaining: maxRedirects + 1 }),
+}));
 vi.mock("@/ingestion/adapters/web-crawl/extract", () => ({ extractProductFromHtml: extractProductFromHtmlMock }));
 vi.mock("@/ingestion/adapters/web-crawl/configuration", () => ({ checkWebCrawlSourceReadiness: checkWebCrawlSourceReadinessMock }));
 vi.mock("@/ingestion/adapters/web-crawl/normalize", () => ({ normalizeRetailerCatalogItem: normalizeRetailerCatalogItemMock }));

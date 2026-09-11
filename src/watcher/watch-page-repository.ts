@@ -31,7 +31,7 @@ import { upsertDiscoveredPages, type UpsertDiscoveredPagesResult } from "@/inges
 import type { DiscoveredPageCandidate } from "@/ingestion/adapters/web-crawl/discovery/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
-import { WATCHABLE_HUB_PAGE_TYPES } from "./due-watch-targets";
+import { VALIDATED_PAGE_TYPE_CONFIDENCE, WATCHABLE_HUB_PAGE_TYPES } from "./due-watch-targets";
 import type { WatchTarget } from "./types";
 
 /** Bounded, matching the existing EXISTENCE_CHECK_CHUNK_SIZE-style `.in()` usage elsewhere in this codebase (discovery/repository.ts) — a single watch-page check's link set is already bounded by MAX_LINKS_SCANNED_PER_WATCH_PAGE, well under this. */
@@ -52,11 +52,17 @@ function chunk<T>(items: T[], size: number): T[][] {
  * classified `page_type IN WATCHABLE_HUB_PAGE_TYPES` ('sale' — Tier 1 — or
  * 'category' — Tier 2, generic Website Retailer discovery, Part A; see
  * due-watch-targets.ts's own doc for why both flow through the identical
- * downstream pipeline) with `discovery_status = 'discovered'` (never
+ * downstream pipeline) AND `page_type_confidence = VALIDATED_PAGE_TYPE_CONFIDENCE`
+ * (production bug fix — see due-watch-targets.ts's own doc for the full
+ * "SenHeng reached 112 Watch Targets" incident: a raw, never-verified
+ * discovery classification must never become a recurring watch target,
+ * here or anywhere else) with `discovery_status = 'discovered'` (never
  * `blocked`/`error` — those are never fetched, same rule the batch
  * collector already applies to `product`-typed rows). Unbounded query — a
- * retailer realistically has a small, fixed handful of promo/sale/catalog
- * sections, nothing like the scale of its product catalogue.
+ * retailer's VALIDATED promo/sale/catalog sections stay a small, fixed
+ * handful by construction (Scout's own bounded verification is the only
+ * way a row reaches this confidence level), nothing like the scale of its
+ * raw discovered candidate pool.
  */
 export async function loadWatchTargets(dataSourceId: string): Promise<WatchTarget[]> {
   try {
@@ -65,6 +71,7 @@ export async function loadWatchTargets(dataSourceId: string): Promise<WatchTarge
       .select("id, url, normalized_url")
       .eq("data_source_id", dataSourceId)
       .in("page_type", WATCHABLE_HUB_PAGE_TYPES)
+      .eq("page_type_confidence", VALIDATED_PAGE_TYPE_CONFIDENCE)
       .eq("discovery_status", "discovered");
 
     if (error) {

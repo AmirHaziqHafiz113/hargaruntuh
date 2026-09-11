@@ -271,7 +271,14 @@ export async function runRetailerScout(
       continue;
     }
 
-    qualifiedTargets.push({ rawUrl: verdict.url, normalizedUrl: verdict.url });
+    // Generic Website Retailer discovery mode accuracy fix: preserve the
+    // candidate's own classified page_type ('category' stays 'category')
+    // instead of collapsing every verified target to 'sale' — otherwise a
+    // validated CATALOG page becomes indistinguishable from a real deal
+    // hub, and Mode: Catalog fallback can never be reported accurately.
+    const pageType = entry.evidence.existingPageType === "category" ? "category" : "sale";
+
+    qualifiedTargets.push({ rawUrl: verdict.url, normalizedUrl: verdict.url, pageType });
   }
 
   // ONE bulk call for every qualified target this run, regardless of how

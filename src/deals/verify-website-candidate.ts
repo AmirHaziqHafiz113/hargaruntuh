@@ -64,7 +64,7 @@ import {
 } from "@/ingestion";
 import { checkWebCrawlSourceReadiness } from "@/ingestion/adapters/web-crawl/configuration";
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
-import { safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
+import { createSingleFetchBudget, safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
 import { extractProductFromHtml } from "@/ingestion/adapters/web-crawl/extract";
 import { normalizeRetailerCatalogItem } from "@/ingestion/adapters/web-crawl/normalize";
 import type { PriceObservation, RetailerCatalogItem } from "@/ingestion/adapters/web-crawl/types";
@@ -167,7 +167,7 @@ function checkEligibility(candidate: WebsiteCandidateForVerification): Verificat
 
 /** Fresh, single-page fetch — reuses collector.ts's exact fetch budget/timeout/redirect/size limits, just scoped to ONE request instead of a batch. */
 async function refetchProductPage(productUrl: string, hostname: string) {
-  const budget: FetchBudget = { remaining: 1 };
+  const budget: FetchBudget = createSingleFetchBudget(DEFAULT_DISCOVERY_LIMITS.maxRedirects);
 
   return safeFetchText({
     url: productUrl,

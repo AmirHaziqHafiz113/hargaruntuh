@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { FetchBudget } from "./fetch";
-import { safeFetchText, spend } from "./fetch";
+import { createSingleFetchBudget, safeFetchText, spend } from "./fetch";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -185,6 +185,59 @@ describe("safeFetchText", () => {
     const result = await safeFetchText(baseOptions());
 
     expect(result).toEqual({ ok: false, reason: "redirect_missing_location" });
+  });
+
+  describe("createSingleFetchBudget — production bug fix (section 5): a single logical fetch needs one unit PER HOP, not one flat unit", () => {
+    it("reproduces the exact production bug: a hardcoded { remaining: 1 } budget fails a URL with just ONE redirect, even though maxRedirects was never exceeded", async () => {
+      const fetchSpy = vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "https://www.example.com/final" } }))
+        .mockResolvedValueOnce(textResponse(200, "<urlset></urlset>"));
+
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const result = await safeFetchText(baseOptions({ budget: { remaining: 1 } }));
+
+      expect(result).toEqual({ ok: false, reason: "budget_exhausted" });
+      // Only the first hop was even attempted — the bug refuses hop 1
+      // before ever calling fetch() for the redirect target, which is
+      // exactly what a real admin saw as "Couldn't fetch that page:
+      // budget exhausted" for a page that loads fine in a browser.
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("the fix: createSingleFetchBudget(maxRedirects) succeeds for a URL with exactly one redirect", async () => {
+      const fetchSpy = vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "https://www.example.com/final" } }))
+        .mockResolvedValueOnce(textResponse(200, "<urlset></urlset>"));
+
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const result = await safeFetchText(baseOptions({ budget: createSingleFetchBudget(3), maxRedirects: 3 }));
+
+      expect(result).toEqual({
+        ok: true,
+        url: "https://www.example.com/final",
+        contentType: "text/xml",
+        text: "<urlset></urlset>",
+      });
+    });
+
+    it("still bounded — createSingleFetchBudget never grants more than maxRedirects + 1 units", () => {
+      expect(createSingleFetchBudget(3)).toEqual({ remaining: 4 });
+      expect(createSingleFetchBudget(0)).toEqual({ remaining: 1 });
+    });
+
+    it("even the fixed budget still refuses a chain LONGER than maxRedirects (never unlimited)", async () => {
+      const fetchSpy = vi.fn(async () => new Response(null, { status: 302, headers: { location: "https://www.example.com/next" } }));
+
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const result = await safeFetchText(baseOptions({ budget: createSingleFetchBudget(2), maxRedirects: 2 }));
+
+      expect(result).toEqual({ ok: false, reason: "too_many_redirects" });
+    });
   });
 
   it("rejects a response declaring a Content-Length above the byte cap without reading the body", async () => {

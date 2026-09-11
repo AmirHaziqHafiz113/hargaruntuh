@@ -231,12 +231,23 @@ export async function upsertManualWatchUrl(input: {
 export interface VerifiedWatchTarget {
   rawUrl: string;
   normalizedUrl: string;
+  /**
+   * Generic Website Retailer discovery mode accuracy fix (production
+   * follow-up): the candidate's OWN classified page_type ('sale' or
+   * 'category') — preserved through Scout verification instead of being
+   * collapsed to a hardcoded 'sale', so a validated CATALOG page can still
+   * be reported as Mode: Catalog fallback (not indistinguishable from a
+   * real deal hub) after this call. Defaults to 'sale' when omitted —
+   * every existing caller/test that never set this keeps writing 'sale'
+   * exactly as before.
+   */
+  pageType?: "sale" | "category";
 }
 
 export interface UpsertVerifiedWatchTargetsResult {
   created: number;
   promoted: number;
-  /** Already page_type='sale' for this source — deliberately NOT written, see this function's own doc. */
+  /** Already at its target page_type (validated) for this source — deliberately NOT written, see this function's own doc. */
   unchanged: number;
 }
 
@@ -321,11 +332,12 @@ export async function upsertVerifiedWatchTargets(
   const rowsToWrite: Record<string, unknown>[] = [];
 
   for (const target of deduped) {
+    const targetPageType = target.pageType ?? "sale";
     const existingType = existingPageTypes.get(target.normalizedUrl);
 
     if (existingType === undefined) {
       created += 1;
-    } else if (existingType !== "sale") {
+    } else if (existingType !== targetPageType) {
       promoted += 1;
     } else {
       unchanged += 1;
@@ -336,7 +348,7 @@ export async function upsertVerifiedWatchTargets(
       data_source_id: dataSourceId,
       url: target.rawUrl,
       normalized_url: target.normalizedUrl,
-      page_type: "sale",
+      page_type: targetPageType,
       page_type_confidence: 1,
       page_type_reason: "Registered by the AI Retailer Scout and verified within the same scan operation.",
       discovery_status: "discovered",

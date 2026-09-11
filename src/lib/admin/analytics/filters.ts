@@ -77,6 +77,35 @@ export function buildAdminAnalyticsTabHref(searchParams: RawSearchParams, tab: A
   return `/admin/analytics?${params.toString()}`;
 }
 
+/**
+ * Builds the href for a quick date-range preset link (task section 3: "make
+ * common options easy") — preserves every other existing query param
+ * (tab, marketplace, placement, campaign, etc.) except `range`/`from`/`to`,
+ * which a preset link always overrides outright (a quick "30 Days" click
+ * must not be quietly merged with a leftover custom `from`/`to`).
+ */
+export function buildAdminAnalyticsRangeHref(searchParams: RawSearchParams, preset: AnalyticsRangePreset): string {
+  const params = new URLSearchParams();
+
+  for (const [key, value] of Object.entries(searchParams)) {
+    if (key === "range" || key === "from" || key === "to" || value === undefined) {
+      continue;
+    }
+
+    if (Array.isArray(value)) {
+      for (const entry of value) {
+        params.append(key, entry);
+      }
+    } else {
+      params.set(key, value);
+    }
+  }
+
+  params.set("range", preset);
+
+  return `/admin/analytics?${params.toString()}`;
+}
+
 export function parseAdminAnalyticsSharedFilters(searchParams: RawSearchParams, now: Date = new Date()): AdminAnalyticsSharedFilters {
   const preset = parseEnumFilter(searchParams.range, ANALYTICS_RANGE_PRESETS, DEFAULT_RANGE_PRESET);
   const range = resolveAnalyticsDateRange(

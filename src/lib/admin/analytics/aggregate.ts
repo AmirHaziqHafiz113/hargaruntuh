@@ -35,6 +35,10 @@ export interface ClickRecord {
   source: string | null;
   /** src/lib/go/visitor-hash.ts's daily-rotating hash — null when unavailable. */
   visitorHash: string | null;
+  /** mobile / tablet / desktop / other, from 0027_affiliate_click_analytics.sql's UA classification — null for a pre-migration row. */
+  deviceType: string | null;
+  /** 2-letter country code, trusted-Cloudflare-header only — null for a pre-migration row or when the header was absent. */
+  countryCode: string | null;
 }
 
 /** 0–100, rounded to one decimal place. `0` when `total` is 0 — never NaN/Infinity. */
@@ -176,6 +180,16 @@ export function aggregateByCampaign(clicks: readonly ClickRecord[]): LabeledClic
 /** O: click count + unique clicks per SOURCE (x, threads, facebook, google, direct, email, other, or null/"Unattributed" when no src/social param was ever given). */
 export function aggregateBySource(clicks: readonly ClickRecord[]): LabeledClickSummary[] {
   return aggregateByLabeledField(clicks, (click) => click.source);
+}
+
+/** Click count + unique clicks per DEVICE TYPE (mobile/tablet/desktop/other, or null/"Unattributed" for a pre-migration row). */
+export function aggregateByDevice(clicks: readonly ClickRecord[]): LabeledClickSummary[] {
+  return aggregateByLabeledField(clicks, (click) => click.deviceType);
+}
+
+/** Click count + unique clicks per COUNTRY CODE (2-letter, or null/"Unattributed" when unavailable). */
+export function aggregateByCountry(clicks: readonly ClickRecord[]): LabeledClickSummary[] {
+  return aggregateByLabeledField(clicks, (click) => click.countryCode);
 }
 
 /** Every distinct, non-blank placement value present — for populating the placement filter's own options from real data only (never a hardcoded list). */

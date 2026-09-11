@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildDailyClickSeries,
+  buildRangeDailySeries,
   buildTrendBuckets,
   granularityForPreset,
+  previousPeriodRange,
   resolveAnalyticsDateRange,
   startOfTodayInMalaysia,
 } from "./date-range";
@@ -219,5 +221,48 @@ describe("buildDailyClickSeries (L/M: today/7d/30d totals and unique-click count
     const series = buildDailyClickSeries([{ clickedAt: "2020-01-01T00:00:00.000Z", visitorHash: "h1" }], 7, now);
 
     expect(series.reduce((sum, entry) => sum + entry.totalClicks, 0)).toBe(0);
+  });
+});
+
+describe("buildRangeDailySeries (Admin Analytics redesign, task section 17: date-range consistency)", () => {
+  it("B/C: buckets total+unique clicks per MYT day across an arbitrary range, gap-filled with real zeros", () => {
+    const range = { start: "2026-09-01T00:00:00.000Z", end: "2026-09-04T00:00:00.000Z" };
+    const records = [
+      { clickedAt: "2026-09-02T01:00:00.000Z", visitorHash: "h1" },
+      { clickedAt: "2026-09-02T02:00:00.000Z", visitorHash: "h2" },
+      { clickedAt: "2026-09-02T03:00:00.000Z", visitorHash: "h1" },
+    ];
+
+    const series = buildRangeDailySeries(records, range);
+    const sep01 = series.find((entry) => entry.date === "2026-09-01");
+    const sep02 = series.find((entry) => entry.date === "2026-09-02");
+
+    expect(sep01).toEqual({ date: "2026-09-01", totalClicks: 0, uniqueClicks: 0 });
+    expect(sep02?.totalClicks).toBe(3);
+    expect(sep02?.uniqueClicks).toBe(2);
+  });
+
+  it("M: returns an empty array (never a broken/undefined bucket) for a zero-length range", () => {
+    // "2026-08-31T16:00:00.000Z" is exactly MYT midnight (UTC+8) — a
+    // genuinely zero-duration range in local calendar-day terms.
+    const range = { start: "2026-08-31T16:00:00.000Z", end: "2026-08-31T16:00:00.000Z" };
+
+    expect(buildRangeDailySeries([], range)).toEqual([]);
+  });
+
+  it("N: a single MYT calendar day with one record still produces exactly one correct bucket", () => {
+    // 2026-09-01T00:00 MYT -> 2026-09-02T00:00 MYT, expressed in UTC (-8h).
+    const range = { start: "2026-08-31T16:00:00.000Z", end: "2026-09-01T16:00:00.000Z" };
+    const series = buildRangeDailySeries([{ clickedAt: "2026-09-01T05:00:00.000Z", visitorHash: "h1" }], range);
+
+    expect(series).toEqual([{ date: "2026-09-01", totalClicks: 1, uniqueClicks: 1 }]);
+  });
+});
+
+describe("previousPeriodRange", () => {
+  it("returns the equal-length window immediately preceding the given range", () => {
+    const range = { start: "2026-09-01T00:00:00.000Z", end: "2026-09-08T00:00:00.000Z" };
+
+    expect(previousPeriodRange(range)).toEqual({ start: "2026-08-25T00:00:00.000Z", end: "2026-09-01T00:00:00.000Z" });
   });
 });

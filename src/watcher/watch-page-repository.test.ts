@@ -8,6 +8,7 @@ const { fromSpy, upsertDiscoveredPagesMock } = vi.hoisted(() => ({
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 vi.mock("@/ingestion/adapters/web-crawl/discovery/repository", () => ({ upsertDiscoveredPages: upsertDiscoveredPagesMock }));
 
+import { VALIDATED_PAGE_TYPE_CONFIDENCE } from "./due-watch-targets";
 import {
   loadKnownDiscountPercents,
   loadKnownProductUrls,
@@ -38,10 +39,17 @@ describe("loadWatchTargets — reuses discovered_pages, page_type IN ('sale','ca
 
               return {
                 eq: (col3: string, val3: unknown) => {
-                  expect(col3).toBe("discovery_status");
-                  expect(val3).toBe("discovered");
+                  expect(col3).toBe("page_type_confidence");
+                  expect(val3).toBe(VALIDATED_PAGE_TYPE_CONFIDENCE);
 
-                  return Promise.resolve({ data: [], error: null });
+                  return {
+                    eq: (col4: string, val4: unknown) => {
+                      expect(col4).toBe("discovery_status");
+                      expect(val4).toBe("discovered");
+
+                      return Promise.resolve({ data: [], error: null });
+                    },
+                  };
                 },
               };
             },
@@ -60,11 +68,13 @@ describe("loadWatchTargets — reuses discovered_pages, page_type IN ('sale','ca
       select: () => ({
         eq: () => ({
           in: () => ({
-            eq: () =>
-              Promise.resolve({
-                data: [{ id: "page-1", url: "https://www.example.com/hot-deals", normalized_url: "https://www.example.com/hot-deals" }],
-                error: null,
-              }),
+            eq: () => ({
+              eq: () =>
+                Promise.resolve({
+                  data: [{ id: "page-1", url: "https://www.example.com/hot-deals", normalized_url: "https://www.example.com/hot-deals" }],
+                  error: null,
+                }),
+            }),
           }),
         }),
       }),
@@ -77,9 +87,31 @@ describe("loadWatchTargets — reuses discovered_pages, page_type IN ('sale','ca
     ]);
   });
 
+  it("requires page_type_confidence = VALIDATED_PAGE_TYPE_CONFIDENCE (production bug fix — never a raw/unvalidated candidate)", async () => {
+    let capturedConfidenceArgs: unknown[] = [];
+
+    fromSpy.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          in: () => ({
+            eq: (...args: unknown[]) => {
+              capturedConfidenceArgs = args;
+
+              return { eq: () => Promise.resolve({ data: [], error: null }) };
+            },
+          }),
+        }),
+      }),
+    });
+
+    await loadWatchTargets("source-1");
+
+    expect(capturedConfidenceArgs).toEqual(["page_type_confidence", VALIDATED_PAGE_TYPE_CONFIDENCE]);
+  });
+
   it("degrades to an empty array on a query error, never throws", async () => {
     fromSpy.mockReturnValue({
-      select: () => ({ eq: () => ({ in: () => ({ eq: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) }),
+      select: () => ({ eq: () => ({ in: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: null, error: { message: "boom" } }) }) }) }) }),
     });
 
     await expect(loadWatchTargets("source-1")).resolves.toEqual([]);

@@ -51,7 +51,7 @@
 import "server-only";
 
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
-import { safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
+import { createSingleFetchBudget, safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
 
 import { assessDealWatchTarget } from "./assess-watch-target";
 import { MAX_WATCH_PAGE_HTML_CHARS } from "./config";
@@ -164,7 +164,7 @@ export async function checkDealWatchPage(
   }
 
   try {
-    const budget: FetchBudget = { remaining: 1 };
+    const budget: FetchBudget = createSingleFetchBudget(DEFAULT_DISCOVERY_LIMITS.maxRedirects);
     const fetchStartedAt = Date.now();
 
     logStep("fetch_start", target.normalizedUrl);

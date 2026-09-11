@@ -235,6 +235,20 @@ export interface AdminAnalyticsSummary {
   topMarketplace: { name: string; clicks: number } | null;
   /** Highest-click product (by listing) within the current filtered range, or null when there are zero clicks. */
   topProduct: { name: string; clicks: number } | null;
+  /** Highest-click traffic source within the current filtered range, or null when there are zero clicks. Label is "Unattributed" when the top source has no src/social param. */
+  topSource: { name: string; clicks: number } | null;
+  /** EXACT total clicks in the currently selected range (Content-Range count, not the bounded row cap) — the Overview "Total Clicks" KPI. */
+  totalClicksInRange: MetricValue;
+  /** Approximate distinct visitor_hash count within the currently selected range and bounded click set — the Overview "Unique Visitors" KPI. */
+  uniqueVisitorsInRange: MetricValue;
+  /**
+   * EXACT total clicks in the equal-length period immediately preceding the
+   * selected range — used only to compute the optional "+N% vs previous
+   * period" KPI note. `null` (not an error) when the previous period had
+   * zero clicks, since a percentage change from zero is undefined and must
+   * be omitted rather than fabricated (task section 4).
+   */
+  previousPeriodTotalClicks: MetricValue;
 }
 
 // -----------------------------------------------------------------------------
@@ -290,12 +304,22 @@ export interface AdminAnalyticsOverview {
   filters: AdminAnalyticsSharedFilters;
   summary: AdminAnalyticsSummary;
   trend: AdminAnalyticsTrendResult;
-  /** Section 11's own fixed 30-day daily total+unique series — independent of the page's own selected date-range filter, same "fixed window regardless of filters" convention as summary.clicksToday/7d/30d. */
-  dailySeries: AdminAnalyticsDailySeriesResult;
+  /**
+   * Daily total+unique series bucketed over the CURRENTLY SELECTED range
+   * (task section 17: "all charts and tables on the current page must use
+   * the SAME selected analytics period") — replaces the old fixed-30-day
+   * `dailySeries` as the source for both the Overview click-trend line
+   * chart and the Sources tab's daily table, computed from the same shared
+   * bounded click fetch every other view on this page already uses (no
+   * extra query).
+   */
+  rangeDailySeries: AdminAnalyticsDailySeriesResult;
   marketplaceBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsMarketplaceEntry>;
   placementBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsLabeledEntry>;
   campaignBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsLabeledEntry>;
   sourceBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsLabeledEntry>;
+  deviceBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsLabeledEntry>;
+  countryBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsLabeledEntry>;
   categoryBreakdown: AdminAnalyticsBreakdownResult<AdminAnalyticsCategoryEntry>;
   socialCampaigns: AdminAnalyticsSocialCampaignsResult;
   /** Every real, distinct placement value seen within the range — for the placement filter's own options (never a hardcoded list, per this task's explicit "show only real values" rule). */

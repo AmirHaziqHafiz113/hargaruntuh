@@ -209,17 +209,21 @@ export interface AdminSourceRow {
   latestRunRejectedCount: number | null;
   latestRunErrorCount: number | null;
   health: AdminSourceHealth;
-  /** Current TIER 1 (deal hub) watch-target count only (discovered_pages: page_type='sale', discovery_status='discovered') — 0 for a non-web-crawl source, or a web-crawl source with no confirmed deal hub. Distinct from `watchTargetCount` (all supported tiers combined) — see retailer-discovery-mode.ts for why DEAL_HUB specifically needs its own count. */
+  /** Current TIER 1 (deal hub) watch-target count only — VALIDATED (page_type_confidence=1) discovered_pages: page_type='sale', discovery_status='discovered'. 0 for a non-web-crawl source, or a web-crawl source with no confirmed deal hub. Distinct from `watchTargetCount` (all supported tiers combined) — see retailer-discovery-mode.ts for why DEAL_HUB specifically needs its own count. Production bug fix: NEVER counts a raw/unvalidated discovery classification — see due-watch-targets.ts's own doc for the full "SenHeng reached 112 Watch Targets" incident. */
   dealPageCount: number;
-  /** Current TIER 2 (catalog fallback) watch-target count (discovered_pages: page_type='category', discovery_status='discovered') — generic Website Retailer discovery, task Part A. */
+  /** Current TIER 2 (catalog fallback) watch-target count — VALIDATED only (discovered_pages: page_type='category', discovery_status='discovered', page_type_confidence=1) — generic Website Retailer discovery, task Part A. */
   categoryPageCount: number;
-  /** Current TIER 3 (product-sitemap fallback) watch-target count (discovered_pages: page_type='product', discovery_status='discovered') — generic Website Retailer discovery, task Part A. */
+  /** Current TIER 3 (product-sitemap fallback) watch-target count — VALIDATED only. */
   productPageCount: number;
-  /** dealPageCount + categoryPageCount + productPageCount — the broader "is this retailer being watched AT ALL, via any supported tier" signal (task Part A section 7: Watching no longer requires a deal hub specifically). Drives the normal Sources row's "Watch Targets: N" and the derived Watching/No Deal Pages status (retailer-status.ts). */
+  /** RAW candidate count (ANY confidence, including never-validated) for page_type='category' — diagnostics/mode only ("Discovery candidates" in Advanced), never counted toward watchTargetCount. Always >= categoryPageCount. */
+  rawCategoryCandidateCount: number;
+  /** Same as rawCategoryCandidateCount, for page_type='product'. */
+  rawProductCandidateCount: number;
+  /** dealPageCount + categoryPageCount + productPageCount — VALIDATED-only sum; the broader "is this retailer being watched AT ALL, via any supported tier" signal (task Part A section 7: Watching no longer requires a deal hub specifically). Drives the normal Sources row's "Watch Targets: N" and the derived Watching/No Deal Pages status (retailer-status.ts). Never includes raw/unvalidated candidates. */
   watchTargetCount: number;
-  /** Generic Website Retailer discovery mode (task Part A section 1) — DEAL_HUB / CATALOG_FALLBACK / PRODUCT_FALLBACK / MANUAL / UNSUPPORTED, purely derived from the counts above (retailer-discovery-mode.ts). Null for a non-web-crawl source. */
+  /** Generic Website Retailer discovery mode (task Part A section 1) — DEAL_HUB / CATALOG_FALLBACK / PRODUCT_FALLBACK / CATALOG_CANDIDATE / PRODUCT_CANDIDATE / MANUAL / UNSUPPORTED, purely derived from the counts above (retailer-discovery-mode.ts). Null for a non-web-crawl source. */
   discoveryMode: RetailerDiscoveryMode | null;
-  /** Only set when discoveryMode is UNSUPPORTED — a concrete, honest reason (see retailer-discovery-mode.ts's own UNSUPPORTED_REASON_* constants), never a silent no-op. */
+  /** Set for UNSUPPORTED and the two *_CANDIDATE modes — a concrete, honest reason (see retailer-discovery-mode.ts's own reason constants), never a silent no-op. */
   discoveryModeReason: string | null;
   /** Most recent last_checked_at among this source's current watch targets (any supported tier) — null if never checked (or non-web-crawl). Drives "Last checked: age". */
   lastWatchCheckedAt: string | null;

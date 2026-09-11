@@ -30,7 +30,10 @@ const {
   markWatchPageCheckFailedMock: vi.fn(),
 }));
 
-vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({ safeFetchText: safeFetchTextMock }));
+vi.mock("@/ingestion/adapters/web-crawl/discovery/fetch", () => ({
+  safeFetchText: safeFetchTextMock,
+  createSingleFetchBudget: (maxRedirects: number) => ({ remaining: maxRedirects + 1 }),
+}));
 vi.mock("./product-card-extractor", () => ({ extractDealPageProductSignals: extractDealPageProductSignalsMock }));
 vi.mock("./assess-watch-target", () => ({ assessDealWatchTarget: assessDealWatchTargetMock }));
 vi.mock("./determine-inspection-targets", () => ({ findPriceChangedUrls: findPriceChangedUrlsMock }));

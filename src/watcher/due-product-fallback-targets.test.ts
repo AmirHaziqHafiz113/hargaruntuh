@@ -4,6 +4,7 @@ const { fromSpy } = vi.hoisted(() => ({ fromSpy: vi.fn() }));
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
+import { DUE_TARGET_CANDIDATE_POOL_SIZE, MAX_ACTIVE_PRODUCT_TARGETS_PER_SOURCE } from "./config";
 import { loadDueProductFallbackTargets } from "./due-product-fallback-targets";
 
 const PRODUCT_ROW = {
@@ -81,7 +82,7 @@ describe("loadDueProductFallbackTargets — generic Website Retailer discovery, 
     expect(eqCalls).toContainEqual(["data_source.source_type", "web-crawl"]);
   });
 
-  it("H/F: orders oldest-due-first (nulls first) and applies the given bounded limit — the fair-rotation cursor", async () => {
+  it("H/F: orders oldest-due-first (nulls first) and queries a bounded candidate pool (wider than `limit` — fairness/cap selection happens in JS afterward)", async () => {
     const builder = mockDiscoveredPagesQuery([]);
 
     fromSpy.mockImplementation((table: string) => (table === "discovered_pages" ? builder : mockMarketplacesQuery([])));
@@ -89,7 +90,50 @@ describe("loadDueProductFallbackTargets — generic Website Retailer discovery, 
     await loadDueProductFallbackTargets(new Date("2026-01-01T00:00:00Z"), 3);
 
     expect(builder.order).toHaveBeenCalledWith("last_checked_at", { ascending: true, nullsFirst: true });
-    expect(builder.limit).toHaveBeenCalledWith(3);
+    expect(builder.limit).toHaveBeenCalledWith(DUE_TARGET_CANDIDATE_POOL_SIZE);
+  });
+
+  it("G/H: a retailer with a far larger raw product pool than MAX_ACTIVE_PRODUCT_TARGETS_PER_SOURCE never dominates — another small retailer still gets represented", async () => {
+    function rowFor(sourceId: string, sourceSlug: string, pageId: string) {
+      return {
+        id: pageId,
+        url: `https://www.${sourceSlug}.com/product/${pageId}`,
+        normalized_url: `https://www.${sourceSlug}.com/product/${pageId}`,
+        data_source: {
+          id: sourceId,
+          slug: sourceSlug,
+          name: sourceSlug,
+          is_active: true,
+          source_type: "web-crawl",
+          configuration: { version: 1, rootUrl: `https://www.${sourceSlug}.com`, hostname: `www.${sourceSlug}.com` },
+          marketplace_id: `marketplace-${sourceId}`,
+        },
+      };
+    }
+
+    const bigRetailerRows = Array.from({ length: 100 }, (_, i) => rowFor("source-big", "bigretailer", `big${i}`));
+    const smallRetailerRows = Array.from({ length: 2 }, (_, i) => rowFor("source-small", "smallretailer", `small${i}`));
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "discovered_pages") return mockDiscoveredPagesQuery([...bigRetailerRows, ...smallRetailerRows]);
+      if (table === "marketplaces") {
+        return mockMarketplacesQuery([
+          { id: "marketplace-source-big", slug: "bigretailer", name: "Big Retailer" },
+          { id: "marketplace-source-small", slug: "smallretailer", name: "Small Retailer" },
+        ]);
+      }
+      throw new Error(`unexpected table ${table}`);
+    });
+
+    const result = await loadDueProductFallbackTargets(new Date("2026-01-01T00:00:00Z"), 4);
+
+    expect(result).toHaveLength(4);
+    expect(result.some((due) => due.context.sourceSlug === "smallretailer")).toBe(true);
+
+    const fromBigOnly = await loadDueProductFallbackTargets(new Date("2026-01-01T00:00:00Z"), 100);
+    const bigCount = fromBigOnly.filter((due) => due.context.sourceSlug === "bigretailer").length;
+
+    expect(bigCount).toBeLessThanOrEqual(MAX_ACTIVE_PRODUCT_TARGETS_PER_SOURCE);
   });
 
   it("F: never queries at all when the caller passes a limit of 0 — bounded by construction, not merely by convention", async () => {

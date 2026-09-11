@@ -3,32 +3,57 @@
  * across EVERY active web-crawl retailer, are due for a check right now.
  * Server-only.
  *
+ * -----------------------------------------------------------------------------
+ * Production bug fix: SenHeng reached 112 Watch Targets / SenQ reached 47
+ * -----------------------------------------------------------------------------
+ * The original Tier 2 integration widened this query's `page_type` filter
+ * to include `'category'` but never required VALIDATION — every page
+ * discovery's own URL-pattern classifier (classify.ts) tags `'category'`
+ * (a broad match: `/category/`, `/collections/`, `/shop/`, ...) instantly
+ * became a recurring, scheduled watch target the moment discovery ran,
+ * with no confirmation step at all. A real retailer's sitemap can easily
+ * contain 50-100+ category-shaped URLs, none of which had ever been
+ * fetched or confirmed to contain real product links.
+ *
+ * Fixed by requiring `page_type_confidence = 1` (VALIDATED_PAGE_TYPE_CONFIDENCE)
+ * in addition to the page_type check — this is NOT a new concept: `1` is
+ * the EXACT SAME value `upsertManualWatchUrl`/`upsertVerifiedWatchTargets`
+ * (discovery/repository.ts) already write today for a page an admin
+ * manually registered or the AI Retailer Scout + `assessDealWatchTarget`
+ * already confirmed contains a real product collection. Raw discovery
+ * classification alone (classify.ts) never writes confidence `1` — only
+ * `0.7`/`0.8` — so a category/sale page is now a recurring watch target
+ * ONLY once it has genuinely been through Scout's (or an admin's) real
+ * verification, never merely because a URL happened to match a pattern.
+ * No migration: this reuses a column and a value convention that already
+ * existed in this codebase before Tier 2 was ever added.
+ *
  * Due means, at the database level:
  *   - `discovered_pages.page_type IN WATCHABLE_HUB_PAGE_TYPES` (generic
  *     Website Retailer discovery, Part A: `'sale'` — Tier 1, a confirmed
- *     deal/promo hub, unchanged — OR `'category'` — Tier 2, a catalog page
- *     that has demonstrated real product links. Both page types are
- *     processed through the EXACT SAME downstream pipeline below
+ *     deal/promo hub — OR `'category'` — Tier 2, a catalog page. Both page
+ *     types are processed through the EXACT SAME downstream pipeline below
  *     (checkDealWatchPage -> processOneWatchTarget): that pipeline already
  *     only cares about "does this page's product-card links change over
  *     time," never the literal page_type string, so widening this ONE
  *     predicate is the entire Tier 2 integration — no new watcher code
- *     path. A 'category' page that turns out NOT to actually contain
- *     usable product signals is caught by the EXISTING
- *     assessDealWatchTarget gate inside checkDealWatchPage on its very
- *     first check and flipped to `page_type = 'other'`
- *     (markDiscoveredPageNotWatchable) — the "a page must demonstrate real
- *     product links before it counts as a target" requirement is already
- *     enforced by that pre-existing gate, not reimplemented here.)
+ *     path.)
+ *   - `discovered_pages.page_type_confidence = 1` — VALIDATED only (see
+ *     above); a raw, unvalidated candidate never reaches this query.
  *   - `discovered_pages.discovery_status = 'discovered'` ("valid URL" —
  *     never `blocked` (robots-disallowed) or `error`)
  *   - `data_sources.is_active = true`
  *   - `data_sources.source_type = 'web-crawl'`
  *   - `last_checked_at IS NULL` (never checked) OR older than
  *     WATCH_PAGE_MIN_INTERVAL_SECONDS (config.ts)
- * ordered oldest-due-first (`last_checked_at` ascending, nulls first — a
- * page that has never been checked is always at least as due as one that
- * was checked a moment ago).
+ * A bounded, due-ordered (`last_checked_at` ascending, nulls first) RAW
+ * candidate pool (DUE_TARGET_CANDIDATE_POOL_SIZE rows) is fetched in one
+ * query, then `selectFairlyAcrossSources` (fair-source-rotation.ts) applies
+ * BOTH the per-retailer active-target cap (MAX_ACTIVE_HUB_TARGETS_PER_SOURCE
+ * — task section 3: "keep only strongest useful confirmed hubs, small cap")
+ * and round-robin fairness across sources (task section 4: "one retailer
+ * cannot monopolize cron") before the final `limit`-bounded result is
+ * returned — see that module's own doc for exactly how.
  *
  * A row whose source turns out to be missing a marketplace or an invalid
  * `web-crawl` configuration (both should be rare — a source with a watch
@@ -51,7 +76,8 @@ import { checkWebCrawlSourceReadiness } from "@/ingestion/adapters/web-crawl/con
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 
-import { WATCH_PAGE_MIN_INTERVAL_SECONDS } from "./config";
+import { DUE_TARGET_CANDIDATE_POOL_SIZE, MAX_ACTIVE_HUB_TARGETS_PER_SOURCE, WATCH_PAGE_MIN_INTERVAL_SECONDS } from "./config";
+import { selectFairlyAcrossSources } from "./fair-source-rotation";
 import type { DealWatchRetailerContext, WatchTarget } from "./types";
 
 /**
@@ -63,6 +89,9 @@ import type { DealWatchRetailerContext, WatchTarget } from "./types";
  * query — a single product-detail page is not a hub to diff).
  */
 export const WATCHABLE_HUB_PAGE_TYPES = ["sale", "category"] as const;
+
+/** See this file's own "Production bug fix" doc above — the exact, pre-existing "fully verified" marker `upsertManualWatchUrl`/`upsertVerifiedWatchTargets` already write; raw discovery classification never writes this value. */
+export const VALIDATED_PAGE_TYPE_CONFIDENCE = 1;
 
 export interface DueWatchTarget {
   context: DealWatchRetailerContext;
@@ -119,16 +148,15 @@ async function loadMarketplacesByIds(ids: string[]): Promise<Map<string, Marketp
 }
 
 /**
- * `limit` bounds the QUERY itself, not just downstream processing — same
- * "never an unbounded scan" posture as every other scheduler candidate
- * query in this codebase (e.g. src/operations/scheduler/run-due-sources.ts's
- * CANDIDATE_FETCH_LIMIT). The scheduler pass calling this
- * (run-due-deal-watch-pages.ts) already caps its own PROCESSING at
- * MAX_WATCH_PAGES_PER_TICK; `limit` here is deliberately allowed to be
- * exactly that same number — unlike the recurring-source due query, no
- * further JS-side eligibility narrowing normally removes rows (the
- * marketplace/config skip below should be rare), so a wider candidate
- * window is not needed to avoid starving a genuinely-due target.
+ * `limit` bounds the FINAL, fairness-selected result — the query itself
+ * fetches a wider, still-bounded DUE_TARGET_CANDIDATE_POOL_SIZE raw pool
+ * (never unbounded) so `selectFairlyAcrossSources` has enough due-ordered
+ * candidates across every source to actually apply the per-source cap and
+ * round-robin fairly, rather than being starved down to whatever a single
+ * `limit`-sized page happened to contain (the exact "never an unbounded
+ * scan" posture every other scheduler candidate query in this codebase
+ * already uses, e.g. src/operations/scheduler/run-due-sources.ts's
+ * CANDIDATE_FETCH_LIMIT — just a wider fixed pool here, not `limit` itself).
  */
 export async function loadDueWatchTargets(now: Date, limit: number): Promise<DueWatchTarget[]> {
   if (limit <= 0) {
@@ -144,12 +172,13 @@ export async function loadDueWatchTargets(now: Date, limit: number): Promise<Due
         "id, url, normalized_url, data_source:data_sources!inner ( id, slug, name, is_active, source_type, configuration, marketplace_id )"
       )
       .in("page_type", WATCHABLE_HUB_PAGE_TYPES)
+      .eq("page_type_confidence", VALIDATED_PAGE_TYPE_CONFIDENCE)
       .eq("discovery_status", "discovered")
       .eq("data_source.is_active", true)
       .eq("data_source.source_type", WEB_CRAWL_SOURCE_TYPE)
       .or(`last_checked_at.is.null,last_checked_at.lt.${cutoffIso}`)
       .order("last_checked_at", { ascending: true, nullsFirst: true })
-      .limit(limit);
+      .limit(DUE_TARGET_CANDIDATE_POOL_SIZE);
 
     if (error) {
       console.error("[watcher] loadDueWatchTargets failed:", error.message);
@@ -198,7 +227,11 @@ export async function loadDueWatchTargets(now: Date, limit: number): Promise<Due
       });
     }
 
-    return result;
+    // Per-retailer cap + round-robin fairness (task section 3/4) — applied
+    // to the fully-resolved, still-due-ordered candidate list so a single
+    // retailer's larger validated-target pool can never dominate this
+    // tick's selection or starve another retailer's.
+    return selectFairlyAcrossSources(result, (due) => due.context.dataSourceId, MAX_ACTIVE_HUB_TARGETS_PER_SOURCE, limit);
   } catch (error) {
     console.error("[watcher] loadDueWatchTargets threw:", error);
 

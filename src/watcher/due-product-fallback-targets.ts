@@ -21,13 +21,18 @@
  *     floor Tier 1/2 hub checks use; Tier 3's own PER-TICK cap
  *     (MAX_PRODUCT_FALLBACK_TARGETS_PER_TICK) is what actually bounds
  *     "not thousands of products every minute," not a slower interval.
- * ordered oldest-checked-first (`last_checked_at` ascending, nulls first)
- * — this IS the "rotate fairly over time" guarantee (task Part A section
- * 2, Tier 3): every product page in the pool eventually reaches the front
- * of this ordering, and one retailer's own pool competing for the SAME
- * scarce per-tick slots never starves another retailer's, since the query
- * spans every active web-crawl source at once, oldest-due first,
- * regardless of which source a row belongs to.
+ * ordered oldest-checked-first (`last_checked_at` ascending, nulls first).
+ *
+ * Production hardening (task section 3/4): a wider, still-bounded
+ * DUE_TARGET_CANDIDATE_POOL_SIZE raw pool is fetched, then
+ * `selectFairlyAcrossSources` (fair-source-rotation.ts) applies BOTH a
+ * per-retailer pool cap (MAX_ACTIVE_PRODUCT_TARGETS_PER_SOURCE — "a larger
+ * discovered pool may exist, but only a bounded rotating subset is due per
+ * tick") and round-robin fairness across sources, before the final
+ * `limit`-bounded result is returned — the same mechanism due-watch-
+ * targets.ts uses for Tier 1/2, so one retailer's own huge product pool
+ * can never starve Harvey Norman/OnKing/a future retailer's own small
+ * pool of its fair share of this tick.
  */
 
 import "server-only";
@@ -36,7 +41,8 @@ import { checkWebCrawlSourceReadiness } from "@/ingestion/adapters/web-crawl/con
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { WEB_CRAWL_SOURCE_TYPE } from "@/operations/retailers/types";
 
-import { WATCH_PAGE_MIN_INTERVAL_SECONDS } from "./config";
+import { DUE_TARGET_CANDIDATE_POOL_SIZE, MAX_ACTIVE_PRODUCT_TARGETS_PER_SOURCE, WATCH_PAGE_MIN_INTERVAL_SECONDS } from "./config";
+import { selectFairlyAcrossSources } from "./fair-source-rotation";
 import type { DealWatchRetailerContext, WatchTarget } from "./types";
 
 export interface DueProductFallbackTarget {
@@ -93,7 +99,7 @@ async function loadMarketplacesByIds(ids: string[]): Promise<Map<string, Marketp
   }
 }
 
-/** `limit` bounds the QUERY itself — see MAX_PRODUCT_FALLBACK_TARGETS_PER_TICK's own doc (config.ts) for why this stays small and separate from the Tier 1/2 hub cap. */
+/** `limit` bounds the FINAL, fairness-selected result (see MAX_PRODUCT_FALLBACK_TARGETS_PER_TICK's own doc in config.ts for why this stays small and separate from the Tier 1/2 hub cap) — the query itself fetches a wider DUE_TARGET_CANDIDATE_POOL_SIZE pool so fairness has enough candidates to work with. */
 export async function loadDueProductFallbackTargets(now: Date, limit: number): Promise<DueProductFallbackTarget[]> {
   if (limit <= 0) {
     return [];
@@ -113,7 +119,7 @@ export async function loadDueProductFallbackTargets(now: Date, limit: number): P
       .eq("data_source.source_type", WEB_CRAWL_SOURCE_TYPE)
       .or(`last_checked_at.is.null,last_checked_at.lt.${cutoffIso}`)
       .order("last_checked_at", { ascending: true, nullsFirst: true })
-      .limit(limit);
+      .limit(DUE_TARGET_CANDIDATE_POOL_SIZE);
 
     if (error) {
       console.error("[watcher] loadDueProductFallbackTargets failed:", error.message);
@@ -162,7 +168,7 @@ export async function loadDueProductFallbackTargets(now: Date, limit: number): P
       });
     }
 
-    return result;
+    return selectFairlyAcrossSources(result, (due) => due.context.dataSourceId, MAX_ACTIVE_PRODUCT_TARGETS_PER_SOURCE, limit);
   } catch (error) {
     console.error("[watcher] loadDueProductFallbackTargets threw:", error);
 

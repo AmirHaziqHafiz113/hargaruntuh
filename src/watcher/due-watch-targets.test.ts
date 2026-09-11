@@ -4,7 +4,8 @@ const { fromSpy } = vi.hoisted(() => ({ fromSpy: vi.fn() }));
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
-import { loadDueWatchTargets, WATCHABLE_HUB_PAGE_TYPES } from "./due-watch-targets";
+import { DUE_TARGET_CANDIDATE_POOL_SIZE } from "./config";
+import { loadDueWatchTargets, VALIDATED_PAGE_TYPE_CONFIDENCE, WATCHABLE_HUB_PAGE_TYPES } from "./due-watch-targets";
 
 const SALE_ROW = {
   id: "page-1",
@@ -87,7 +88,7 @@ describe("loadDueWatchTargets — due sale page selected (task item 3/12)", () =
     expect(eqCalls).toContainEqual(["data_source.source_type", "web-crawl"]);
   });
 
-  it("orders oldest-due (nulls first) and applies the given limit", async () => {
+  it("orders oldest-due (nulls first) and queries a bounded candidate pool (wider than `limit` — fairness/cap selection happens in JS afterward, see fair-source-rotation.ts)", async () => {
     const builder = mockDiscoveredPagesQuery([]);
 
     fromSpy.mockImplementation((table: string) => (table === "discovered_pages" ? builder : mockMarketplacesQuery([])));
@@ -95,7 +96,19 @@ describe("loadDueWatchTargets — due sale page selected (task item 3/12)", () =
     await loadDueWatchTargets(new Date("2026-01-01T00:00:00Z"), 3);
 
     expect(builder.order).toHaveBeenCalledWith("last_checked_at", { ascending: true, nullsFirst: true });
-    expect(builder.limit).toHaveBeenCalledWith(3);
+    expect(builder.limit).toHaveBeenCalledWith(DUE_TARGET_CANDIDATE_POOL_SIZE);
+  });
+
+  it("requires page_type_confidence = VALIDATED_PAGE_TYPE_CONFIDENCE — production bug fix, never a raw/unvalidated discovery classification", async () => {
+    const builder = mockDiscoveredPagesQuery([]);
+
+    fromSpy.mockImplementation((table: string) => (table === "discovered_pages" ? builder : mockMarketplacesQuery([])));
+
+    await loadDueWatchTargets(new Date("2026-01-01T00:00:00Z"), 3);
+
+    const eqCalls = (builder.eq as ReturnType<typeof vi.fn>).mock.calls;
+
+    expect(eqCalls).toContainEqual(["page_type_confidence", VALIDATED_PAGE_TYPE_CONFIDENCE]);
   });
 });
 
@@ -196,5 +209,64 @@ describe("loadDueWatchTargets — a page registered via Add Watch URL is picked 
 
     expect(result).toHaveLength(1);
     expect(result[0].target).toEqual({ discoveredPageId: "page-1", url: SALE_ROW.url, normalizedUrl: SALE_ROW.normalized_url });
+  });
+});
+
+describe("loadDueWatchTargets — per-retailer cap + fairness (production bug fix: SenHeng 112 / SenQ 47, task section 3/4)", () => {
+  function rowFor(sourceId: string, sourceSlug: string, pageId: string) {
+    return {
+      id: pageId,
+      url: `https://www.${sourceSlug}.com/hot-deals/${pageId}`,
+      normalized_url: `https://www.${sourceSlug}.com/hot-deals/${pageId}`,
+      data_source: {
+        id: sourceId,
+        slug: sourceSlug,
+        name: sourceSlug,
+        is_active: true,
+        source_type: "web-crawl",
+        configuration: { version: 1, rootUrl: `https://www.${sourceSlug}.com`, hostname: `www.${sourceSlug}.com` },
+        marketplace_id: `marketplace-${sourceId}`,
+      },
+    };
+  }
+
+  it("G: a single retailer with far more validated targets than MAX_ACTIVE_HUB_TARGETS_PER_SOURCE only ever contributes up to that cap", async () => {
+    const manyRows = Array.from({ length: 30 }, (_, i) => rowFor("source-big", "bigretailer", `p${i}`));
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "discovered_pages") return mockDiscoveredPagesQuery(manyRows);
+      if (table === "marketplaces") return mockMarketplacesQuery([{ id: "marketplace-source-big", slug: "bigretailer", name: "Big Retailer" }]);
+      throw new Error(`unexpected table ${table}`);
+    });
+
+    const result = await loadDueWatchTargets(new Date("2026-01-01T00:00:00Z"), 100);
+
+    expect(result.length).toBeLessThanOrEqual(10); // MAX_ACTIVE_HUB_TARGETS_PER_SOURCE
+  });
+
+  it("H: a retailer with 30 candidates never starves a retailer with only 2 — both are represented in a small tick", async () => {
+    const bigRetailerRows = Array.from({ length: 30 }, (_, i) => rowFor("source-big", "bigretailer", `big${i}`));
+    const smallRetailerRows = Array.from({ length: 2 }, (_, i) => rowFor("source-small", "smallretailer", `small${i}`));
+    // Big retailer's rows are due FIRST (more overdue) — the exact scenario
+    // that would otherwise let it dominate a plain oldest-first selection.
+    const allRows = [...bigRetailerRows, ...smallRetailerRows];
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "discovered_pages") return mockDiscoveredPagesQuery(allRows);
+      if (table === "marketplaces") {
+        return mockMarketplacesQuery([
+          { id: "marketplace-source-big", slug: "bigretailer", name: "Big Retailer" },
+          { id: "marketplace-source-small", slug: "smallretailer", name: "Small Retailer" },
+        ]);
+      }
+      throw new Error(`unexpected table ${table}`);
+    });
+
+    const result = await loadDueWatchTargets(new Date("2026-01-01T00:00:00Z"), 4);
+
+    const fromSmall = result.filter((due) => due.context.sourceSlug === "smallretailer");
+
+    expect(fromSmall.length).toBeGreaterThan(0);
+    expect(result).toHaveLength(4);
   });
 });

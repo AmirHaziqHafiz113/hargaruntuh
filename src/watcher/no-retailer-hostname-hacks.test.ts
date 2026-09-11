@@ -79,16 +79,18 @@ describe("Generic Website Retailer discovery — no retailer-hostname/brand spec
       watchableSaleCount: 0,
       watchableCategoryCount: 1,
       watchableProductCount: 0,
+      rawCategoryCandidateCount: 1,
+      rawProductCandidateCount: 0,
       hasManualWatchUrl: false,
-      hasDiscoveryActivity: true,
       blockedByRobots: false,
     });
     const genericResultB = deriveRetailerDiscoveryMode({
       watchableSaleCount: 0,
       watchableCategoryCount: 1,
       watchableProductCount: 0,
+      rawCategoryCandidateCount: 1,
+      rawProductCandidateCount: 0,
       hasManualWatchUrl: false,
-      hasDiscoveryActivity: true,
       blockedByRobots: false,
     });
 

@@ -128,6 +128,22 @@ function resolveCustomRange(input: CustomRangeInput, now: Date): CustomRangeResu
 }
 
 /**
+ * The equal-length window immediately preceding `range` — e.g. for a
+ * selected "last 30 days" range, this is the 30 days before that. Used only
+ * for the optional KPI "vs previous period" comparison (task section 4):
+ * an EXACT, cheap `count:exact head:true` query needs no row transfer, so
+ * computing this comparison costs nothing extra beyond one more count.
+ */
+export function previousPeriodRange(range: DateRange): DateRange {
+  const durationMs = new Date(range.end).getTime() - new Date(range.start).getTime();
+
+  return {
+    start: new Date(new Date(range.start).getTime() - durationMs).toISOString(),
+    end: range.start,
+  };
+}
+
+/**
  * The one function that turns a requested preset (+ custom bounds, when
  * relevant) into an actual, safe DateRange. An invalid custom range falls
  * back to DEFAULT_ANALYTICS_RANGE_PRESET ("30d") — matching this task's
@@ -285,6 +301,60 @@ export function buildDailyClickSeries(records: readonly DailyClickSeriesRecord[]
   }
 
   return dayBuckets.map((dayStart) => ({
+    date: malaysiaDateLabel(dayStart - MALAYSIA_UTC_OFFSET_MS),
+    totalClicks: totals.get(dayStart) ?? 0,
+    uniqueClicks: visitorsByDay.get(dayStart)?.size ?? 0,
+  }));
+}
+
+// -----------------------------------------------------------------------------
+// Range-consistent daily total+unique series (Admin Analytics redesign,
+// task section 17: "all charts and tables on the current page must use the
+// SAME selected analytics period")
+// -----------------------------------------------------------------------------
+
+/**
+ * Same total+unique-per-day shape as buildDailyClickSeries, but bucketed
+ * over an ARBITRARY `range` (the page's own currently-selected filter)
+ * rather than always the last 30 days ending "now" — this is what makes the
+ * Overview line chart and the Sources "Daily Clicks" table agree with the
+ * KPI cards and every other view on the same page. Takes `records` that the
+ * caller already fetched for that exact range (the shared bounded click
+ * fetch every other view on this page also derives from), so this adds a
+ * pure computation, never a new query. Gap-filled with real zeros, same as
+ * every other bucketing function in this module. Bounded at
+ * MAX_TREND_BUCKETS days, same defensive cap as buildTrendBuckets.
+ */
+export function buildRangeDailySeries(records: readonly DailyClickSeriesRecord[], range: DateRange): DailyClickSeriesEntry[] {
+  const startLocal = Math.floor(toMalaysiaLocalMs(new Date(range.start).getTime()) / DAY_MS) * DAY_MS;
+  const endLocal = toMalaysiaLocalMs(new Date(range.end).getTime());
+
+  const dayStarts: number[] = [];
+
+  for (let t = startLocal; t < endLocal && dayStarts.length < MAX_TREND_BUCKETS; t += DAY_MS) {
+    dayStarts.push(t);
+  }
+
+  const totals = new Map<number, number>(dayStarts.map((d) => [d, 0]));
+  const visitorsByDay = new Map<number, Set<string>>(dayStarts.map((d) => [d, new Set<string>()]));
+
+  for (const record of records) {
+    const localMs = toMalaysiaLocalMs(new Date(record.clickedAt).getTime());
+    const dayStart = Math.floor(localMs / DAY_MS) * DAY_MS;
+    const existingTotal = totals.get(dayStart);
+
+    if (existingTotal === undefined) {
+      continue;
+    }
+
+    totals.set(dayStart, existingTotal + 1);
+
+    if (record.visitorHash) {
+      visitorsByDay.get(dayStart)?.add(record.visitorHash);
+    }
+  }
+
+  return dayStarts.map((dayStart) => ({
     date: malaysiaDateLabel(dayStart - MALAYSIA_UTC_OFFSET_MS),
     totalClicks: totals.get(dayStart) ?? 0,
     uniqueClicks: visitorsByDay.get(dayStart)?.size ?? 0,

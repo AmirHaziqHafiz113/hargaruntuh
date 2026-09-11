@@ -179,11 +179,16 @@ async function loadWebCrawlRootUrls(): Promise<Map<string, string>> {
 }
 
 interface WebCrawlWatchSummary {
+  /** VALIDATED only (page_type_confidence=1) — see due-watch-targets.ts's own doc. Production bug fix: previously counted EVERY discovered_pages row of this type regardless of validation, which is exactly how SenHeng reached 112 "Watch Targets". */
   dealPageCount: number;
-  /** Generic Website Retailer discovery, Tier 2 (task Part A) — discovered_pages: page_type='category', discovery_status='discovered'. */
+  /** Generic Website Retailer discovery, Tier 2 (task Part A) — discovered_pages: page_type='category', discovery_status='discovered', VALIDATED (page_type_confidence=1) only. */
   categoryPageCount: number;
-  /** Generic Website Retailer discovery, Tier 3 (task Part A) — discovered_pages: page_type='product', discovery_status='discovered'. */
+  /** Generic Website Retailer discovery, Tier 3 (task Part A) — discovered_pages: page_type='product', discovery_status='discovered', VALIDATED only. */
   productPageCount: number;
+  /** RAW candidate count (ANY confidence, including never-validated) for page_type='category' — diagnostics/mode only, never counted as a real Watch Target. Always >= categoryPageCount. */
+  rawCategoryCandidateCount: number;
+  /** Same as rawCategoryCandidateCount, for page_type='product'. */
+  rawProductCandidateCount: number;
   /** discovered_pages: discovery_method='manual' AND discovery_status='discovered' — src/watcher/register-watch-url.ts's "Add Watch URL" admin action. */
   hasManualWatchUrl: boolean;
   lastWatchCheckedAt: string | null;
@@ -196,6 +201,7 @@ interface WebCrawlWatchSummary {
 interface RawWatchTargetRow {
   data_source_id: string;
   page_type: string;
+  page_type_confidence: number | string;
   discovery_status: string;
   discovery_method: string;
   last_checked_at: string | null;
@@ -214,14 +220,24 @@ function laterOf(a: string | null, b: string | null): string | null {
   return a > b ? a : b;
 }
 
+const VALIDATED_PAGE_TYPE_CONFIDENCE = 1;
+
 /**
  * Step 0 Part 5/18 + the Scan Now "Needs Attention" fix, extended for
- * generic Website Retailer discovery (task Part A): how many CURRENT watch
- * targets each web-crawl source has, broken out per supported tier —
+ * generic Website Retailer discovery (task Part A) and the production bug
+ * fix (SenHeng 112 / SenQ 47 Watch Targets): how many CURRENT, VALIDATED
+ * watch targets each web-crawl source has, broken out per supported tier —
  * `dealPageCount` (`page_type='sale'`, Tier 1), `categoryPageCount`
  * (`page_type='category'`, Tier 2), `productPageCount`
- * (`page_type='product'`, Tier 3), all `discovery_status='discovered'` —
- * plus the most recent `last_checked_at` among ANY of them
+ * (`page_type='product'`, Tier 3) — all `discovery_status='discovered'`
+ * AND `page_type_confidence=1` (VALIDATED — never a raw/unconfirmed
+ * discovery classification; see due-watch-targets.ts's own doc for the
+ * full incident). RAW candidate counts (`rawCategoryCandidateCount`/
+ * `rawProductCandidateCount`, any confidence) are tracked SEPARATELY,
+ * purely for admin diagnostics and CATALOG_CANDIDATE/PRODUCT_CANDIDATE
+ * mode derivation — never added into a Watch Targets total.
+ *
+ * Also computes the most recent `last_checked_at` among validated targets
  * (`lastWatchCheckedAt`) — AND, separately, whether a scan has EVER
  * actually run for this source at all (`hasDiscoveryActivity`) and the most
  * recent activity of any kind (`lastAnyActivityAt`) — see
@@ -239,7 +255,7 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
   try {
     const { data, error } = await supabaseAdmin
       .from("discovered_pages")
-      .select("data_source_id, page_type, discovery_status, discovery_method, last_checked_at, last_discovered_at");
+      .select("data_source_id, page_type, page_type_confidence, discovery_status, discovery_method, last_checked_at, last_discovered_at");
 
     if (error) {
       console.error("[admin-sources] web-crawl watch-summary query failed:", error.message);
@@ -251,9 +267,12 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
 
     for (const row of rows) {
       const isDiscovered = row.discovery_status === "discovered";
-      const isSaleTarget = row.page_type === "sale" && isDiscovered;
-      const isCategoryTarget = row.page_type === "category" && isDiscovered;
-      const isProductTarget = row.page_type === "product" && isDiscovered;
+      const isValidated = Number(row.page_type_confidence) === VALIDATED_PAGE_TYPE_CONFIDENCE;
+      const isSaleTarget = row.page_type === "sale" && isDiscovered && isValidated;
+      const isCategoryTarget = row.page_type === "category" && isDiscovered && isValidated;
+      const isProductTarget = row.page_type === "product" && isDiscovered && isValidated;
+      const isRawCategoryCandidate = row.page_type === "category" && isDiscovered;
+      const isRawProductCandidate = row.page_type === "product" && isDiscovered;
       const isManualTarget = row.discovery_method === "manual" && isDiscovered;
       const isAnyWatchTarget = isSaleTarget || isCategoryTarget || isProductTarget;
       const existing = result.get(row.data_source_id);
@@ -264,6 +283,8 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
           dealPageCount: isSaleTarget ? 1 : 0,
           categoryPageCount: isCategoryTarget ? 1 : 0,
           productPageCount: isProductTarget ? 1 : 0,
+          rawCategoryCandidateCount: isRawCategoryCandidate ? 1 : 0,
+          rawProductCandidateCount: isRawProductCandidate ? 1 : 0,
           hasManualWatchUrl: isManualTarget,
           lastWatchCheckedAt: isAnyWatchTarget ? row.last_checked_at : null,
           hasDiscoveryActivity: true,
@@ -276,6 +297,8 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
       existing.lastAnyActivityAt = laterOf(existing.lastAnyActivityAt, rowActivityAt);
       existing.hasManualWatchUrl = existing.hasManualWatchUrl || isManualTarget;
 
+      if (isRawCategoryCandidate) existing.rawCategoryCandidateCount += 1;
+      if (isRawProductCandidate) existing.rawProductCandidateCount += 1;
       if (isSaleTarget) existing.dealPageCount += 1;
       if (isCategoryTarget) existing.categoryPageCount += 1;
       if (isProductTarget) existing.productPageCount += 1;
@@ -324,6 +347,8 @@ async function loadWebCrawlWatchSummaries(): Promise<Map<string, WebCrawlWatchSu
           dealPageCount: 0,
           categoryPageCount: 0,
           productPageCount: 0,
+          rawCategoryCandidateCount: 0,
+          rawProductCandidateCount: 0,
           hasManualWatchUrl: false,
           lastWatchCheckedAt: null,
           hasDiscoveryActivity: true,
@@ -377,6 +402,8 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       dealPageCount: 0,
       categoryPageCount: 0,
       productPageCount: 0,
+      rawCategoryCandidateCount: 0,
+      rawProductCandidateCount: 0,
       hasManualWatchUrl: false,
       lastWatchCheckedAt: null,
       hasDiscoveryActivity: false,
@@ -384,22 +411,25 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
     };
 
     const isWebCrawl = source.source_type === WEB_CRAWL_SOURCE_TYPE;
+    // Production bug fix: VALIDATED counts only — see WebCrawlWatchSummary's
+    // own doc for why raw/unvalidated candidates must never inflate this.
     const watchTargetCount = watchSummary.dealPageCount + watchSummary.categoryPageCount + watchSummary.productPageCount;
     const discoveryMode = isWebCrawl
       ? deriveRetailerDiscoveryMode({
           watchableSaleCount: watchSummary.dealPageCount,
           watchableCategoryCount: watchSummary.categoryPageCount,
           watchableProductCount: watchSummary.productPageCount,
+          rawCategoryCandidateCount: watchSummary.rawCategoryCandidateCount,
+          rawProductCandidateCount: watchSummary.rawProductCandidateCount,
           hasManualWatchUrl: watchSummary.hasManualWatchUrl,
-          hasDiscoveryActivity: watchSummary.hasDiscoveryActivity,
           // No separate robots-unreachable signal is threaded through this
           // read path yet (that lives only in the retailer_discovery_failed
           // operational event's own payload, not queried here) — a
           // genuinely robots-blocked retailer still correctly reports
-          // UNSUPPORTED with the generic "catalog discovery is available"
-          // reason rather than the more specific robots one; the ScanNowButton's
-          // own last-run result already surfaces the precise robots outcome
-          // when the admin triggers a scan themselves.
+          // UNSUPPORTED with the generic "nothing found" reason rather than
+          // the more specific robots one; the ScanNowButton's own last-run
+          // result already surfaces the precise robots outcome when the
+          // admin triggers a scan themselves.
           blockedByRobots: false,
         })
       : null;
@@ -424,6 +454,8 @@ export async function getAdminSources(): Promise<AdminSourcesResult> {
       dealPageCount: watchSummary.dealPageCount,
       categoryPageCount: watchSummary.categoryPageCount,
       productPageCount: watchSummary.productPageCount,
+      rawCategoryCandidateCount: watchSummary.rawCategoryCandidateCount,
+      rawProductCandidateCount: watchSummary.rawProductCandidateCount,
       watchTargetCount,
       discoveryMode: discoveryMode?.mode ?? null,
       discoveryModeReason: discoveryMode?.reason ?? null,

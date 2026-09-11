@@ -24,7 +24,7 @@
 import "server-only";
 
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
-import { safeFetchText, type SafeFetchFailureReason } from "@/ingestion/adapters/web-crawl/discovery/fetch";
+import { createSingleFetchBudget, safeFetchText, type SafeFetchFailureReason } from "@/ingestion/adapters/web-crawl/discovery/fetch";
 import { normalizeCandidateUrl } from "@/ingestion/adapters/web-crawl/discovery/url";
 import type { AvailabilityStatus } from "@/ingestion/adapters/web-crawl/types";
 
@@ -88,7 +88,7 @@ export async function inspectWatchPage(rawUrl: string): Promise<WatchPageDiagnos
     // gives for the initial robots.txt/root fetch.
     scopeHostname: null,
     acceptedContentTypes: ACCEPTED_CONTENT_TYPES,
-    budget: { remaining: 1 },
+    budget: createSingleFetchBudget(DEFAULT_DISCOVERY_LIMITS.maxRedirects),
     timeoutMs: DEFAULT_DISCOVERY_LIMITS.requestTimeoutMs,
     maxRedirects: DEFAULT_DISCOVERY_LIMITS.maxRedirects,
     maxResponseBytes: DEFAULT_DISCOVERY_LIMITS.maxResponseBytes,

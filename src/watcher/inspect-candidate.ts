@@ -18,7 +18,7 @@ import "server-only";
 
 import { extractProductFromHtml } from "@/ingestion/adapters/web-crawl/extract";
 import { DEFAULT_DISCOVERY_LIMITS } from "@/ingestion/adapters/web-crawl/discovery/config";
-import { safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
+import { createSingleFetchBudget, safeFetchText, type FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch";
 import { normalizeRetailerCatalogItem } from "@/ingestion/adapters/web-crawl/normalize";
 import { validateListing } from "@/ingestion/validation";
 
@@ -58,7 +58,7 @@ export async function inspectCandidateProductPage(
   provenanceWatchUrl: string,
   onTiming?: (timings: DetailFetchTimings) => void
 ): Promise<WatchProductCandidate | null> {
-  const budget: FetchBudget = { remaining: 1 };
+  const budget: FetchBudget = createSingleFetchBudget(DEFAULT_DISCOVERY_LIMITS.maxRedirects);
   const fetchStartedAt = Date.now();
 
   const fetchResult = await safeFetchText({

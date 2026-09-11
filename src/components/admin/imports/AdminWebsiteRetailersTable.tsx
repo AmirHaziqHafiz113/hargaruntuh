@@ -13,11 +13,13 @@ import type { AdminSourceRow } from "@/lib/admin/imports/types";
 import { formatTimeAgo } from "@/lib/format";
 import type { RetailerDiscoveryMode } from "@/watcher/retailer-discovery-mode";
 
-/** Generic Website Retailer discovery (task Part A section 6) — concise, future-proof labels; never a retailer name. */
+/** Generic Website Retailer discovery (task Part A section 6/8) — concise, future-proof labels; never a retailer name. */
 const DISCOVERY_MODE_LABELS: Record<RetailerDiscoveryMode, string> = {
   DEAL_HUB: "Deal pages",
   CATALOG_FALLBACK: "Catalog fallback",
   PRODUCT_FALLBACK: "Product fallback",
+  CATALOG_CANDIDATE: "Catalog candidate",
+  PRODUCT_CANDIDATE: "Product candidate",
   MANUAL: "Manual URL",
   UNSUPPORTED: "Unsupported",
 };
@@ -139,9 +141,13 @@ export function AdminWebsiteRetailersTable({ sources }: AdminWebsiteRetailersTab
                           <summary className="cursor-pointer text-[11px] font-semibold text-ink-500">Advanced ▾</summary>
                           <div className="mt-1.5 space-y-1.5">
                             <p className="text-[11px] text-ink-500">
-                              Deal pages: {source.dealPageCount} · Catalog pages: {source.categoryPageCount} · Product targets:{" "}
-                              {source.productPageCount}
+                              Deal hubs: {source.dealPageCount} · Catalog targets: {source.categoryPageCount} · Product
+                              pool: {source.productPageCount} · Discovery candidates:{" "}
+                              {source.rawCategoryCandidateCount + source.rawProductCandidateCount}
                             </p>
+                            {source.discoveryModeReason ? (
+                              <p className="text-[11px] text-ink-500">Last discovery result: {source.discoveryModeReason}</p>
+                            ) : null}
                             <AddWatchUrlForm sourceId={source.sourceId} />
                             <CollectProductsButton sourceId={source.sourceId} sourceName={source.name} />
                             <Link
