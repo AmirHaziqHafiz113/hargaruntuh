@@ -16,6 +16,7 @@ import {
   getTrendingDeals,
 } from "@/lib/deals/public-deals";
 import type { CategoryDealCounts, PublicDealsResult } from "@/lib/deals/types";
+import { withPublicPerfLog } from "@/lib/perf/public-perf-log";
 import { buildOpenGraph, buildTwitter, canonicalAlternates } from "@/lib/seo/metadata";
 
 const HOME_TITLE = `${siteConfig.name} — ${siteConfig.tagline}`;
@@ -54,8 +55,8 @@ export default async function HomePage() {
   let categoryCounts: CategoryDealCounts;
 
   try {
-    const [trendingResult, priceDropsResult, latestResult, categoryCountsResult] =
-      await Promise.all([
+    const [trendingResult, priceDropsResult, latestResult, categoryCountsResult] = await withPublicPerfLog("/", "homepage_deal_queries", () =>
+      Promise.all([
         // 8, not the default 6 — matches getLatestDeals' own limit below and
         // fills the Trending grid's desktop row (see TrendingDealsSection's
         // own doc) instead of leaving it visibly short by 2.
@@ -66,7 +67,8 @@ export default async function HomePage() {
         getBiggestPriceDrops(8),
         getLatestDeals(),
         getActiveDealCountsByCategory(),
-      ]);
+      ])
+    );
 
     trending = trendingResult;
     priceDrops = priceDropsResult;

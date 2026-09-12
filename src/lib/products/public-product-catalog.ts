@@ -56,6 +56,36 @@ export const CATALOG_PAGE_SIZE = 24;
 const MAX_CATALOG_CANDIDATES = 500;
 
 /**
+ * PRODUCTION INCIDENT FIX (public-site timeouts/524s) — read before
+ * changing. This query's `listings` embed was UNBOUNDED per product: fine
+ * when canonical identity matching didn't exist and a product had ~1
+ * listing, but after that feature shipped, one canonical product can
+ * legitimately carry MANY listings (every retailer/seller selling the same
+ * real-world item). With up to MAX_CATALOG_CANDIDATES=500 parent product
+ * rows and an unbounded nested `listings` (each with its own
+ * marketplace/merchant/deals sub-embeds), a handful of heavily-merged
+ * products was enough to balloon this single query's payload/scan far
+ * past what a catalog "card" or "related products" list actually needs —
+ * and this exact query runs on EVERY /products/[slug] page load (twice,
+ * for the same-category and fallback related-products pools) plus /products
+ * itself, per src/app/(public)/products/[slug]/page.tsx.
+ *
+ * Fix: bound the number of listings embedded PER PRODUCT to the cheapest
+ * few — a card/related-product tile only ever needs "identity, best/
+ * current listing, image, price, discount" (task's own wording), never a
+ * product's full offer list. `listingCount`/`marketplaceCount` on the
+ * resulting card become an accurate count of at most this many listings
+ * rather than the product's true total when a product exceeds the cap —
+ * an honest, minor, and clearly worthwhile trade-off for the ability to
+ * navigate here at all. The full, uncapped offer list is still exactly
+ * what /products/[slug]'s OWN primary query (getPublicProductBySlug,
+ * public-product.ts) returns for that one specific product — this cap
+ * only applies to the bounded MULTI-product candidate pool this file
+ * queries, never to a single product's own detail page.
+ */
+const MAX_LISTINGS_PER_CATALOG_CARD = 8;
+
+/**
  * Same columns/nesting as PRODUCT_SELECT (public-product.ts) — same
  * RawProductRow/mapProduct on the other end — with two deliberate
  * differences from the product-detail page's own select:
@@ -177,7 +207,13 @@ export async function getPublicProductsPage(
       .eq("listings.is_active", true)
       .eq("listings.deals.status", "active")
       .order("created_at", { ascending: false })
-      .limit(MAX_CATALOG_CANDIDATES);
+      .limit(MAX_CATALOG_CANDIDATES)
+      // See MAX_LISTINGS_PER_CATALOG_CARD's own doc — bounds the nested
+      // `listings` embed PER PRODUCT so a heavily-merged canonical product
+      // can never balloon this query's payload/scan. Cheapest-first so the
+      // capped set is the most relevant one for a "best price" card.
+      .order("current_price", { ascending: true, referencedTable: "listings" })
+      .limit(MAX_LISTINGS_PER_CATALOG_CARD, { referencedTable: "listings" });
 
     if (filters.categorySlug !== undefined) {
       query = query.eq("category.slug", filters.categorySlug);

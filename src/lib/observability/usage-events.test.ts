@@ -4,12 +4,13 @@ const { fromSpy } = vi.hoisted(() => ({ fromSpy: vi.fn() }));
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 
-import { loadUsageEventsSince, recordServiceUsageEvent } from "./usage-events";
+import { __resetUsageEventsCircuitBreakerForTests, loadUsageEventsSince, recordServiceUsageEvent } from "./usage-events";
 
 const UNDEFINED_TABLE_ERROR = { code: "42P01", message: 'relation "service_usage_events" does not exist' };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  __resetUsageEventsCircuitBreakerForTests();
 });
 
 describe("recordServiceUsageEvent (task section 7)", () => {
@@ -53,6 +54,45 @@ describe("recordServiceUsageEvent (task section 7)", () => {
 
     expect(serialized).not.toMatch(/sk-[a-zA-Z0-9]/); // API-key-shaped token
     expect(Object.keys(payload).sort()).toEqual(["input_units", "latency_ms", "metadata", "operation", "output_units", "service", "status"].sort());
+  });
+});
+
+describe("recordServiceUsageEvent — circuit breaker (production incident fix: repeated wasted Supabase round-trips to a table that doesn't exist yet were contending for CPU/subrequest budget with the every-minute scheduled cron)", () => {
+  it("stops issuing network calls after the FIRST confirmed 'table does not exist' response — a cron tick calling this dozens of times must not repeat a call already known to fail", async () => {
+    const insertMock = vi.fn(async () => ({ error: UNDEFINED_TABLE_ERROR }));
+
+    fromSpy.mockReturnValue({ insert: insertMock });
+
+    await recordServiceUsageEvent({ service: "retailer_fetch", operation: "watch_page", status: "success" });
+    await recordServiceUsageEvent({ service: "retailer_fetch", operation: "watch_page", status: "success" });
+    await recordServiceUsageEvent({ service: "retailer_fetch", operation: "watch_page", status: "success" });
+
+    // Only the FIRST call actually touched Supabase — the breaker skipped
+    // the network call entirely for the second and third.
+    expect(fromSpy).toHaveBeenCalledTimes(1);
+    expect(insertMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT trip the breaker for a genuine, non-undefined-table error — a real transient failure must still be retried on the next call", async () => {
+    const insertMock = vi.fn(async () => ({ error: { code: "500", message: "internal error" } }));
+
+    fromSpy.mockReturnValue({ insert: insertMock });
+
+    await recordServiceUsageEvent({ service: "deepseek", operation: "deal_verifier", status: "ok" });
+    await recordServiceUsageEvent({ service: "deepseek", operation: "deal_verifier", status: "ok" });
+
+    expect(insertMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a successful insert (table exists) never trips the breaker", async () => {
+    const insertMock = vi.fn(async () => ({ error: null }));
+
+    fromSpy.mockReturnValue({ insert: insertMock });
+
+    await recordServiceUsageEvent({ service: "deepseek", operation: "deal_verifier", status: "ok" });
+    await recordServiceUsageEvent({ service: "deepseek", operation: "deal_verifier", status: "ok" });
+
+    expect(insertMock).toHaveBeenCalledTimes(2);
   });
 });
 

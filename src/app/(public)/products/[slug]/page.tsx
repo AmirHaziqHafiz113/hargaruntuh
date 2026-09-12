@@ -38,6 +38,7 @@ import { selectLowestActiveListingPrice } from "@/alerts/lowest-price";
 import { isPriceAlertDeliveryConfigured } from "@/alerts/delivery-config";
 import { getTurnstileSiteKey } from "@/security/turnstile/config";
 import type { ProductSearchResultItem, PublicProduct, PublicProductListing } from "@/lib/products/types";
+import { withPublicPerfLog } from "@/lib/perf/public-perf-log";
 import { buildOpenGraph, buildTwitter, canonicalAlternates } from "@/lib/seo/metadata";
 import { buildBreadcrumbSchema, buildProductSchema, serializeJsonLd } from "@/lib/seo/schema";
 import { absoluteUrl } from "@/lib/seo/site-url";
@@ -55,7 +56,7 @@ export const revalidate = 60;
  * need the same product, and without this each would trigger its own round
  * trip to Supabase for an identical query.
  */
-const loadProduct = cache(getPublicProductBySlug);
+const loadProduct = cache((slug: string) => withPublicPerfLog("/products/[slug]", "product_query", () => getPublicProductBySlug(slug)));
 
 function buildDescription(product: PublicProduct, dictionary: Dictionary): string {
   const marketplaceNames = Array.from(
@@ -286,12 +287,14 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
   // bounded to CATALOG_PAGE_SIZE (24) by getPublicProductsPage itself, and
   // selectRelatedProducts shuffles/bounds in application code from there,
   // never an expensive `ORDER BY random()` query.
-  const [sameCategoryResult, fallbackResult] = await Promise.all([
-    product.categorySlug
-      ? getPublicProductsPage({ categorySlug: product.categorySlug, sort: "best-deal", page: 1 })
-      : Promise.resolve({ status: "ok" as const, items: [], page: 1, pageSize: 0, total: 0, totalPages: 1 }),
-    getPublicProductsPage({ sort: "best-deal", page: 1 }),
-  ]);
+  const [sameCategoryResult, fallbackResult] = await withPublicPerfLog("/products/[slug]", "related_products_query", () =>
+    Promise.all([
+      product.categorySlug
+        ? getPublicProductsPage({ categorySlug: product.categorySlug, sort: "best-deal", page: 1 })
+        : Promise.resolve({ status: "ok" as const, items: [], page: 1, pageSize: 0, total: 0, totalPages: 1 }),
+      getPublicProductsPage({ sort: "best-deal", page: 1 }),
+    ])
+  );
 
   const relatedProducts: ProductSearchResultItem[] = selectRelatedProducts(
     sameCategoryResult.status === "ok" ? sameCategoryResult.items : [],

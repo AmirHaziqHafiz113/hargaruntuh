@@ -67,6 +67,8 @@ const PER_SOURCE_CANDIDATE_LIMIT = 200;
 
 /** Hard ceiling on the merged, deduplicated candidate set before the detail query runs. */
 const MAX_TOTAL_CANDIDATES = 500;
+/** See the enrichment query's own doc (searchPublicProducts) — bounds listings embedded PER PRODUCT, not total candidates. */
+const MAX_LISTINGS_PER_SEARCH_CARD = 8;
 
 /** Product ids whose `name` contains every word (chained `.ilike()` = implicit AND). */
 async function findCandidateIdsByProductName(words: string[]): Promise<string[]> {
@@ -266,7 +268,18 @@ export async function searchPublicProducts(
       // though the discovery queries above already exclude these.
       .eq("status", "active")
       .eq("listings.is_active", true)
-      .eq("listings.deals.status", "active");
+      .eq("listings.deals.status", "active")
+      // PRODUCTION INCIDENT FIX (public-site timeouts) — same reasoning as
+      // public-product-catalog.ts's own MAX_LISTINGS_PER_CATALOG_CARD: this
+      // fans out across up to MAX_TOTAL_CANDIDATES products at once, so an
+      // unbounded `listings` embed per product (now that canonical identity
+      // matching lets one product carry many listings) could balloon a
+      // single search request's payload/scan far past what a search RESULT
+      // CARD needs. Never applied to getPublicProductBySlug (public-product.ts)
+      // — a single product's own detail page legitimately shows its full
+      // offer list (task section 5), only this fanned-out search query caps it.
+      .order("current_price", { ascending: true, referencedTable: "listings" })
+      .limit(MAX_LISTINGS_PER_SEARCH_CARD, { referencedTable: "listings" });
 
     if (error) {
       console.error("[public-product-search] detail query failed:", error.message);

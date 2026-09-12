@@ -11,6 +11,7 @@ import { siteConfig } from "@/config/site";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { parseProductSearchFilters } from "@/lib/products/search-filters";
 import { searchPublicProducts } from "@/lib/products/public-product-search";
+import { withPublicPerfLog } from "@/lib/perf/public-perf-log";
 import { NOINDEX_FOLLOW } from "@/lib/seo/metadata";
 
 /**
@@ -61,7 +62,7 @@ export default async function SearchPage(props: PageProps<"/search">) {
   // the page still branches explicitly on `filters.query` for copy: "search
   // something" reads very differently from "no products matched".
   const [result, { dictionary }] = await Promise.all([
-    searchPublicProducts(filters),
+    withPublicPerfLog("/search", "search_query", () => searchPublicProducts(filters)),
     getDictionary(),
   ]);
 

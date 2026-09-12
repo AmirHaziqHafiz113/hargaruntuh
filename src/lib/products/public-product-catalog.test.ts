@@ -104,6 +104,25 @@ describe("getPublicProductsPage — deal-first query shape", () => {
     expect(builder.eq).toHaveBeenCalledWith("listings.is_active", true);
     expect(builder.eq).toHaveBeenCalledWith("listings.deals.status", "active");
   });
+
+  it("B: the parent products query itself stays bounded (MAX_CATALOG_CANDIDATES), never an unbounded catalogue scan", async () => {
+    const builder = chain([productRow()]);
+    fromSpy.mockReturnValue(builder);
+
+    await getPublicProductsPage(BASE_FILTERS);
+
+    expect(builder.limit).toHaveBeenCalledWith(500);
+  });
+
+  it("F: bounds the nested `listings` embed PER PRODUCT (production incident fix — a heavily-merged canonical product must never explode this query's payload/scan)", async () => {
+    const builder = chain([productRow()]);
+    fromSpy.mockReturnValue(builder);
+
+    await getPublicProductsPage(BASE_FILTERS);
+
+    expect(builder.limit).toHaveBeenCalledWith(expect.any(Number), { referencedTable: "listings" });
+    expect(builder.order).toHaveBeenCalledWith("current_price", expect.objectContaining({ referencedTable: "listings" }));
+  });
 });
 
 describe("getPublicProductsPage — the 7 required deal-first scenarios", () => {
