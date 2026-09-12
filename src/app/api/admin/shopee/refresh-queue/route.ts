@@ -84,10 +84,20 @@ export async function POST(request: NextRequest) {
   await requireAdmin();
 
   const batchSize = parseBatchSize(request);
-  const jobs = await claimShopeeRefreshJobs(batchSize, new Date());
+  const result = await claimShopeeRefreshJobs(batchSize, new Date());
 
-  const body: { jobs: RefreshQueueJobResponse[] } = {
-    jobs: jobs.map((job) => ({
+  // Graceful degradation (task Part 2): a missing/unreachable
+  // shopee_listing_refresh_state table returns a STRUCTURED, still-200
+  // response the browser worker can recognize and pause on — never an
+  // unexplained 500/503. See claimShopeeRefreshJobs's own doc — this
+  // function itself never throws.
+  if (result.status === "unavailable") {
+    return noStoreJson({ status: "unavailable", reason: result.reason, jobs: [] });
+  }
+
+  const body: { status: "ok"; jobs: RefreshQueueJobResponse[] } = {
+    status: "ok",
+    jobs: result.jobs.map((job) => ({
       // One-row-per-listing design (task section 6): there is no separate
       // job-id concept, so the listing id itself IS the queue id.
       queueId: job.listingId,

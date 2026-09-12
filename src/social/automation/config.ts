@@ -72,7 +72,7 @@ export const AUTO_SOCIAL_POLICY_CONFIG: AutoSocialPolicyConfig = {
  * facebook/instagram/telegram/tiktok to automation later is a one-line
  * change here, not a new code path.
  */
-export const AUTO_SOCIAL_DEFAULT_PLATFORMS: readonly SocialPlatform[] = ["x", "threads"];
+export const AUTO_SOCIAL_DEFAULT_PLATFORMS: readonly SocialPlatform[] = ["x", "threads", "tiktok"];
 
 /**
  * Queue-order/priority + rate-limiting — MVP-scale, deliberately simple

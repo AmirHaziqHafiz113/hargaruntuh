@@ -78,9 +78,29 @@ const JOB_STATUS_ICON: Record<ShopeeRefreshJobStatus, string> = {
   RESOLVING: "→",
   CAPTURING: "→",
   ANALYZING: "→",
+  SUBMITTING: "→",
+  UPDATING_LISTING: "→",
   DONE: "✓",
   FAILED: "✗",
   LOGIN_REQUIRED: "⚠",
+};
+
+const STAGE_LABEL: Record<ShopeeRefreshJobStatus, string> = {
+  PENDING: "PENDING",
+  RESOLVING: "CHECKING_QUEUE",
+  CAPTURING: "OPENING_SHOPEE",
+  ANALYZING: "CAPTURING",
+  SUBMITTING: "SUBMITTING",
+  UPDATING_LISTING: "UPDATING_LISTING",
+  DONE: "COMPLETED",
+  FAILED: "FAILED",
+  LOGIN_REQUIRED: "USER_ACTION_REQUIRED",
+};
+
+const AUTO_PAUSE_MESSAGE: Record<"LOGIN_REQUIRED" | "REPEATED_FAILURES" | "SCHEMA_UNAVAILABLE", string> = {
+  LOGIN_REQUIRED: "Auto Refresh Paused — Shopee login required. Sign in manually, then resume.",
+  REPEATED_FAILURES: "Auto Refresh Paused — repeated claim failures. Check your admin session, then resume.",
+  SCHEMA_UNAVAILABLE: "Auto Refresh Paused — Shopee refresh queue database setup required.",
 };
 
 function jobDisplayName(job: ShopeeRefreshJob): string {
@@ -88,11 +108,12 @@ function jobDisplayName(job: ShopeeRefreshJob): string {
 }
 
 /**
- * "Start Refresh Queue" runner (task sections 3/4/12): one button claims a
- * bounded batch and processes it sequentially through the extension — the
- * admin never opens/finds products manually. Concurrency is always 1 (the
- * controller's own runLoop guarantee); this component only renders whatever
- * state that loop reports.
+ * "SHOPEE REFRESH WORKER" (task Part 8-11): the primary Auto Refresh UX.
+ * Auto Refresh, once turned on, keeps claiming+processing small batches on
+ * its own cadence (busy: ~10s, idle: ~5min — never per-second polling) via
+ * the controller's own scheduling; this component only renders whatever
+ * state that loop reports and toggles it on/off. Concurrency is always 1
+ * (the controller's own runLoop guarantee).
  */
 function ShopeeRefreshRunnerControls() {
   const runner = useShopeeRefreshRunner();
@@ -102,58 +123,104 @@ function ShopeeRefreshRunnerControls() {
   const failed = runner.jobs.filter((job) => job.status === "FAILED").length;
   const needsAction = runner.jobs.filter((job) => job.status === "LOGIN_REQUIRED").length;
   const currentJob = runner.jobs.find((job) => job.queueId === runner.currentJobId) ?? null;
+  const workerStatus = runner.paused ? "Paused" : runner.processing || runner.claiming ? "Processing" : "Idle";
 
   return (
     <div className="space-y-3 rounded-lg border border-line bg-canvas p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-xs font-semibold text-ink-900">Shopee Refresh</p>
-          {total > 0 ? (
-            <p className="text-xs text-ink-500">
-              {completed + failed + needsAction} / {total} completed
-              {currentJob ? ` — Current: ${jobDisplayName(currentJob)}` : ""}
-            </p>
-          ) : (
-            <p className="text-xs text-ink-500">
-              Claims a batch of due listings and processes them one at a time through the browser extension.
-            </p>
-          )}
-        </div>
+        <p className="text-xs font-semibold text-ink-900">Shopee Refresh Worker</p>
 
         <div className="flex gap-2">
-          {runner.processing || runner.claiming ? (
-            <button
-              type="button"
-              onClick={runner.stopAfterCurrent}
-              disabled={runner.paused || runner.claiming}
-              className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-ink-700 hover:bg-surface disabled:opacity-50"
-            >
-              {runner.claiming ? "Starting…" : runner.paused ? "Stopping…" : "Stop After Current Item"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void runner.start()}
-              // Double-click safety (task section 6): disabled the instant
-              // claiming/processing starts — the controller's own start()
-              // guard (state.claiming || state.processing) is the
-              // authoritative protection; this disables the button as
-              // early as possible too, so a second click can't even reach
-              // that guard in the common case.
-              disabled={runner.claiming || runner.processing}
-              className="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Start Refresh Queue
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => (runner.autoEnabled ? runner.disableAutoRefresh() : runner.enableAutoRefresh())}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+              runner.autoEnabled ? "border border-line text-ink-700 hover:bg-surface" : "bg-brand-600 text-white hover:bg-brand-700"
+            }`}
+          >
+            {runner.autoEnabled ? "Pause Auto Refresh" : "Enable Auto Refresh"}
+          </button>
+          <button
+            type="button"
+            onClick={runner.stopAfterCurrent}
+            disabled={!runner.processing && !runner.claiming}
+            className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-ink-700 hover:bg-surface disabled:opacity-50"
+          >
+            Stop After Current Item
+          </button>
+          <button
+            type="button"
+            onClick={() => void runner.start()}
+            // Double-click safety (task section 6): disabled the instant
+            // claiming/processing starts — the controller's own start()
+            // guard (state.claiming || state.processing) is the
+            // authoritative protection; this disables the button as
+            // early as possible too, so a second click can't even reach
+            // that guard in the common case.
+            disabled={runner.claiming || runner.processing}
+            className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-ink-700 hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Process Next Batch
+          </button>
         </div>
       </div>
+
+      <div className="grid grid-cols-3 gap-3 text-xs sm:max-w-lg">
+        <div>
+          <p className="text-ink-500">Auto Refresh</p>
+          <p className="font-semibold text-ink-900">{runner.autoEnabled ? "ON" : "OFF"}</p>
+        </div>
+        <div>
+          <p className="text-ink-500">Extension</p>
+          <p className={`font-semibold ${runner.extensionStatus === "NOT_CONNECTED" ? "text-danger-600" : "text-ink-900"}`}>
+            {runner.extensionStatus === "NOT_CONNECTED" ? "Disconnected" : "Connected"}
+          </p>
+        </div>
+        <div>
+          <p className="text-ink-500">Worker</p>
+          <p className="font-semibold text-ink-900">{workerStatus}</p>
+        </div>
+      </div>
+
+      {runner.autoPauseReason && <p className="text-xs font-semibold text-warn-600">{AUTO_PAUSE_MESSAGE[runner.autoPauseReason]}</p>}
 
       {runner.extensionStatus === "NOT_CONNECTED" && (
         <p className="text-xs text-danger-600">
           Cheapskit Shopee Capture extension is not installed or enabled — install/enable it, then try again.
         </p>
       )}
+
+      {currentJob && (
+        <div className="text-xs text-ink-700">
+          <p>
+            Current Product: <span className="font-semibold text-ink-900">{jobDisplayName(currentJob)}</span>
+          </p>
+          <p>
+            Stage: <span className="font-semibold text-ink-900">{STAGE_LABEL[currentJob.status]}</span>
+          </p>
+        </div>
+      )}
+
+      {total > 0 && (
+        <p className="text-xs text-ink-500">
+          Progress: {completed + failed + needsAction} / {total}
+        </p>
+      )}
+
+      <div className="grid grid-cols-3 gap-3 text-xs sm:max-w-sm">
+        <div>
+          <p className="text-ink-500">Refreshed</p>
+          <p className="font-semibold text-save-600">{runner.todayCompleted}</p>
+        </div>
+        <div>
+          <p className="text-ink-500">Failed</p>
+          <p className="font-semibold text-danger-600">{runner.todayFailed}</p>
+        </div>
+        <div>
+          <p className="text-ink-500">Needs Action</p>
+          <p className="font-semibold text-warn-600">{runner.todayNeedsAction}</p>
+        </div>
+      </div>
 
       {total > 0 && (
         <ul className="space-y-1 text-xs">
@@ -189,6 +256,26 @@ export function ShopeeRefreshQueuePanel({ data }: ShopeeRefreshQueuePanelProps) 
 
   const visibleRows = useMemo(() => data.rows.filter((row) => matchesFilter(row, filter)), [data.rows, filter]);
 
+  // Graceful degradation (task Part 2/18): a missing/unreachable
+  // shopee_listing_refresh_state table degrades ONLY this one panel — the
+  // rest of /admin/sources/shopee (manual capture, freshness) still
+  // renders normally, and this never throws up into the page.
+  if (data.status === "unavailable") {
+    const message =
+      data.reason === "FEATURE_SCHEMA_MISSING"
+        ? "Shopee refresh queue database setup required — migration 0029 has not been applied yet."
+        : data.reason === "DATABASE_UNAVAILABLE"
+          ? "Shopee Refresh Queue is temporarily unavailable — the database could not be reached."
+          : "Shopee Refresh Queue is temporarily unavailable — an unexpected error occurred.";
+
+    return (
+      <div className="rounded-xl border border-line bg-surface p-5">
+        <h2 className="text-sm font-semibold text-ink-900">Shopee Refresh Queue</h2>
+        <p className="mt-2 text-xs text-warn-600">{message}</p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4 rounded-xl border border-line bg-surface p-5">
       <div>
@@ -209,6 +296,22 @@ export function ShopeeRefreshQueuePanel({ data }: ShopeeRefreshQueuePanelProps) 
         <KpiCard label="User Action Required" value={metricLabel(data.kpis.userActionRequired)} tone="danger" />
         <KpiCard label="Completed Today" value={metricLabel(data.kpis.completedToday)} />
       </div>
+
+      {data.kpis.dueByPriority && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <KpiCard label="P1 Due" value={String(data.kpis.dueByPriority.P1)} tone="danger" />
+          <KpiCard label="P2 Due" value={String(data.kpis.dueByPriority.P2)} tone="warn" />
+          <KpiCard label="P3 Due" value={String(data.kpis.dueByPriority.P3)} tone="info" />
+          <KpiCard label="P4 Due" value={String(data.kpis.dueByPriority.P4)} />
+        </div>
+      )}
+
+      {data.rows.length > 0 && (
+        <p className="text-xs text-ink-500">
+          Oldest Due: <span className="font-semibold text-ink-900">{data.rows[0].productName}</span> ({data.rows[0].priority},
+          due {formatDateTime(data.rows[0].nextRefreshAt)})
+        </p>
+      )}
 
       <div className="flex flex-wrap gap-1.5">
         {FILTERS.map((option) => (

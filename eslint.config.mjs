@@ -25,6 +25,16 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // This project builds via Vinext (`npm run build:vinext`), not stock
+    // Next.js — its build output lands in `dist/`, a directory the
+    // upstream eslint-config-next ignore list has never heard of. Without
+    // this, `npx eslint` (or `.`) run any time AFTER a local build picks
+    // up generated/minified build artifacts and reports dozens of fake
+    // errors that have nothing to do with the actual source — exactly the
+    // kind of "missing shared config after a tooling change" surprise
+    // this project's stability hardening work is about (found while
+    // building scripts/verify-release.mjs).
+    "dist/**",
   ]),
 ]);
 

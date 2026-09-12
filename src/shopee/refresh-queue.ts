@@ -20,6 +20,7 @@
 import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { createSchemaCircuitBreaker, type DbCapabilityStatus } from "@/lib/db/schema-capability";
 import {
   backoffMsForFailureCount,
   calculateShopeeRefreshPolicy,
@@ -38,6 +39,24 @@ const SHOPEE_MARKETPLACE_SLUG = "shopee";
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const CLAIM_LEASE_MINUTES_MS = 15 * 60 * 1000;
+
+/**
+ * Schema-capability circuit breaker for `shopee_listing_refresh_state`
+ * (task: "CHEAPSKIT PRODUCTION STABILITY HARDENING" Part 2/6). Once this
+ * isolate confirms the table is missing (0029 not applied), every exported
+ * function below short-circuits to a cheap, synchronous degraded result —
+ * never repeating the listings/deals/affiliate_clicks scan (a real,
+ * multi-query scheduler pass) every single cron tick against a table
+ * already known not to exist. See src/lib/db/schema-capability.ts and
+ * src/lib/observability/usage-events.ts (the original, proven version of
+ * this exact pattern for `service_usage_events`/0028).
+ */
+const schemaCircuitBreaker = createSchemaCircuitBreaker();
+
+/** Read-only capability check other modules (the admin panel, the API route) can use to explain an empty/degraded result rather than guessing. */
+export function getShopeeRefreshQueueCapabilityStatus(): "ok" | "schema_missing" {
+  return schemaCircuitBreaker.isConfirmedMissing() ? "schema_missing" : "ok";
+}
 
 async function loadShopeeMarketplaceId(): Promise<string | null> {
   try {
@@ -163,7 +182,9 @@ async function loadExistingRefreshState(listingIds: string[]): Promise<Map<strin
     .in("listing_id", listingIds);
 
   if (error) {
-    console.error("[shopee-refresh] existing refresh-state query failed:", error.message);
+    if (!schemaCircuitBreaker.observe(error)) {
+      console.error("[shopee-refresh] existing refresh-state query failed:", error.message);
+    }
 
     return byListingId;
   }
@@ -218,6 +239,13 @@ export interface ShopeeRefreshCandidate {
  * across repeated ticks" for the direct regression proof.
  */
 async function computeAllShopeeRefreshCandidates(now: Date): Promise<ShopeeRefreshCandidate[]> {
+  // Cost guard (task Part 6/7): skip the ENTIRE listings/deals/clicks scan
+  // on every later cron tick once the table is confirmed missing — this is
+  // the expensive part of the pass, not just the final write.
+  if (schemaCircuitBreaker.isConfirmedMissing()) {
+    return [];
+  }
+
   const marketplaceId = await loadShopeeMarketplaceId();
 
   if (!marketplaceId) {
@@ -324,7 +352,7 @@ async function computeAllShopeeRefreshCandidates(now: Date): Promise<ShopeeRefre
 // -----------------------------------------------------------------------------
 
 export interface EnqueueShopeeRefreshesResult {
-  status: "ok" | "error";
+  status: "ok" | "error" | "schema_missing";
   dueCount: number;
   enqueuedCount: number;
   newRowsCreated: number;
@@ -342,6 +370,10 @@ const PRIORITY_RANK: Record<ShopeeRefreshPriority, number> = { P1: 0, P2: 1, P3:
  * due-and-changed existing rows), never one write per listing.
  */
 export async function enqueueDueShopeeRefreshes(now: Date = new Date()): Promise<EnqueueShopeeRefreshesResult> {
+  if (schemaCircuitBreaker.isConfirmedMissing()) {
+    return { status: "schema_missing", dueCount: 0, enqueuedCount: 0, newRowsCreated: 0, escalatedCount: 0 };
+  }
+
   try {
     const candidates = await computeAllShopeeRefreshCandidates(now);
 
@@ -463,6 +495,17 @@ export interface ClaimedShopeeRefreshJob {
   lastObservedAt: string | null;
 }
 
+export interface ClaimShopeeRefreshJobsResult {
+  status: "ok" | "unavailable";
+  /** Only present when status === "unavailable" — task Part 2: "POST claim returns structured feature-unavailable response, NOT an unexplained 503." */
+  reason?: DbCapabilityStatus;
+  jobs: ClaimedShopeeRefreshJob[];
+}
+
+function unavailableClaimResult(reason: DbCapabilityStatus): ClaimShopeeRefreshJobsResult {
+  return { status: "unavailable", reason, jobs: [] };
+}
+
 /**
  * Atomic-enough claim (task section 11/18: "use atomic database behavior
  * where possible"). Step 1 reaps any expired lease back to 'pending' (a
@@ -472,19 +515,32 @@ export interface ClaimedShopeeRefreshJob {
  * Postgres row-level locking means two concurrent claims can never both
  * win the same row: whichever UPDATE's WHERE clause matches first wins it,
  * the other affects zero rows for that id.
+ *
+ * Always resolves to a STRUCTURED result, never throws — a caller (the
+ * POST route) can therefore always return a clean, explained response
+ * instead of an unexplained 503, whether zero jobs were found because
+ * nothing is due, or because the underlying table doesn't exist yet.
  */
-export async function claimShopeeRefreshJobs(batchSize: number, now: Date = new Date()): Promise<ClaimedShopeeRefreshJob[]> {
+export async function claimShopeeRefreshJobs(batchSize: number, now: Date = new Date()): Promise<ClaimShopeeRefreshJobsResult> {
   const boundedBatchSize = Math.max(1, Math.min(batchSize, EXTENSION_CLAIM_MAX_BATCH));
+
+  if (schemaCircuitBreaker.isConfirmedMissing()) {
+    return unavailableClaimResult("FEATURE_SCHEMA_MISSING");
+  }
 
   try {
     const nowIso = now.toISOString();
 
     // Reap expired claims.
-    await supabaseAdmin
+    const reapResult = await supabaseAdmin
       .from("shopee_listing_refresh_state")
       .update({ queue_status: "pending", updated_at: nowIso })
       .eq("queue_status", "claimed")
       .lt("claim_expires_at", nowIso);
+
+    if (reapResult.error && schemaCircuitBreaker.observe(reapResult.error)) {
+      return unavailableClaimResult("FEATURE_SCHEMA_MISSING");
+    }
 
     const { data: candidateRows, error: candidateError } = await supabaseAdmin
       .from("shopee_listing_refresh_state")
@@ -494,10 +550,18 @@ export async function claimShopeeRefreshJobs(batchSize: number, now: Date = new 
       .order("next_refresh_at", { ascending: true })
       .limit(boundedBatchSize);
 
-    if (candidateError || !candidateRows || candidateRows.length === 0) {
-      if (candidateError) console.error("[shopee-refresh] claim candidate query failed:", candidateError.message);
+    if (candidateError) {
+      if (schemaCircuitBreaker.observe(candidateError)) {
+        return unavailableClaimResult("FEATURE_SCHEMA_MISSING");
+      }
 
-      return [];
+      console.error("[shopee-refresh] claim candidate query failed:", candidateError.message);
+
+      return { status: "ok", jobs: [] };
+    }
+
+    if (!candidateRows || candidateRows.length === 0) {
+      return { status: "ok", jobs: [] };
     }
 
     const candidateListingIds = (candidateRows as Array<{ listing_id: string }>).map((row) => row.listing_id);
@@ -513,7 +577,7 @@ export async function claimShopeeRefreshJobs(batchSize: number, now: Date = new 
     if (claimError || !claimedRows || claimedRows.length === 0) {
       if (claimError) console.error("[shopee-refresh] claim update failed:", claimError.message);
 
-      return [];
+      return { status: "ok", jobs: [] };
     }
 
     const claimedListingIds = (claimedRows as Array<{ listing_id: string; priority: string; refresh_reason: string }>).map((row) => row.listing_id);
@@ -533,7 +597,7 @@ export async function claimShopeeRefreshJobs(batchSize: number, now: Date = new 
       )
     );
 
-    return (claimedRows as Array<{ listing_id: string; priority: string; refresh_reason: string }>).map((row) => {
+    const jobs = (claimedRows as Array<{ listing_id: string; priority: string; refresh_reason: string }>).map((row) => {
       const detail = detailById.get(row.listing_id);
 
       return {
@@ -545,10 +609,16 @@ export async function claimShopeeRefreshJobs(batchSize: number, now: Date = new 
         lastObservedAt: detail?.last_seen_at ?? null,
       };
     });
+
+    return { status: "ok", jobs };
   } catch (error) {
+    if (schemaCircuitBreaker.observe(error)) {
+      return unavailableClaimResult("FEATURE_SCHEMA_MISSING");
+    }
+
     console.error("[shopee-refresh] claim pass threw:", error);
 
-    return [];
+    return { status: "ok", jobs: [] };
   }
 }
 
@@ -588,6 +658,10 @@ async function computeSingleListingDecision(listingId: string, now: Date): Promi
  * break the actual capture/pipeline it hooks into.
  */
 export async function completeShopeeRefreshJob(listingId: string, now: Date = new Date()): Promise<void> {
+  if (schemaCircuitBreaker.isConfirmedMissing()) {
+    return;
+  }
+
   try {
     const decision = await computeSingleListingDecision(listingId, now);
     const nowIso = now.toISOString();
@@ -606,9 +680,13 @@ export async function completeShopeeRefreshJob(listingId: string, now: Date = ne
       update.refresh_reason = decision.reason;
     }
 
-    await supabaseAdmin.from("shopee_listing_refresh_state").update(update).eq("listing_id", listingId);
+    const { error } = await supabaseAdmin.from("shopee_listing_refresh_state").update(update).eq("listing_id", listingId);
+
+    if (error) schemaCircuitBreaker.observe(error);
   } catch (error) {
-    console.error("[shopee-refresh] completion update threw:", error);
+    if (!schemaCircuitBreaker.observe(error)) {
+      console.error("[shopee-refresh] completion update threw:", error);
+    }
   }
 }
 
@@ -624,6 +702,10 @@ export type ShopeeRefreshFailureKind = "transient" | "user_action_required";
  * explicitly clear it (see resetShopeeRefreshUserAction).
  */
 export async function recordShopeeRefreshFailure(listingId: string, kind: ShopeeRefreshFailureKind, now: Date = new Date()): Promise<void> {
+  if (schemaCircuitBreaker.isConfirmedMissing()) {
+    return;
+  }
+
   try {
     const { data, error } = await supabaseAdmin
       .from("shopee_listing_refresh_state")
@@ -632,7 +714,9 @@ export async function recordShopeeRefreshFailure(listingId: string, kind: Shopee
       .maybeSingle();
 
     if (error) {
-      console.error("[shopee-refresh] failure lookup failed:", error.message);
+      if (!schemaCircuitBreaker.observe(error)) {
+        console.error("[shopee-refresh] failure lookup failed:", error.message);
+      }
 
       return;
     }
@@ -663,7 +747,9 @@ export async function recordShopeeRefreshFailure(listingId: string, kind: Shopee
       })
       .eq("listing_id", listingId);
   } catch (error) {
-    console.error("[shopee-refresh] failure update threw:", error);
+    if (!schemaCircuitBreaker.observe(error)) {
+      console.error("[shopee-refresh] failure update threw:", error);
+    }
   }
 }
 
@@ -725,7 +811,7 @@ export interface ShopeeRefreshStateSummary {
 export async function loadShopeeRefreshStatesByListingIds(listingIds: string[]): Promise<Map<string, ShopeeRefreshStateSummary>> {
   const result = new Map<string, ShopeeRefreshStateSummary>();
 
-  if (listingIds.length === 0) {
+  if (listingIds.length === 0 || schemaCircuitBreaker.isConfirmedMissing()) {
     return result;
   }
 
@@ -735,7 +821,13 @@ export async function loadShopeeRefreshStatesByListingIds(listingIds: string[]):
       .select("listing_id, queue_status, priority, next_refresh_at")
       .in("listing_id", listingIds);
 
-    if (error || !data) {
+    if (error) {
+      schemaCircuitBreaker.observe(error);
+
+      return result;
+    }
+
+    if (!data) {
       return result;
     }
 

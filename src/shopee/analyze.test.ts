@@ -8,6 +8,7 @@ const {
   upsertManualShopeeDeal,
   expireManualShopeeDeal,
   buildShopeeMarketJudgeMock,
+  autoQueueSocialCandidatesForActivatedDeals,
 } = vi.hoisted(() => ({
   persistNormalizedListingObservation: vi.fn(),
   loadMarketplaceIds: vi.fn(),
@@ -16,6 +17,7 @@ const {
   upsertManualShopeeDeal: vi.fn(),
   expireManualShopeeDeal: vi.fn(),
   buildShopeeMarketJudgeMock: vi.fn(),
+  autoQueueSocialCandidatesForActivatedDeals: vi.fn(),
 }));
 
 vi.mock("@/ingestion/observe-listing", () => ({ persistNormalizedListingObservation }));
@@ -26,6 +28,7 @@ vi.mock("./deal-write", () => ({
   upsertManualShopeeDeal,
   expireManualShopeeDeal,
 }));
+vi.mock("@/social/automation/queue-service", () => ({ autoQueueSocialCandidatesForActivatedDeals }));
 // analyze.ts's default judge (market-deal-judge.ts) transitively imports the
 // existing-data-provider, which imports the real supabaseAdmin singleton —
 // this throws at module-evaluation time without an env var these tests
@@ -85,6 +88,7 @@ beforeEach(() => {
   loadExistingShopeeDealSnapshot.mockResolvedValue(null);
   persistNormalizedListingObservation.mockResolvedValue({ ok: true, listingId: LISTING_ID, created: true, priceChanged: true });
   upsertManualShopeeDeal.mockResolvedValue({ dealId: DEAL_ID, alreadyExisted: false });
+  autoQueueSocialCandidatesForActivatedDeals.mockResolvedValue(undefined);
 });
 
 describe("analyzeShopeeAffiliateLink", () => {
@@ -107,6 +111,33 @@ describe("analyzeShopeeAffiliateLink", () => {
       expect.objectContaining({ listingId: LISTING_ID, currentPrice: 100, referencePrice: 150, evidenceType: "RETAILER_REFERENCE" }),
       null
     );
+  });
+
+  it("Daily Social Deal Desk (task section 5): a STRONG_DEAL automatically auto-queues social candidates — no manual Social intake required", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+
+    await analyzeShopeeAffiliateLink(AFFILIATE_URL, { fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)), judge });
+
+    expect(autoQueueSocialCandidatesForActivatedDeals).toHaveBeenCalledWith([
+      expect.objectContaining({ dealId: DEAL_ID, score: 85, currentPrice: 100, referencePrice: 150 }),
+    ]);
+  });
+
+  it("a failure in the automatic social queueing hook never fails Shopee deal qualification itself", async () => {
+    autoQueueSocialCandidatesForActivatedDeals.mockRejectedValue(new Error("social queue boom"));
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "STRONG_DEAL", score: 85, reason: "Meaningful discount." }) };
+
+    const result = await analyzeShopeeAffiliateLink(AFFILIATE_URL, { fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)), judge });
+
+    expect(result.status).toBe("STRONG_DEAL");
+  });
+
+  it("does NOT auto-queue social candidates for a WATCH (non-qualifying) verdict", async () => {
+    const judge = { evaluate: vi.fn().mockResolvedValue({ verdict: "WATCH", score: 40, reason: "Not strong enough." }) };
+
+    await analyzeShopeeAffiliateLink(AFFILIATE_URL, { fetcher: fetcherFor(CANONICAL_URL, jsonLdHtml(100, 150)), judge });
+
+    expect(autoQueueSocialCandidatesForActivatedDeals).not.toHaveBeenCalled();
   });
 
   // Category-assignment production fix (revised): Shopee capture has no

@@ -25,25 +25,36 @@ describe("claimShopeeRefreshQueueBatch (task: proves POST /api/admin/shopee/refr
     });
   });
 
-  it("returns the parsed jobs array on success", async () => {
+  it("returns {status:'ok', jobs} on success", async () => {
     const jobs = [{ queueId: "l1", listingId: "l1", productUrl: "https://shopee.com.my/x", priority: "P1", reason: "ACTIVE_DEAL", lastObservedAt: null }];
 
-    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: async () => ({ jobs }) });
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: async () => ({ status: "ok", jobs }) });
 
     const result = await claimShopeeRefreshQueueBatch(10);
 
-    expect(result).toEqual(jobs);
+    expect(result).toEqual({ status: "ok", jobs });
   });
 
-  it("returns an empty array on a non-ok response, never throws", async () => {
+  it("returns {status:'unavailable', reason} for a graceful-degradation response — never treated as a network failure", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: "unavailable", reason: "FEATURE_SCHEMA_MISSING", jobs: [] }),
+    });
+
+    const result = await claimShopeeRefreshQueueBatch(10);
+
+    expect(result).toEqual({ status: "unavailable", reason: "FEATURE_SCHEMA_MISSING" });
+  });
+
+  it("returns {status:'request_failed'} on a non-ok response, never throws", async () => {
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: false, json: async () => ({}) });
 
-    await expect(claimShopeeRefreshQueueBatch(10)).resolves.toEqual([]);
+    await expect(claimShopeeRefreshQueueBatch(10)).resolves.toEqual({ status: "request_failed" });
   });
 
-  it("returns an empty array when fetch itself throws", async () => {
+  it("returns {status:'request_failed'} when fetch itself throws", async () => {
     (global.fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("network down"));
 
-    await expect(claimShopeeRefreshQueueBatch(10)).resolves.toEqual([]);
+    await expect(claimShopeeRefreshQueueBatch(10)).resolves.toEqual({ status: "request_failed" });
   });
 });

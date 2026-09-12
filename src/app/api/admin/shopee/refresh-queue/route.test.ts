@@ -18,7 +18,7 @@ function makeRequest(query = ""): NextRequest {
 beforeEach(() => {
   vi.clearAllMocks();
   requireAdminMock.mockResolvedValue({ id: "admin-1" });
-  claimShopeeRefreshJobsMock.mockResolvedValue([]);
+  claimShopeeRefreshJobsMock.mockResolvedValue({ status: "ok", jobs: [] });
 });
 
 describe("POST /api/admin/shopee/refresh-queue (claims a batch — hardening: GET must never mutate)", () => {
@@ -52,21 +52,25 @@ describe("POST /api/admin/shopee/refresh-queue (claims a batch — hardening: GE
   });
 
   it("returns a bounded, minimal batch — no affiliate secrets, no internal AI fields", async () => {
-    claimShopeeRefreshJobsMock.mockResolvedValue([
-      {
-        listingId: "listing-1",
-        productUrl: "https://shopee.com.my/x",
-        productName: "Widget",
-        priority: "P1",
-        reason: "ACTIVE_DEAL",
-        lastObservedAt: "2026-09-01T00:00:00.000Z",
-      },
-    ]);
+    claimShopeeRefreshJobsMock.mockResolvedValue({
+      status: "ok",
+      jobs: [
+        {
+          listingId: "listing-1",
+          productUrl: "https://shopee.com.my/x",
+          productName: "Widget",
+          priority: "P1",
+          reason: "ACTIVE_DEAL",
+          lastObservedAt: "2026-09-01T00:00:00.000Z",
+        },
+      ],
+    });
 
     const response = await route.POST(makeRequest());
     const body = await response.json();
 
     expect(body).toEqual({
+      status: "ok",
       jobs: [
         {
           queueId: "listing-1",
@@ -91,11 +95,21 @@ describe("POST /api/admin/shopee/refresh-queue (claims a batch — hardening: GE
   });
 
   it("F: only returns jobs claimShopeeRefreshJobs actually reports as claimed — never fabricates or pads the batch", async () => {
-    claimShopeeRefreshJobsMock.mockResolvedValue([]); // e.g. every candidate lost the race to a concurrent claim
+    claimShopeeRefreshJobsMock.mockResolvedValue({ status: "ok", jobs: [] }); // e.g. every candidate lost the race to a concurrent claim
 
     const response = await route.POST(makeRequest("?batchSize=10"));
     const body = await response.json();
 
-    expect(body).toEqual({ jobs: [] });
+    expect(body).toEqual({ status: "ok", jobs: [] });
+  });
+
+  it("graceful degradation: a schema-missing claim result returns a structured 'unavailable' response, never an unexplained 5xx", async () => {
+    claimShopeeRefreshJobsMock.mockResolvedValue({ status: "unavailable", reason: "FEATURE_SCHEMA_MISSING", jobs: [] });
+
+    const response = await route.POST(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toEqual({ status: "unavailable", reason: "FEATURE_SCHEMA_MISSING", jobs: [] });
   });
 });

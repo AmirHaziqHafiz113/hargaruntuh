@@ -76,12 +76,12 @@ describe("autoQueueSocialCandidatesForActivatedDeals — generation source", () 
     );
   });
 
-  it("targets the configured default automated platforms (x, threads)", async () => {
+  it("targets the configured default automated platforms (x, threads, tiktok)", async () => {
     await autoQueueSocialCandidatesForActivatedDeals([DEAL], T0);
 
     const calledPlatforms = createSocialCandidatesForDealMock.mock.calls.map((call) => call[1].platforms[0]);
 
-    expect(calledPlatforms.sort()).toEqual(["threads", "x"]);
+    expect(calledPlatforms.sort()).toEqual(["threads", "tiktok", "x"]);
   });
 });
 

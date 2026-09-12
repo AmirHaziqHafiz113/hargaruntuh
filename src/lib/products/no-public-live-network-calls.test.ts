@@ -35,6 +35,11 @@ const FORBIDDEN_IMPORT_PATTERNS = [
   // page waits on this scheduler, and no read here can ever trigger or
   // depend on a Shopee refresh decision.
   /from ["']@\/shopee\/refresh-queue["']/,
+  // Daily Social Deal Desk (task Part 36: "the public website must not
+  // depend on Social Desk tables/data"): a public read must never import
+  // the Desk's own admin query/action/AI-caption modules.
+  /from ["']@\/lib\/admin\/social-desk\//,
+  /from ["']@\/social\/ai-caption["']/,
 ];
 
 describe("public product query modules never trigger identity resolution, AI, or live network fetches", () => {

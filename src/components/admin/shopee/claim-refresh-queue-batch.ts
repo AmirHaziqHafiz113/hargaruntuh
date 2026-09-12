@@ -13,6 +13,13 @@
  * "Start Refresh Queue" (see shopee-refresh-queue-controller.ts's `start`),
  * never on page load or on a timer (task section 14: "no every-second
  * Admin polling").
+ *
+ * Graceful degradation (task: "CHEAPSKIT PRODUCTION STABILITY HARDENING"
+ * Part 2): the route can answer 200 with `status: "unavailable"` (e.g. the
+ * refresh-queue table doesn't exist yet) — this is reported to the caller
+ * as its own outcome, distinct from "nothing due right now" and from an
+ * actual HTTP-level failure, so the Auto Refresh worker can show a clear
+ * message and pause itself instead of silently doing nothing forever.
  */
 
 export interface ClaimedRefreshQueueJob {
@@ -24,7 +31,12 @@ export interface ClaimedRefreshQueueJob {
   lastObservedAt: string | null;
 }
 
-export async function claimShopeeRefreshQueueBatch(batchSize: number): Promise<ClaimedRefreshQueueJob[]> {
+export type ClaimShopeeRefreshQueueBatchResult =
+  | { status: "ok"; jobs: ClaimedRefreshQueueJob[] }
+  | { status: "unavailable"; reason?: string }
+  | { status: "request_failed" };
+
+export async function claimShopeeRefreshQueueBatch(batchSize: number): Promise<ClaimShopeeRefreshQueueBatchResult> {
   try {
     const response = await fetch(`/api/admin/shopee/refresh-queue?batchSize=${encodeURIComponent(String(batchSize))}`, {
       method: "POST",
@@ -33,15 +45,19 @@ export async function claimShopeeRefreshQueueBatch(batchSize: number): Promise<C
     });
 
     if (!response.ok) {
-      return [];
+      return { status: "request_failed" };
     }
 
-    const body = (await response.json()) as { jobs?: ClaimedRefreshQueueJob[] };
+    const body = (await response.json()) as { status?: string; reason?: string; jobs?: ClaimedRefreshQueueJob[] };
 
-    return Array.isArray(body.jobs) ? body.jobs : [];
+    if (body.status === "unavailable") {
+      return { status: "unavailable", reason: body.reason };
+    }
+
+    return { status: "ok", jobs: Array.isArray(body.jobs) ? body.jobs : [] };
   } catch (error) {
     console.error("[admin-shopee-refresh-queue] claim batch fetch threw:", error);
 
-    return [];
+    return { status: "request_failed" };
   }
 }

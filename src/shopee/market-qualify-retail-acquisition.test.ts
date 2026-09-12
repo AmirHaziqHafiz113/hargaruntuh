@@ -46,7 +46,7 @@ describe("Malaysia Retail Acquisition Engine — end to end via qualifyShopeeDea
           ],
         }),
       },
-      matchCandidate: async () => ({ accepted: true, identityConfidence: "HIGH", reason: "test" }),
+      matchCandidate: async () => ({ accepted: true, identityConfidence: "HIGH", aiOutcome: "NOT_USED", reason: "test" }),
     }).fetchObservations;
 
     const qualification = await qualifyShopeeDealAgainstMarket(
@@ -78,7 +78,7 @@ describe("Malaysia Retail Acquisition Engine — end to end via qualifyShopeeDea
           ],
         }),
       },
-      matchCandidate: async () => ({ accepted: true, identityConfidence: "HIGH", reason: "test" }),
+      matchCandidate: async () => ({ accepted: true, identityConfidence: "HIGH", aiOutcome: "NOT_USED", reason: "test" }),
     }).fetchObservations;
 
     const qualification = await qualifyShopeeDealAgainstMarket(

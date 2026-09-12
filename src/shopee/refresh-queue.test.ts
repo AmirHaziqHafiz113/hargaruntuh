@@ -406,9 +406,9 @@ describe("claimShopeeRefreshJobs", () => {
       return chain({ data: [], error: null });
     });
 
-    const jobs = await claimShopeeRefreshJobs(10, NOW);
+    const result = await claimShopeeRefreshJobs(10, NOW);
 
-    expect(jobs).toEqual([]);
+    expect(result).toEqual({ status: "ok", jobs: [] });
   });
 
   it("L: an expired claim is reaped back to 'pending' before candidates are selected, so it becomes claimable again", async () => {

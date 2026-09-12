@@ -12,6 +12,8 @@ import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
 import { AdminPagination } from "@/components/admin/ui/AdminPagination";
 import { parseAdminSocialFilters } from "@/lib/admin/social/filters";
 import { getAdminSocialPostsPage, getAdminSocialSummary } from "@/lib/admin/social/queries";
+import { loadSocialDeskTodayView } from "@/lib/admin/social-desk/today-queries";
+import { SocialDeskPanel } from "@/components/admin/social-desk/SocialDeskPanel";
 import { isSocialTokenEncryptionConfigured } from "@/security/crypto/config";
 import { isXAppConfigured } from "@/social/providers/x/oauth/config";
 import { getXConnectionSummary } from "@/social/providers/x/oauth/connection-status";
@@ -59,10 +61,11 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
   const rawSearchParams = await props.searchParams;
   const filters = parseAdminSocialFilters(rawSearchParams);
 
-  const [summaryResult, result, xConnectionSummary] = await Promise.all([
+  const [summaryResult, result, xConnectionSummary, socialDeskView] = await Promise.all([
     getAdminSocialSummary(),
     getAdminSocialPostsPage(filters),
     getXConnectionSummary(),
+    loadSocialDeskTodayView(),
   ]);
 
   const summary = summaryResult.status === "ok" ? summaryResult.summary : null;
@@ -84,66 +87,80 @@ export default async function AdminSocialPage(props: PageProps<"/admin/social">)
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        title="Social Posts"
-        description="Deal → social candidate → admin review → approve/schedule queue. No external publishing happens here."
-        actions={
-          <div className="flex flex-wrap items-start gap-3">
-            <GenerateSocialQueueButton />
-            <CreateManualSocialPostButton />
-          </div>
-        }
+        title="Social"
+        description="Pick today's best deals, get ready-made platform copy, copy the image/caption/link, post manually, and mark it done — one deal at a time."
       />
 
-      <MetricCardGroup
-        title="Summary"
-        metrics={[
-          { label: "Pending Review", metric: summary ? { status: "ok", value: summary.pendingReview } : { status: "error" } },
-          { label: "Approved", metric: summary ? { status: "ok", value: summary.approved } : { status: "error" } },
-          { label: "Scheduled", metric: summary ? { status: "ok", value: summary.scheduled } : { status: "error" } },
-          { label: "Published", metric: summary ? { status: "ok", value: summary.published } : { status: "error" } },
-          { label: "Failed", metric: summary ? { status: "ok", value: summary.failed } : { status: "error" } },
-        ]}
-      />
+      <SocialDeskPanel view={socialDeskView} />
 
-      {connectOutcome ? <AdminAlert tone={connectOutcome.tone}>{connectOutcome.message}</AdminAlert> : null}
-
-      <SocialProviderReadinessCard
-        readiness={providerReadiness}
-        xConnection={xConnectionSummary}
-        xReadyToConnect={xReadyToConnect}
-      />
-
-      <AdminSocialFilterForm filters={filters} />
-
-      {result.status === "error" ? (
-        <AdminEmptyState tone="error" message="Social posts are unavailable right now." />
-      ) : result.posts.length === 0 ? (
-        <AdminEmptyState
-          tone={hasActiveFilters ? "empty-filtered" : "empty"}
-          message={
-            hasActiveFilters
-              ? "No social posts match these filters."
-              : "No social posts have been created yet."
-          }
-          clearFiltersHref="/admin/social"
-        />
-      ) : (
-        <>
-          <p className="text-sm text-ink-500 tabular-nums">
-            Showing {(result.page - 1) * result.pageSize + 1}–
-            {Math.min(result.page * result.pageSize, result.total)} of {result.total} posts
-          </p>
-
-          <AdminSocialTable posts={result.posts} />
-
-          <AdminPagination
-            page={result.page}
-            totalPages={result.totalPages}
-            searchParams={rawSearchParams}
-            basePath="/admin/social"
+      <details className="rounded-xl border border-line bg-surface">
+        <summary className="cursor-pointer select-none px-5 py-3 text-sm font-semibold text-ink-700 hover:text-ink-900">
+          Advanced — campaign review queue &amp; manual post composer
+        </summary>
+        <div className="space-y-6 border-t border-line p-5">
+          <AdminPageHeader
+            title="Social Posts"
+            description="Deal → social candidate → admin review → approve/schedule queue. No external publishing happens here."
+            actions={
+              <div className="flex flex-wrap items-start gap-3">
+                <GenerateSocialQueueButton />
+                <CreateManualSocialPostButton />
+              </div>
+            }
           />
-        </>
-      )}
+
+          <MetricCardGroup
+            title="Summary"
+            metrics={[
+              { label: "Pending Review", metric: summary ? { status: "ok", value: summary.pendingReview } : { status: "error" } },
+              { label: "Approved", metric: summary ? { status: "ok", value: summary.approved } : { status: "error" } },
+              { label: "Scheduled", metric: summary ? { status: "ok", value: summary.scheduled } : { status: "error" } },
+              { label: "Published", metric: summary ? { status: "ok", value: summary.published } : { status: "error" } },
+              { label: "Failed", metric: summary ? { status: "ok", value: summary.failed } : { status: "error" } },
+            ]}
+          />
+
+          {connectOutcome ? <AdminAlert tone={connectOutcome.tone}>{connectOutcome.message}</AdminAlert> : null}
+
+          <SocialProviderReadinessCard
+            readiness={providerReadiness}
+            xConnection={xConnectionSummary}
+            xReadyToConnect={xReadyToConnect}
+          />
+
+          <AdminSocialFilterForm filters={filters} />
+
+          {result.status === "error" ? (
+            <AdminEmptyState tone="error" message="Social posts are unavailable right now." />
+          ) : result.posts.length === 0 ? (
+            <AdminEmptyState
+              tone={hasActiveFilters ? "empty-filtered" : "empty"}
+              message={
+                hasActiveFilters
+                  ? "No social posts match these filters."
+                  : "No social posts have been created yet."
+              }
+              clearFiltersHref="/admin/social"
+            />
+          ) : (
+            <>
+              <p className="text-sm text-ink-500 tabular-nums">
+                Showing {(result.page - 1) * result.pageSize + 1}–
+                {Math.min(result.page * result.pageSize, result.total)} of {result.total} posts
+              </p>
+
+              <AdminSocialTable posts={result.posts} />
+
+              <AdminPagination
+                page={result.page}
+                totalPages={result.totalPages}
+                searchParams={rawSearchParams}
+                basePath="/admin/social"
+              />
+            </>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

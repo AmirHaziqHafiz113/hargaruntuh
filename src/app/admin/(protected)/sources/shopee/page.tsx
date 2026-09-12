@@ -36,7 +36,21 @@ export const metadata: Metadata = {
 export default async function AdminShopeeSourcePage() {
   await requireAdmin();
 
-  const [freshnessSummary, refreshQueueView] = await Promise.all([summarizeShopeeDealFreshness(), loadShopeeRefreshQueueView()]);
+  // Failure isolation (task: "CHEAPSKIT PRODUCTION STABILITY HARDENING"
+  // Part 3/18) — loadShopeeRefreshQueueView already never throws (see its
+  // own doc), but summarizeShopeeDealFreshness is a SEPARATE query this
+  // page also depends on; a `.catch()` here keeps the primary bulk-intake
+  // workflow (ShopeeQueuePanel, ShopeeIntakeForm) rendering even if the
+  // freshness summary's own query fails for an unrelated reason — one
+  // optional section's failure must never take down this whole page.
+  const [freshnessSummary, refreshQueueView] = await Promise.all([
+    summarizeShopeeDealFreshness().catch((error) => {
+      console.error("[admin-shopee] summarizeShopeeDealFreshness threw unexpectedly:", error);
+
+      return { fresh: 0, due: 0, overdue: 0, deals: [] };
+    }),
+    loadShopeeRefreshQueueView(),
+  ]);
 
   return (
     <div className="max-w-4xl space-y-6">

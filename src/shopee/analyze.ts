@@ -52,6 +52,7 @@ import { classifyProductTitleCategory } from "@/ingestion/category-resolver";
 import { persistNormalizedListingObservation } from "@/ingestion/observe-listing";
 import { loadMarketplaceIds } from "@/ingestion/repository";
 import { DEFAULT_VARIANT_ID, type NormalizedListing } from "@/ingestion/types";
+import { autoQueueSocialCandidatesForActivatedDeals } from "@/social/automation/queue-service";
 import { passesCheapDealFilter, type DealFilterRejectionReason } from "@/watcher/deal-filter";
 import type { DealJudge, DealJudgeInput, DealJudgeVerdict } from "@/watcher/types";
 
@@ -564,6 +565,31 @@ export async function runShopeeDealPipeline(
       },
       existingDeal
     );
+
+    // Daily Social Deal Desk (task: "BUILD: CHEAPSKIT DAILY SOCIAL DEAL
+    // DESK" section 5) — the exact same auto-queue hook
+    // src/deals/verify-website-candidate.ts's promoteWithSocial() already
+    // uses for the website pipeline, applied here for Shopee. Best-effort:
+    // a social-queueing failure must never fail Shopee deal qualification
+    // itself. The existing sale-event eligibility check
+    // (src/social/sale-event.ts, called from inside this same function)
+    // is what actually decides whether this represents a genuinely NEW
+    // social event today — a recheck with no meaningful price/deal change
+    // is filtered out there, never here.
+    try {
+      await autoQueueSocialCandidatesForActivatedDeals([
+        {
+          dealId: upserted.dealId,
+          score: verdict.score,
+          discountPercent,
+          savingsAmount,
+          currentPrice,
+          referencePrice,
+        },
+      ]);
+    } catch (error) {
+      console.error("[shopee] automatic social queueing threw unexpectedly:", error);
+    }
 
     return {
       status: "STRONG_DEAL",

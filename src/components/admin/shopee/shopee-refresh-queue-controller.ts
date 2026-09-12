@@ -1,7 +1,9 @@
 /**
- * Sequential Shopee Refresh Queue runner (task: "FINALIZE SHOPEE REFRESH
- * AUTOMATION", sections 2-7/12). A plain, framework-free controller — the
- * SAME architecture as shopee-queue-controller.ts (own closure state,
+ * Sequential Shopee Refresh Queue runner + Auto Refresh worker (task:
+ * "FINALIZE SHOPEE REFRESH AUTOMATION" sections 2-7/12, extended by
+ * "CHEAPSKIT PRODUCTION STABILITY HARDENING" Parts 8-11 into the browser
+ * Auto Refresh model). A plain, framework-free controller — the SAME
+ * architecture as shopee-queue-controller.ts (own closure state,
  * synchronous notify, no React ref/effect-sync gap) — deliberately a
  * SEPARATE module from that one rather than a change to it, per this
  * task's explicit "do not redesign the existing queue/policy system" and
@@ -9,8 +11,9 @@
  *
  * What this file does NOT do: parse Shopee pages (content/shopee-capture.js
  * remains the only parser), decide priority/cadence (src/config/
- * shopee-refresh-policy.ts remains the only policy), or persist anything
- * about a successful capture (runShopeeDealPipeline's own
+ * shopee-refresh-policy.ts remains the only policy), scrape Shopee from the
+ * server (every capture still runs inside the admin's own browser tab), or
+ * persist anything about a successful capture (runShopeeDealPipeline's own
  * completeShopeeRefreshJob hook — src/shopee/analyze.ts — already does that
  * automatically the moment analyzeLink/analyzeCaptured below persists a
  * fresh observation; this controller never calls a "complete" action
@@ -18,19 +21,44 @@
  * URL through the EXISTING resolve -> (browser capture) -> analyze
  * pipeline one at a time, and reports a FAILURE back to the server when an
  * item never reaches a successful observation.
+ *
+ * Auto Refresh (task Part 8-10): when enabled, this controller schedules
+ * its OWN next batch after each one finishes — a busy batch (something was
+ * claimed) waits AUTO_BUSY_DELAY_MS before checking again; an empty batch
+ * (nothing due) waits the much longer AUTO_IDLE_DELAY_MS. Never polls every
+ * second. `scheduleNextAutoTick` is injectable (defaults to
+ * `setTimeout`/`clearTimeout`) purely so tests can drive it deterministically
+ * without real wall-clock waits.
  */
 
 import { runBrowserCapture, type ShopeeCaptureBridge } from "./shopee-queue-controller";
 import { classifyAnalysisResult, classifyCaptureFailure, extractIdentity, needsBrowserCapture } from "./shopee-queue-controller";
 import { extractCapturedResult } from "./select-display-result";
 import type { CapturedShopeeFacts } from "./useShopeeCapture";
-import type { ClaimedRefreshQueueJob } from "./claim-refresh-queue-batch";
+import type { ClaimShopeeRefreshQueueBatchResult } from "./claim-refresh-queue-batch";
 import type { ShopeeIntakeActionState } from "@/lib/admin/shopee/types";
 import type { ShopeeRefreshFailureKind } from "@/shopee/refresh-queue";
 
 export const DEFAULT_REFRESH_BATCH_SIZE = 10;
+/** Auto Refresh's own batch size (task Part 10: "Auto batch size: 5") — deliberately smaller than a manual Start (10), so one auto tick never ties up the extension for too long before re-checking readiness/pause state. */
+export const AUTO_REFRESH_BATCH_SIZE = 5;
+/** Task Part 10: "After busy batch: wait 5-15 seconds." Midpoint, deterministic — this is a background cadence choice, not a value that needs jitter to be correct. */
+export const AUTO_BUSY_DELAY_MS = 10_000;
+/** Task Part 10: "When idle: check approximately every 5 minutes." */
+export const AUTO_IDLE_DELAY_MS = 5 * 60 * 1000;
+/** Task Part 23-P: "repeated Auto worker API failure does not hammer server" — after this many CONSECUTIVE claim-request failures, Auto Refresh disables itself rather than retrying forever on the same short cadence. */
+export const MAX_CONSECUTIVE_CLAIM_FAILURES = 3;
 
-export type ShopeeRefreshJobStatus = "PENDING" | "RESOLVING" | "CAPTURING" | "ANALYZING" | "DONE" | "FAILED" | "LOGIN_REQUIRED";
+export type ShopeeRefreshJobStatus =
+  | "PENDING"
+  | "RESOLVING"
+  | "CAPTURING"
+  | "ANALYZING"
+  | "SUBMITTING"
+  | "UPDATING_LISTING"
+  | "DONE"
+  | "FAILED"
+  | "LOGIN_REQUIRED";
 
 export interface ShopeeRefreshJob {
   queueId: string;
@@ -54,6 +82,9 @@ export function selectNextRefreshJob(jobs: ShopeeRefreshJob[], paused: boolean):
 
 export type ShopeeRefreshExtensionStatus = "unknown" | "checking" | "READY" | "NOT_CONNECTED";
 
+/** Task Part 11: distinguishes WHY Auto Refresh stopped itself — never a silent, unexplained halt. */
+export type ShopeeAutoPauseReason = "LOGIN_REQUIRED" | "REPEATED_FAILURES" | "SCHEMA_UNAVAILABLE" | null;
+
 export interface ShopeeRefreshRunnerState {
   jobs: ShopeeRefreshJob[];
   /**
@@ -69,6 +100,14 @@ export interface ShopeeRefreshRunnerState {
   paused: boolean;
   currentJobId: string | null;
   extensionStatus: ShopeeRefreshExtensionStatus;
+  /** Task Part 9: "Persist Auto Refresh preference." Whether the auto-tick loop is currently armed. */
+  autoEnabled: boolean;
+  /** Non-null only while Auto Refresh has stopped ITSELF (never a manual pause) — task Part 11. */
+  autoPauseReason: ShopeeAutoPauseReason;
+  consecutiveClaimFailures: number;
+  todayCompleted: number;
+  todayFailed: number;
+  todayNeedsAction: number;
 }
 
 const INITIAL_STATE: ShopeeRefreshRunnerState = {
@@ -78,15 +117,29 @@ const INITIAL_STATE: ShopeeRefreshRunnerState = {
   paused: false,
   currentJobId: null,
   extensionStatus: "unknown",
+  autoEnabled: false,
+  autoPauseReason: null,
+  consecutiveClaimFailures: 0,
+  todayCompleted: 0,
+  todayFailed: 0,
+  todayNeedsAction: 0,
 };
 
 export interface ShopeeRefreshRunnerDeps {
-  claimBatch: (batchSize: number) => Promise<ClaimedRefreshQueueJob[]>;
+  claimBatch: (batchSize: number) => Promise<ClaimShopeeRefreshQueueBatchResult>;
   analyzeLink: (affiliateUrl: string) => Promise<ShopeeIntakeActionState>;
   analyzeCaptured: (affiliateUrl: string, facts: CapturedShopeeFacts) => Promise<ShopeeIntakeActionState>;
   checkExtensionReady: () => Promise<boolean>;
   recordFailure: (listingId: string, kind: ShopeeRefreshFailureKind) => Promise<void>;
   notifyQueueComplete?: () => void;
+  /** Injectable for tests — defaults to real timers. Auto Refresh's own scheduling, never per-second polling (task Part 10/14). */
+  scheduleDelay?: (ms: number, callback: () => void) => () => void;
+}
+
+function defaultScheduleDelay(ms: number, callback: () => void): () => void {
+  const handle = setTimeout(callback, ms);
+
+  return () => clearTimeout(handle);
 }
 
 export interface ShopeeRefreshRunnerController {
@@ -95,8 +148,12 @@ export interface ShopeeRefreshRunnerController {
   setCaptureBridge: (bridge: ShopeeCaptureBridge) => void;
   /** Claims up to `batchSize` jobs and immediately starts processing them sequentially (task section 3: "the user starts the batch once"). */
   start: (batchSize?: number) => Promise<void>;
-  /** "Stop After Current Item" (task section 12) — the in-flight job finishes; no new job is started after it. */
+  /** "Stop After Current Item" (task section 12) — the in-flight job finishes; no new job is started after it. Also disables Auto Refresh (no next tick is scheduled). */
   stopAfterCurrent: () => void;
+  /** Task Part 9: turns the Auto Refresh loop on and immediately kicks off its first tick (subject to the same claiming/processing double-click guard as a manual start()). */
+  enableAutoRefresh: () => void;
+  /** Task Part 9: "Pause Auto Refresh" — stops scheduling further auto ticks; an in-flight batch still finishes normally. */
+  disableAutoRefresh: () => void;
   reset: () => void;
 }
 
@@ -105,6 +162,8 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
   const listeners = new Set<() => void>();
   let running = false;
   let captureBridge: ShopeeCaptureBridge | null = null;
+  const scheduleDelay = deps.scheduleDelay ?? defaultScheduleDelay;
+  let cancelAutoTick: (() => void) | null = null;
 
   function setState(patch: Partial<ShopeeRefreshRunnerState>): void {
     state = { ...state, ...patch };
@@ -118,9 +177,23 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
     setState({ jobs: state.jobs.map((job) => (job.queueId === queueId ? { ...job, ...patch } : job)) });
   }
 
+  function stopAutoTimer(): void {
+    if (cancelAutoTick) {
+      cancelAutoTick();
+      cancelAutoTick = null;
+    }
+  }
+
+  /** Task Part 11: a Shopee login/verification wall pauses Auto Refresh GLOBALLY, not just the one item — no retry storm against a session that needs a human. */
+  function pauseAutoDueTo(reason: Exclude<ShopeeAutoPauseReason, null>): void {
+    stopAutoTimer();
+    setState({ autoEnabled: false, autoPauseReason: reason });
+  }
+
   async function processOneJob(job: ShopeeRefreshJob): Promise<void> {
     if (!job.productUrl) {
       updateJob(job.queueId, { status: "FAILED", error: "This listing has no stored product URL." });
+      setState({ todayFailed: state.todayFailed + 1 });
       await deps.recordFailure(job.listingId, "transient");
 
       return;
@@ -137,6 +210,7 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
 
     if (actionState.status !== "result") {
       updateJob(job.queueId, { status: "FAILED", error: actionState.status === "error" ? actionState.message : "No result returned." });
+      setState({ todayFailed: state.todayFailed + 1 });
       await deps.recordFailure(job.listingId, "transient");
 
       return;
@@ -162,29 +236,38 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
 
         // task section 6: STOP automatic processing for this item on a
         // login/CAPTCHA/verification wall — never bypassed, never
-        // retried by this runner. The rest of the batch is unaffected
-        // (runLoop below simply moves on to the next job).
+        // retried by this runner. Task Part 11: this also pauses Auto
+        // Refresh globally — the rest of THIS batch still finishes (a
+        // manual Start's remaining items aren't abandoned), but no further
+        // auto tick is scheduled until an admin explicitly resumes.
         if (classification.status === "LOGIN_REQUIRED") {
           updateJob(job.queueId, { status: "LOGIN_REQUIRED", error: classification.error });
+          setState({ todayNeedsAction: state.todayNeedsAction + 1 });
           await deps.recordFailure(job.listingId, "user_action_required");
+
+          if (state.autoEnabled) {
+            pauseAutoDueTo("LOGIN_REQUIRED");
+          }
 
           return;
         }
 
         updateJob(job.queueId, { status: "FAILED", error: classification.error });
+        setState({ todayFailed: state.todayFailed + 1 });
         await deps.recordFailure(job.listingId, "transient");
 
         return;
       }
 
-      updateJob(job.queueId, { status: "ANALYZING", title: captured.facts.title });
+      updateJob(job.queueId, { status: "SUBMITTING", title: captured.facts.title });
       finalState = await deps.analyzeCaptured(job.productUrl, captured.facts);
     } else {
-      updateJob(job.queueId, { status: "ANALYZING" });
+      updateJob(job.queueId, { status: "SUBMITTING" });
     }
 
     if (finalState.status === "error") {
       updateJob(job.queueId, { status: "FAILED", error: finalState.message });
+      setState({ todayFailed: state.todayFailed + 1 });
       await deps.recordFailure(job.listingId, "transient");
 
       return;
@@ -194,6 +277,7 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
 
     if (!result) {
       updateJob(job.queueId, { status: "FAILED", error: "No result returned." });
+      setState({ todayFailed: state.todayFailed + 1 });
       await deps.recordFailure(job.listingId, "transient");
 
       return;
@@ -204,6 +288,7 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
 
     if (classification.status === "TRANSIENT" || classification.status === "FAILED") {
       updateJob(job.queueId, { status: "FAILED", error: classification.error, title: identity.title });
+      setState({ todayFailed: state.todayFailed + 1 });
       await deps.recordFailure(job.listingId, "transient");
 
       return;
@@ -213,8 +298,11 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
     // just persisted through the existing pipeline, which already
     // completed this listing's refresh job automatically server-side
     // (completeShopeeRefreshJob, called from inside runShopeeDealPipeline
-    // — see this file's own top-of-file doc). Nothing left to call here.
-    updateJob(job.queueId, { status: "DONE", title: identity.title });
+    // — see this file's own top-of-file doc). Nothing left to call here
+    // beyond reflecting it as UPDATING_LISTING -> DONE.
+    updateJob(job.queueId, { status: "UPDATING_LISTING", title: identity.title });
+    updateJob(job.queueId, { status: "DONE" });
+    setState({ todayCompleted: state.todayCompleted + 1 });
   }
 
   async function runLoop(): Promise<void> {
@@ -276,21 +364,52 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
       // the extension being present and connected) — mirrors
       // shopee-queue-controller.ts's processLinks' identical guard.
       setState({ claiming: false, extensionStatus: "NOT_CONNECTED" });
+      scheduleNextAutoTickIfEnabled(false);
 
       return;
     }
 
-    const claimed = await deps.claimBatch(batchSize);
+    const result = await deps.claimBatch(batchSize);
 
     setState({ claiming: false });
 
-    if (claimed.length === 0) {
-      setState({ extensionStatus: "READY" });
+    if (result.status !== "ok") {
+      // Graceful degradation (task Part 2/18): a schema-unavailable or
+      // request-failed claim NEVER crashes this panel — it's reported as
+      // a state the UI can render, and Auto Refresh backs off instead of
+      // hammering a broken endpoint (task Part 23-P).
+      if (result.status === "unavailable") {
+        pauseAutoDueTo("SCHEMA_UNAVAILABLE");
+        setState({ extensionStatus: "READY" });
+
+        return;
+      }
+
+      const failures = state.consecutiveClaimFailures + 1;
+
+      setState({ extensionStatus: "READY", consecutiveClaimFailures: failures });
+
+      if (failures >= MAX_CONSECUTIVE_CLAIM_FAILURES) {
+        pauseAutoDueTo("REPEATED_FAILURES");
+
+        return;
+      }
+
+      scheduleNextAutoTickIfEnabled(false);
 
       return;
     }
 
-    const jobs: ShopeeRefreshJob[] = claimed.map((job) => ({
+    setState({ consecutiveClaimFailures: 0 });
+
+    if (result.jobs.length === 0) {
+      setState({ extensionStatus: "READY" });
+      scheduleNextAutoTickIfEnabled(false);
+
+      return;
+    }
+
+    const jobs: ShopeeRefreshJob[] = result.jobs.map((job) => ({
       queueId: job.queueId,
       listingId: job.listingId,
       productUrl: job.productUrl,
@@ -300,14 +419,52 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
     }));
 
     setState({ extensionStatus: "READY", jobs: [...state.jobs, ...jobs], paused: false });
-    void runLoop();
+    // Fire-and-forget (matches shopee-queue-controller.ts's own
+    // processLinks): start() itself returns as soon as the batch is
+    // claimed and queued — callers that need to know when processing
+    // finishes already observe `state.processing` via subscribe(), same
+    // as every other caller of this controller. The next Auto Refresh
+    // tick is scheduled once this run genuinely finishes, not before.
+    void runLoop().then(() => scheduleNextAutoTickIfEnabled(true));
+  }
+
+  /** Schedules the next Auto Refresh tick — busy delay if this pass found work, idle delay otherwise. A no-op if Auto Refresh isn't enabled or has since been paused. */
+  function scheduleNextAutoTickIfEnabled(wasBusy: boolean): void {
+    if (!state.autoEnabled) {
+      return;
+    }
+
+    stopAutoTimer();
+
+    const delayMs = wasBusy ? AUTO_BUSY_DELAY_MS : AUTO_IDLE_DELAY_MS;
+
+    cancelAutoTick = scheduleDelay(delayMs, () => {
+      cancelAutoTick = null;
+      void start(AUTO_REFRESH_BATCH_SIZE);
+    });
+  }
+
+  function enableAutoRefresh(): void {
+    if (state.autoEnabled) {
+      return;
+    }
+
+    setState({ autoEnabled: true, autoPauseReason: null, consecutiveClaimFailures: 0 });
+    void start(AUTO_REFRESH_BATCH_SIZE);
+  }
+
+  function disableAutoRefresh(): void {
+    stopAutoTimer();
+    setState({ autoEnabled: false, autoPauseReason: null });
   }
 
   function stopAfterCurrent(): void {
-    setState({ paused: true });
+    stopAutoTimer();
+    setState({ paused: true, autoEnabled: false });
   }
 
   function reset(): void {
+    stopAutoTimer();
     state = INITIAL_STATE;
     deps.notifyQueueComplete?.();
 
@@ -330,6 +487,8 @@ export function createShopeeRefreshRunnerController(deps: ShopeeRefreshRunnerDep
     },
     start,
     stopAfterCurrent,
+    enableAutoRefresh,
+    disableAutoRefresh,
     reset,
   };
 }

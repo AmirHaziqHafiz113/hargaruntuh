@@ -176,11 +176,12 @@ describe("end-to-end: due -> enqueued -> claimed -> completed (task section 11)"
     // page and runs it through the existing analyze/persist pipeline —
     // that boundary is covered by shopee-refresh-queue-controller.test.ts
     // (D/E) and src/shopee/analyze.test.ts, not re-simulated here.
-    const claimed = await claimShopeeRefreshJobs(10, now);
+    const claimResult = await claimShopeeRefreshJobs(10, now);
 
-    expect(claimed).toHaveLength(1);
-    expect(claimed[0].listingId).toBe(LISTING_ID);
-    expect(claimed[0].productUrl).toBe("https://shopee.com.my/product-e2e");
+    expect(claimResult.status).toBe("ok");
+    expect(claimResult.jobs).toHaveLength(1);
+    expect(claimResult.jobs[0].listingId).toBe(LISTING_ID);
+    expect(claimResult.jobs[0].productUrl).toBe("https://shopee.com.my/product-e2e");
     expect(fakeTable.rows.get(LISTING_ID)?.queue_status).toBe("claimed");
 
     // 3. The pipeline's own persistence succeeds -> runShopeeDealPipeline's

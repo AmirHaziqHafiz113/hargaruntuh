@@ -19,6 +19,10 @@ function claimedJob(overrides: Partial<ClaimedRefreshQueueJob> = {}): ClaimedRef
   };
 }
 
+function claimOk(jobs: ClaimedRefreshQueueJob[]) {
+  return { status: "ok" as const, jobs };
+}
+
 function strongDealResult(overrides: Record<string, unknown> = {}) {
   return {
     status: "result" as const,
@@ -37,7 +41,7 @@ function needsCaptureResult(overrides: Record<string, unknown> = {}) {
 
 function makeDeps(overrides: Partial<ShopeeRefreshRunnerDeps> = {}): ShopeeRefreshRunnerDeps {
   return {
-    claimBatch: vi.fn().mockResolvedValue([claimedJob()]),
+    claimBatch: vi.fn().mockResolvedValue(claimOk([claimedJob()])),
     analyzeLink: vi.fn().mockResolvedValue(strongDealResult()),
     analyzeCaptured: vi.fn().mockResolvedValue(strongDealResult()),
     checkExtensionReady: vi.fn().mockResolvedValue(true),
@@ -165,7 +169,7 @@ describe("createShopeeRefreshRunnerController", () => {
   });
 
   it("B: one start() call processes every job in the claimed batch", async () => {
-    const deps = makeDeps({ claimBatch: vi.fn().mockResolvedValue([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })]) });
+    const deps = makeDeps({ claimBatch: vi.fn().mockResolvedValue(claimOk([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })])) });
     const controller = createShopeeRefreshRunnerController(deps);
 
     controller.setCaptureBridge({ state: IDLE_CAPTURE_STATE, startCapture: vi.fn() });
@@ -194,7 +198,7 @@ describe("createShopeeRefreshRunnerController", () => {
     });
 
     const deps = makeDeps({
-      claimBatch: vi.fn().mockResolvedValue([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })]),
+      claimBatch: vi.fn().mockResolvedValue(claimOk([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })])),
       analyzeLink,
     });
     const controller = createShopeeRefreshRunnerController(deps);
@@ -210,7 +214,7 @@ describe("createShopeeRefreshRunnerController", () => {
 
   it("D/E: a successful browser capture completes the job whose captureId it belongs to, never a different queued item", async () => {
     const deps = makeDeps({
-      claimBatch: vi.fn().mockResolvedValue([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })]),
+      claimBatch: vi.fn().mockResolvedValue(claimOk([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })])),
       analyzeLink: vi.fn().mockResolvedValue(needsCaptureResult()),
       analyzeCaptured: vi.fn().mockImplementation((url: string) => Promise.resolve(strongDealResult({ facts: { shopId: "1", itemId: "1", title: url, currentPrice: 1 } }))),
     });
@@ -270,7 +274,7 @@ describe("createShopeeRefreshRunnerController", () => {
 
   it("a LOGIN_REQUIRED item does not block the rest of the batch from processing", async () => {
     const deps = makeDeps({
-      claimBatch: vi.fn().mockResolvedValue([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })]),
+      claimBatch: vi.fn().mockResolvedValue(claimOk([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })])),
       analyzeLink: vi.fn().mockResolvedValue(needsCaptureResult()),
     });
     const controller = createShopeeRefreshRunnerController(deps);
@@ -302,7 +306,7 @@ describe("createShopeeRefreshRunnerController", () => {
 
   it("stopAfterCurrent lets the in-flight job finish but starts no further job", async () => {
     const deps = makeDeps({
-      claimBatch: vi.fn().mockResolvedValue([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })]),
+      claimBatch: vi.fn().mockResolvedValue(claimOk([claimedJob({ queueId: "l1", listingId: "l1" }), claimedJob({ queueId: "l2", listingId: "l2" })])),
       analyzeLink: vi.fn().mockImplementation(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
 
