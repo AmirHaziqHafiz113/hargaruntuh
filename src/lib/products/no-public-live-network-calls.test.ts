@@ -30,6 +30,11 @@ const FORBIDDEN_IMPORT_PATTERNS = [
   // the public read path — a slow/failing write there could add latency or
   // (if ever awaited without its own defense-in-depth) block a read.
   /from ["']@\/lib\/observability\/usage-events["']/,
+  // Shopee Priority Refresh Scheduler (task section 15 / letter W): the
+  // public site must NEVER query or import the refresh queue — no public
+  // page waits on this scheduler, and no read here can ever trigger or
+  // depend on a Shopee refresh decision.
+  /from ["']@\/shopee\/refresh-queue["']/,
 ];
 
 describe("public product query modules never trigger identity resolution, AI, or live network fetches", () => {

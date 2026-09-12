@@ -30,6 +30,14 @@ export interface AdminFreshnessListingRow {
   ageMs: number | null;
   refreshMethod: string;
   isActive: boolean;
+  /**
+   * Only meaningful when status === "MANUAL_REFRESH_REQUIRED" (Shopee).
+   * Sourced from shopee_listing_refresh_state (Shopee Priority Refresh
+   * Scheduler) — never implies an automatic recheck ran; the browser
+   * extension is always still required. `null` = no refresh-state row yet
+   * (not yet scheduled by the scheduler).
+   */
+  shopeeQueueLabel: string | null;
 }
 
 export type AdminFreshnessListingsResult =

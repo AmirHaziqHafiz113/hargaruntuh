@@ -20,6 +20,7 @@ import { estimateDeepSeekCostUsd, estimateTavilyCostUsd, formatEstimatedCostUsd 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { buildContainsPattern, splitSearchWords } from "@/lib/products/search-query";
 import { loadUsageEventsSince, type UsageEventRow } from "@/lib/observability/usage-events";
+import { loadShopeeRefreshStatesByListingIds, shopeeRefreshQueueDisplayLabel } from "@/shopee/refresh-queue";
 import type { MetricValue } from "@/lib/admin/types";
 
 import { classifyListingFreshness, classifyListingSourceKind, refreshMethodLabel } from "./freshness-rules";
@@ -214,28 +215,41 @@ export async function getAdminFreshnessListingsPage(filters: AdminFreshnessFilte
     const totalPages = Math.max(1, Math.ceil(total / filters.pageSize));
     const rows = (data ?? []) as unknown as RawFreshnessListingRow[];
 
-    const mapped: AdminFreshnessListingRow[] = rows
-      .filter((row) => row.product && row.marketplace)
-      .map((row) => {
-        const sourceKind = classifyListingSourceKind(row.marketplace!.slug);
-        const freshness = classifyListingFreshness(row.last_seen_at, sourceKind, now);
+    const filteredRows = rows.filter((row) => row.product && row.marketplace);
+    const classified = filteredRows.map((row) => {
+      const sourceKind = classifyListingSourceKind(row.marketplace!.slug);
 
-        return {
-          listingId: row.id,
-          productId: row.product!.id,
-          productName: row.product!.name,
-          productSlug: row.product!.slug,
-          marketplaceName: row.marketplace!.name,
-          marketplaceSlug: row.marketplace!.slug,
-          currentPrice: toNumber(row.current_price),
-          currency: row.currency,
-          lastSeenAt: row.last_seen_at,
-          status: freshness.status,
-          ageMs: freshness.ageMs,
-          refreshMethod: refreshMethodLabel(sourceKind),
-          isActive: row.is_active,
-        };
-      });
+      return { row, sourceKind, freshness: classifyListingFreshness(row.last_seen_at, sourceKind, now) };
+    });
+
+    // Only listings actually shown as MANUAL_REFRESH_REQUIRED need a queue
+    // lookup at all — and even then it's ONE batched call for the whole
+    // (small, paginated) page, never one query per row (task section 16).
+    const manualRefreshShopeeIds = classified
+      .filter((entry) => entry.sourceKind === "shopee" && entry.freshness.status === "MANUAL_REFRESH_REQUIRED")
+      .map((entry) => entry.row.id);
+    const shopeeRefreshStates =
+      manualRefreshShopeeIds.length > 0 ? await loadShopeeRefreshStatesByListingIds(manualRefreshShopeeIds) : new Map();
+
+    const mapped: AdminFreshnessListingRow[] = classified.map(({ row, sourceKind, freshness }) => ({
+      listingId: row.id,
+      productId: row.product!.id,
+      productName: row.product!.name,
+      productSlug: row.product!.slug,
+      marketplaceName: row.marketplace!.name,
+      marketplaceSlug: row.marketplace!.slug,
+      currentPrice: toNumber(row.current_price),
+      currency: row.currency,
+      lastSeenAt: row.last_seen_at,
+      status: freshness.status,
+      ageMs: freshness.ageMs,
+      refreshMethod: refreshMethodLabel(sourceKind),
+      isActive: row.is_active,
+      shopeeQueueLabel:
+        sourceKind === "shopee" && freshness.status === "MANUAL_REFRESH_REQUIRED"
+          ? shopeeRefreshQueueDisplayLabel(shopeeRefreshStates.get(row.id))
+          : null,
+    }));
 
     return { status: "ok", rows: mapped, page: filters.page, pageSize: filters.pageSize, total, totalPages };
   } catch (error) {

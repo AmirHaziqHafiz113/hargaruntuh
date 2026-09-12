@@ -3,8 +3,10 @@ import type { Metadata } from "next";
 import { ShopeeFreshnessPanel } from "@/components/admin/shopee/ShopeeFreshnessPanel";
 import { ShopeeIntakeForm } from "@/components/admin/shopee/ShopeeIntakeForm";
 import { ShopeeQueuePanel } from "@/components/admin/shopee/ShopeeQueuePanel";
+import { ShopeeRefreshQueuePanel } from "@/components/admin/shopee/ShopeeRefreshQueuePanel";
 import { AdminPageHeader } from "@/components/admin/ui/AdminPageHeader";
 import { requireAdmin } from "@/lib/auth/admin";
+import { loadShopeeRefreshQueueView } from "@/lib/admin/shopee/refresh-queue-view";
 import { summarizeShopeeDealFreshness } from "@/shopee/recheck";
 
 export const metadata: Metadata = {
@@ -34,7 +36,7 @@ export const metadata: Metadata = {
 export default async function AdminShopeeSourcePage() {
   await requireAdmin();
 
-  const freshnessSummary = await summarizeShopeeDealFreshness();
+  const [freshnessSummary, refreshQueueView] = await Promise.all([summarizeShopeeDealFreshness(), loadShopeeRefreshQueueView()]);
 
   return (
     <div className="max-w-4xl space-y-6">
@@ -44,6 +46,8 @@ export default async function AdminShopeeSourcePage() {
       />
 
       <ShopeeQueuePanel />
+
+      <ShopeeRefreshQueuePanel data={refreshQueueView} />
 
       <details className="rounded-xl border border-line bg-surface">
         <summary className="cursor-pointer select-none px-5 py-3 text-sm font-semibold text-ink-700 hover:text-ink-900">

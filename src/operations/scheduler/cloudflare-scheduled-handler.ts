@@ -154,6 +154,7 @@ import {
 } from "./scheduled-invocation-budget";
 import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-recorder";
 import { flushRetailerFetchUsage } from "@/lib/observability/usage-events";
+import { enqueueDueShopeeRefreshes } from "@/shopee/refresh-queue";
 import { processDueSocialPosts } from "@/social/publishing/outbox-service";
 
 export async function handleCloudflareScheduledEvent(): Promise<void> {
@@ -248,6 +249,24 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     }
   } catch (error) {
     console.error("[scheduler] website deal verification pass threw unexpectedly:", error);
+  }
+
+  try {
+    // Shopee Priority Refresh Scheduler (task Part H) — DB-only: decides
+    // which Shopee listings are due and enqueues a bounded batch for the
+    // browser extension to pick up later. Never fetches Shopee, never
+    // calls DeepSeek/Tavily, so it deliberately does NOT reserve/consume
+    // any of scheduledBudget (that budget exists specifically to bound
+    // outbound HTTP subrequests — this pass makes none).
+    const shopeeRefreshResult = await enqueueDueShopeeRefreshes(new Date());
+
+    if (shopeeRefreshResult.status === "ok" && (shopeeRefreshResult.enqueuedCount > 0 || shopeeRefreshResult.escalatedCount > 0)) {
+      console.log(
+        `[shopee-refresh] due=${shopeeRefreshResult.dueCount} enqueued=${shopeeRefreshResult.enqueuedCount} newRows=${shopeeRefreshResult.newRowsCreated} escalated=${shopeeRefreshResult.escalatedCount}`
+      );
+    }
+  } catch (error) {
+    console.error("[scheduler] Shopee refresh enqueue pass threw unexpectedly:", error);
   }
 
   const result = await runDueSources(new Date(), scheduledBudget);

@@ -86,7 +86,9 @@ export function AdminFreshnessListingsTable({ result, searchParams }: AdminFresh
                 <td className="py-2 pr-4 text-ink-500">{row.lastSeenAt ? new Date(row.lastSeenAt).toLocaleString("en-US") : "Never"}</td>
                 <td className="py-2 pr-4 tabular-nums text-ink-500">{formatFreshnessAge(row.ageMs)}</td>
                 <td className="py-2 pr-4">
-                  <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-semibold", STATUS_BADGE[row.status])}>{STATUS_LABEL[row.status]}</span>
+                  <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-semibold", STATUS_BADGE[row.status])}>
+                    {row.shopeeQueueLabel ?? STATUS_LABEL[row.status]}
+                  </span>
                 </td>
                 <td className="py-2 pr-4 text-xs text-ink-500">{row.refreshMethod}</td>
                 <td className="py-2 pr-4 text-xs text-ink-500">{row.isActive ? "Active" : "Inactive"}</td>

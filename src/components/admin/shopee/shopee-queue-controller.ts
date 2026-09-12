@@ -969,7 +969,15 @@ type BrowserCaptureOutcome =
  * all, which is the truthful description of what's actually happening)
  * until the REAL result for this captureId arrives.
  */
-async function runBrowserCapture(
+/**
+ * Exported (Shopee Priority Refresh Scheduler, task section 5) so the
+ * refresh-queue runner (shopee-refresh-queue-controller.ts) can drive the
+ * SAME captureId-correlated capture bridge this bulk-intake queue already
+ * uses — this function's own delicate, previously-bug-fixed
+ * correlation/polling logic (see its doc above) is reused completely
+ * unmodified, never re-implemented a second time.
+ */
+export async function runBrowserCapture(
   getBridge: () => ShopeeCaptureBridge | null,
   affiliateUrl: string,
   shopId: string | null,

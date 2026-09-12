@@ -72,6 +72,7 @@ import { buildShopeeMarketJudge } from "./market-deal-judge";
 import { extractKnownRetailerUrls } from "./market/known-retailer-urls";
 import type { MarketPriceProviderResult, MarketPriceQuery } from "./market/types";
 import { qualifyShopeeDealAgainstMarket, type ShopeeMarketQualification } from "./market-qualify";
+import { completeShopeeRefreshJob } from "./refresh-queue";
 import { resolveShopeeAffiliateLink } from "./resolve-link";
 import type {
   AnalyzeShopeeLinkResult,
@@ -421,6 +422,18 @@ export async function runShopeeDealPipeline(
   if (!observation.ok) {
     return { status: "RESOLUTION_FAILED", reason: `Could not save the observed product: ${observation.reason}` };
   }
+
+  // Shopee Priority Refresh Scheduler (task Part H section 12): "reuse the
+  // successful existing Shopee ingestion boundary... on successful
+  // factual capture, complete the queue job automatically." This is that
+  // ONE hook — completeShopeeRefreshJob is fully best-effort (never
+  // throws) and touches only shopee_listing_refresh_state, never anything
+  // this deal pipeline itself reads or returns. Awaited (not
+  // fire-and-forget) since this is an admin-triggered, low-frequency path
+  // (never the public/high-volume retailer-fetch hot path the prior
+  // incident was about) — a dropped background promise on a Cloudflare
+  // Worker is a real risk this codebase already learned to avoid.
+  await completeShopeeRefreshJob(observation.listingId);
 
   const existingDeal = await findExistingDeal(observation.listingId);
   const eventType = existingDeal ? "PRICE_DROP" : "NEW_DEAL";

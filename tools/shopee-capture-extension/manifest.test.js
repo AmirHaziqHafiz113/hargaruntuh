@@ -61,3 +61,37 @@ describe("manifest.json — active Shopee deal revalidation (task Part B)", () =
     expect(JSON.stringify(manifest)).not.toContain("<all_urls>");
   });
 });
+
+describe("manifest.json / extension source — no embedded secret (task: Shopee Priority Refresh Scheduler, letter T)", () => {
+  it("T: manifest.json never references Supabase, an API key, or a bearer token", () => {
+    const raw = JSON.stringify(manifest).toLowerCase();
+
+    expect(raw).not.toMatch(/supabase|api[_-]?key|bearer|authorization/);
+  });
+
+  it("T: no extension source file (background.js, content scripts, src/*) references Supabase, a secret key, or an admin credential", () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const files = [
+      "background.js",
+      "content/admin-bridge.js",
+      "content/shopee-capture.js",
+      "src/bootstrap.js",
+      "src/capture-session.js",
+      "src/extract.js",
+      "src/identity.js",
+      "src/price-breakdown-extract.js",
+      "src/price-breakdown-reveal.js",
+      "src/session-store.js",
+    ];
+
+    for (const file of files) {
+      const source = readFileSync(path.join(dir, file), "utf8").toLowerCase();
+
+      expect(source, `${file} must never reference a Supabase/admin secret`).not.toMatch(/supabase|service[_-]?role|admin[_-]?credential|api[_-]?secret/);
+      // The refresh-queue endpoint relies on the admin's OWN already-
+      // authenticated browser session cookie — the extension itself is
+      // never handed a bearer token/API key of its own (task section 2).
+      expect(source, `${file} must never send an Authorization/bearer header`).not.toMatch(/authorization["'\s]*:\s*["'`]bearer/);
+    }
+  });
+});

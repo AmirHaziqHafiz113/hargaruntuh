@@ -10,6 +10,7 @@ const {
   runDueWebsiteDealVerificationsMock,
   runDueProductFallbackTargetsMock,
   flushRetailerFetchUsageMock,
+  enqueueDueShopeeRefreshesMock,
 } = vi.hoisted(() => ({
   runDueSourcesMock: vi.fn(),
   recordSchedulerTickMock: vi.fn(),
@@ -20,6 +21,7 @@ const {
   runDueWebsiteDealVerificationsMock: vi.fn(),
   runDueProductFallbackTargetsMock: vi.fn(),
   flushRetailerFetchUsageMock: vi.fn(async () => undefined),
+  enqueueDueShopeeRefreshesMock: vi.fn(async () => ({ status: "ok", dueCount: 0, enqueuedCount: 0, newRowsCreated: 0, escalatedCount: 0 })),
 }));
 
 vi.mock("./run-due-sources", () => ({ runDueSources: runDueSourcesMock }));
@@ -30,6 +32,7 @@ vi.mock("./run-due-website-deal-verifications", () => ({ runDueWebsiteDealVerifi
 vi.mock("./run-due-product-fallback-targets", () => ({ runDueProductFallbackTargets: runDueProductFallbackTargetsMock }));
 vi.mock("@/operations/monitoring/scheduler-tick-recorder", () => ({ recordSchedulerTick: recordSchedulerTickMock }));
 vi.mock("@/lib/observability/usage-events", () => ({ flushRetailerFetchUsage: flushRetailerFetchUsageMock }));
+vi.mock("@/shopee/refresh-queue", () => ({ enqueueDueShopeeRefreshes: enqueueDueShopeeRefreshesMock }));
 vi.mock("@/social/publishing/outbox-service", () => ({ processDueSocialPosts: processDueSocialPostsMock }));
 
 import { handleCloudflareScheduledEvent } from "./cloudflare-scheduled-handler";
@@ -94,6 +97,27 @@ beforeEach(() => {
     summary: { checked: 0, candidatesInspected: 0, candidatesFilteredOut: 0, dealCandidatesCreated: 0, dealsExpired: 0, results: [] },
   });
   flushRetailerFetchUsageMock.mockResolvedValue(undefined);
+  enqueueDueShopeeRefreshesMock.mockResolvedValue({ status: "ok", dueCount: 0, enqueuedCount: 0, newRowsCreated: 0, escalatedCount: 0 });
+});
+
+describe("handleCloudflareScheduledEvent — Shopee Priority Refresh Scheduler (task Part H)", () => {
+  it("O: the enqueue pass runs on every tick, DB-only, without altering scheduler cadence/ordering of the pre-existing passes", async () => {
+    await handleCloudflareScheduledEvent();
+
+    expect(enqueueDueShopeeRefreshesMock).toHaveBeenCalledTimes(1);
+    // Still runs exactly once, alongside (not instead of) every pre-existing pass.
+    expect(runDueDealWatchPagesMock).toHaveBeenCalledTimes(1);
+    expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failure in the Shopee enqueue pass never fails the scheduled invocation", async () => {
+    enqueueDueShopeeRefreshesMock.mockRejectedValue(new Error("enqueue failed"));
+
+    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+
+    expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
+    expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("handleCloudflareScheduledEvent — retailer-fetch usage flush (task Part G section 3: explicit end-of-run flush)", () => {
