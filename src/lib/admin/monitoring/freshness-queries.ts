@@ -284,13 +284,21 @@ function emptyPeriodTotals(): UsagePeriodTotals {
   };
 }
 
+/** SUM(event_count), never COUNT(rows) — task Part G section 5: one row may represent many batched calls (retailer_fetch), and this must stay correct regardless. */
+function sumEventCount(rows: readonly UsageEventRow[]): number {
+  return rows.reduce((sum, row) => sum + (row.event_count ?? 1), 0);
+}
+
 /**
  * `retailerFetches` now comes from the SAME usage-event rows as
  * deepseek/tavily (service='retailer_fetch', recorded once per actual
  * outbound HTTP attempt inside safeFetchText — see fetch.ts) — no longer
  * approximated from discovered_pages.last_checked_at, which underc­ounted
  * a target fetched more than once in the same window down to 1 (task Part
- * E section 1's own bug example). `retailerTargetsChecked`/
+ * E section 1's own bug example). Retailer-fetch ROWS are themselves now
+ * batched (task Part G) — one row's `event_count` can represent dozens of
+ * fetch attempts — so every count below is SUM(event_count), never
+ * COUNT(rows) (task Part G section 5). `retailerTargetsChecked`/
  * `listingsObserved` are separate, always-available figures (existing
  * columns, no 0028 dependency) passed in from loadFreshnessKpis-style
  * counts — never combined with `retailerFetches` into one number.
@@ -306,13 +314,16 @@ export function aggregatePeriod(
   const tavilyRows = inWindow.filter((row) => row.service === "tavily");
   const retailerFetchRows = inWindow.filter((row) => row.service === "retailer_fetch");
 
-  const deepseekCost = deepseekRows.reduce((sum, row) => sum + estimateDeepSeekCostUsd(row.input_units ?? 0, row.output_units ?? 0), 0);
-  const tavilyCost = estimateTavilyCostUsd(tavilyRows.length);
+  const deepseekCost = deepseekRows.reduce(
+    (sum, row) => sum + estimateDeepSeekCostUsd(row.input_units ?? 0, row.output_units ?? 0) * (row.event_count ?? 1),
+    0
+  );
+  const tavilyCost = estimateTavilyCostUsd(sumEventCount(tavilyRows));
 
   return {
-    deepseekCalls: { status: "ok", value: deepseekRows.length },
-    tavilySearches: { status: "ok", value: tavilyRows.length },
-    retailerFetches: { status: "ok", value: retailerFetchRows.length },
+    deepseekCalls: { status: "ok", value: sumEventCount(deepseekRows) },
+    tavilySearches: { status: "ok", value: sumEventCount(tavilyRows) },
+    retailerFetches: { status: "ok", value: sumEventCount(retailerFetchRows) },
     retailerTargetsChecked: retailerTargetsChecked === null ? { status: "error" } : { status: "ok", value: retailerTargetsChecked },
     listingsObserved: listingsObserved === null ? { status: "error" } : { status: "ok", value: listingsObserved },
     estimatedCostUsd: { status: "ok", value: Math.round((deepseekCost + tavilyCost) * 10000) / 10000 },
@@ -391,10 +402,11 @@ export function buildDeepSeekBreakdown(rows: UsageEventRow[]): DeepSeekOperation
     if (row.service !== "deepseek") continue;
 
     const entry = byOperation.get(row.operation) ?? { calls: 0, inputTokens: 0, outputTokens: 0 };
+    const eventCount = row.event_count ?? 1;
 
-    entry.calls += 1;
-    entry.inputTokens += row.input_units ?? 0;
-    entry.outputTokens += row.output_units ?? 0;
+    entry.calls += eventCount;
+    entry.inputTokens += (row.input_units ?? 0) * eventCount;
+    entry.outputTokens += (row.output_units ?? 0) * eventCount;
     byOperation.set(row.operation, entry);
   }
 
@@ -417,10 +429,11 @@ export function buildDailySeries(rows: UsageEventRow[], now: Date): AdminFreshne
   for (const row of rows) {
     const date = row.occurred_at.slice(0, 10);
     const entry = byDate.get(date) ?? { deepseekCalls: 0, tavilyCalls: 0, retailerFetches: 0 };
+    const eventCount = row.event_count ?? 1;
 
-    if (row.service === "deepseek") entry.deepseekCalls += 1;
-    if (row.service === "tavily") entry.tavilyCalls += 1;
-    if (row.service === "retailer_fetch") entry.retailerFetches += 1;
+    if (row.service === "deepseek") entry.deepseekCalls += eventCount;
+    if (row.service === "tavily") entry.tavilyCalls += eventCount;
+    if (row.service === "retailer_fetch") entry.retailerFetches += eventCount;
     byDate.set(date, entry);
   }
 

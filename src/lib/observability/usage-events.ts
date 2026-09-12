@@ -17,6 +17,15 @@
  * returned `{error}`, not a thrown exception) and was found, during a live
  * incident investigation, to be inflating the every-minute scheduled cron's
  * CPU/subrequest usage enough to contend with concurrent public requests.
+ *
+ * BATCHING (task Part G): `recordServiceUsageEvent` (below) still writes
+ * ONE row per call — fine for low-volume DeepSeek/Tavily. `retailer_fetch`
+ * volume is different (one event per HTTP attempt, dozens per watcher
+ * pass), so it goes through `recordRetailerFetchUsage` instead: a
+ * synchronous, zero-I/O in-memory accumulator keyed by (operation, status),
+ * flushed as a handful of aggregated rows (`event_count` per row) once a
+ * small threshold is crossed, rather than one insert per fetch. See that
+ * function's own doc for the exact threshold/bound/failure behavior.
  */
 
 import "server-only";
@@ -105,6 +114,12 @@ export async function recordServiceUsageEvent(input: RecordServiceUsageEventInpu
       output_units: input.outputUnits ?? null,
       latency_ms: input.latencyMs ?? null,
       metadata: input.metadata ?? {},
+      // One row = one call for DeepSeek/Tavily (task section 9: "per-call
+      // rows are acceptable... event_count defaulting to 1"). Explicit
+      // rather than relying on the column's own DB default, so every row
+      // this codebase writes is self-describing without needing to know
+      // which writer produced it.
+      event_count: 1,
     });
 
     if (error && isUndefinedTableError(error)) {
@@ -116,9 +131,151 @@ export async function recordServiceUsageEvent(input: RecordServiceUsageEventInpu
   }
 }
 
-/** Test-only reset so the breaker state never leaks between test files. */
+// -----------------------------------------------------------------------------
+// Retailer-fetch batching (task Part G)
+// -----------------------------------------------------------------------------
+
+export type RetailerFetchStatus = "success" | "failure";
+
+interface RetailerFetchBucket {
+  count: number;
+  totalLatencyMs: number;
+  minLatencyMs: number;
+  maxLatencyMs: number;
+}
+
+/** Keyed by `${operation}|${status}` — a small, fixed cartesian product (5 operations x 2 statuses = 10 possible buckets at most), never unbounded key growth. */
+const retailerFetchBuckets = new Map<string, RetailerFetchBucket>();
+let totalAccumulatedRetailerFetchEvents = 0;
+
+/** Auto-flush once this many TOTAL accumulated events (across all buckets) are pending — task section 3's "20-50" range, picked at the conservative end so a batch write happens well before any bucket could itself grow large. */
+const FLUSH_THRESHOLD_EVENTS = 30;
+
+/**
+ * Hard per-bucket cap — bounds memory even if Supabase is unreachable for
+ * an extended period and flushes keep failing (task section 7: "must not
+ * grow forever... never allow observability to become a reliability
+ * risk"). Once a bucket hits this, further same-key events are silently
+ * dropped (not counted) rather than growing the bucket further — a
+ * bounded undercount during a genuine, sustained outage is the honest,
+ * safe trade-off, never a memory leak.
+ */
+const MAX_EVENTS_PER_BUCKET = 5_000;
+
+function retailerFetchBucketKey(operation: string, status: RetailerFetchStatus): string {
+  return `${operation}|${status}`;
+}
+
+/**
+ * Records ONE retailer-fetch attempt into the in-memory accumulator —
+ * purely synchronous, zero I/O, effectively free (a Map lookup + a few
+ * number additions). This is what `safeFetchText` calls for EVERY fetch
+ * (task section 2: "must NOT await or trigger one database insert for
+ * every fetch") — it never itself awaits anything.
+ *
+ * Auto-flushes (fire-and-await, not fire-and-forget — see
+ * flushRetailerFetchUsage's own doc for why this returns a promise the
+ * caller CAN await) once FLUSH_THRESHOLD_EVENTS total events have
+ * accumulated. That means roughly 1 in every `FLUSH_THRESHOLD_EVENTS`
+ * calls actually does I/O — the other ~97% return an already-resolved
+ * promise instantly.
+ */
+export function recordRetailerFetchUsage(operation: string, status: RetailerFetchStatus, latencyMs: number): Promise<void> {
+  const key = retailerFetchBucketKey(operation, status);
+  const bucket = retailerFetchBuckets.get(key);
+
+  if (!bucket) {
+    retailerFetchBuckets.set(key, { count: 1, totalLatencyMs: latencyMs, minLatencyMs: latencyMs, maxLatencyMs: latencyMs });
+    totalAccumulatedRetailerFetchEvents += 1;
+  } else if (bucket.count < MAX_EVENTS_PER_BUCKET) {
+    bucket.count += 1;
+    bucket.totalLatencyMs += latencyMs;
+    bucket.minLatencyMs = Math.min(bucket.minLatencyMs, latencyMs);
+    bucket.maxLatencyMs = Math.max(bucket.maxLatencyMs, latencyMs);
+    totalAccumulatedRetailerFetchEvents += 1;
+  }
+  // else: bucket at its hard cap — this event is dropped (never counted),
+  // the documented, bounded trade-off above.
+
+  if (totalAccumulatedRetailerFetchEvents >= FLUSH_THRESHOLD_EVENTS) {
+    return flushRetailerFetchUsage();
+  }
+
+  return Promise.resolve();
+}
+
+/**
+ * Flushes every accumulated bucket as ONE bulk insert (one Supabase
+ * round-trip for however many distinct (operation, status) buckets exist
+ * — at most 10, see retailerFetchBuckets's own doc — never one insert per
+ * bucket, and never one per underlying fetch event).
+ *
+ * Snapshots and clears the accumulator SYNCHRONOUSLY before the first
+ * `await` — later calls to recordRetailerFetchUsage during this flush's
+ * own network round-trip start a fresh accumulation cleanly, never lost or
+ * double-counted.
+ *
+ * Failure handling (task section 6/7 — "no retry loop"): on failure, the
+ * snapshotted batch is simply dropped after a single safe, count-only log
+ * line — never retried, never re-queued. Telemetry loss during a genuine
+ * outage is the accepted, documented trade-off; it must never come back to
+ * threaten reliability by holding growing state or retrying.
+ */
+export async function flushRetailerFetchUsage(): Promise<void> {
+  if (retailerFetchBuckets.size === 0) {
+    return;
+  }
+
+  const snapshot = Array.from(retailerFetchBuckets.entries());
+
+  retailerFetchBuckets.clear();
+  totalAccumulatedRetailerFetchEvents = 0;
+
+  if (usageEventsTableConfirmedMissing) {
+    // See the circuit breaker's own doc — cheap, no-op until 0028 is
+    // applied and a fresh isolate tries again. Dropping the snapshot here
+    // (rather than re-accumulating it) keeps this path a true no-op, with
+    // the same "extremely cheap before 0028 exists" guarantee as before.
+    return;
+  }
+
+  const rows = snapshot.map(([key, bucket]) => {
+    const [operation, status] = key.split("|") as [string, RetailerFetchStatus];
+
+    return {
+      service: "retailer_fetch" as const,
+      operation,
+      status,
+      input_units: null,
+      output_units: null,
+      latency_ms: Math.round(bucket.totalLatencyMs / bucket.count),
+      metadata: { minLatencyMs: bucket.minLatencyMs, maxLatencyMs: bucket.maxLatencyMs },
+      event_count: bucket.count,
+    };
+  });
+
+  try {
+    const { supabaseAdmin } = await import("@/lib/supabase-admin");
+    const { error } = await supabaseAdmin.from("service_usage_events").insert(rows);
+
+    if (error) {
+      if (isUndefinedTableError(error)) {
+        usageEventsTableConfirmedMissing = true;
+      } else {
+        // Safe, count-only diagnostic — never the batch content itself.
+        console.error(`[usage-events] retailer_fetch batch flush failed (${rows.length} rows dropped):`, error.message);
+      }
+    }
+  } catch (error) {
+    console.error(`[usage-events] retailer_fetch batch flush threw (${rows.length} rows dropped):`, error);
+  }
+}
+
+/** Test-only reset so accumulator/breaker state never leaks between test files. */
 export function __resetUsageEventsCircuitBreakerForTests(): void {
   usageEventsTableConfirmedMissing = false;
+  retailerFetchBuckets.clear();
+  totalAccumulatedRetailerFetchEvents = 0;
 }
 
 export type UsageAvailability<T> = { status: "ok"; value: T } | { status: "unavailable" } | { status: "error" };
@@ -130,6 +287,8 @@ interface UsageEventRow {
   input_units: number | null;
   output_units: number | null;
   occurred_at: string;
+  /** How many actual calls/fetch attempts this row represents — always present (DB default 1), never null. Readers MUST sum this, never COUNT(rows) (task section 5). */
+  event_count: number;
 }
 
 /** Bounded — a day's worth of usage events for cost/breakdown aggregation; generous but not unlimited, same "bounded row set, aggregate in-process" pattern as src/lib/admin/analytics/queries.ts. */
@@ -140,7 +299,7 @@ export async function loadUsageEventsSince(sinceIso: string): Promise<UsageAvail
     const { supabaseAdmin } = await import("@/lib/supabase-admin");
     const { data, error } = await supabaseAdmin
       .from("service_usage_events")
-      .select("service, operation, status, input_units, output_units, occurred_at")
+      .select("service, operation, status, input_units, output_units, occurred_at, event_count")
       .gte("occurred_at", sinceIso)
       .order("occurred_at", { ascending: false })
       .limit(MAX_USAGE_EVENT_ROWS);

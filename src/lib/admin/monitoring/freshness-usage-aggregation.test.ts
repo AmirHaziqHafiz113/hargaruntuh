@@ -17,6 +17,7 @@ function row(overrides: Partial<UsageEventRow>): UsageEventRow {
     input_units: 1000,
     output_units: 500,
     occurred_at: "2026-09-08T10:00:00.000Z",
+    event_count: 1,
     ...overrides,
   };
 }
@@ -60,6 +61,40 @@ describe("aggregatePeriod (task M: Today/7d/30d ranges correct)", () => {
     expect(totals.retailerTargetsChecked).toEqual({ status: "error" });
     expect(totals.listingsObserved).toEqual({ status: "error" });
   });
+
+  it("J/K/L: sums event_count, never COUNT(rows) — a single batched retailer_fetch row with event_count=37 must contribute 37, not 1", () => {
+    const rows: UsageEventRow[] = [
+      row({ service: "retailer_fetch", operation: "product_detail", status: "success", event_count: 37 }),
+      row({ service: "retailer_fetch", operation: "watch_page", status: "success", event_count: 40 }),
+    ];
+
+    const totals = aggregatePeriod(rows, new Date("2026-09-08T00:00:00.000Z").getTime(), 0, 0);
+
+    expect(totals.retailerFetches).toEqual({ status: "ok", value: 77 });
+  });
+
+  it("E/F: the task's exact 100-fetch scenario — 5 batched rows sum to 100, never 5", () => {
+    const rows: UsageEventRow[] = [
+      row({ service: "retailer_fetch", operation: "watch_page", status: "success", event_count: 40 }),
+      row({ service: "retailer_fetch", operation: "product_detail", status: "success", event_count: 30 }),
+      row({ service: "retailer_fetch", operation: "discovery", status: "success", event_count: 10 }),
+      row({ service: "retailer_fetch", operation: "product_detail", status: "failure", event_count: 10 }),
+      row({ service: "retailer_fetch", operation: "market_benchmark", status: "success", event_count: 10 }),
+    ];
+
+    const totals = aggregatePeriod(rows, new Date("2026-09-08T00:00:00.000Z").getTime(), 0, 0);
+
+    expect(totals.retailerFetches).toEqual({ status: "ok", value: 100 });
+  });
+
+  it("M/N: a DeepSeek/Tavily row with the default event_count=1 still counts correctly", () => {
+    const rows: UsageEventRow[] = [row({ service: "deepseek" }), row({ service: "tavily", operation: "market_discovery" })];
+
+    const totals = aggregatePeriod(rows, new Date("2026-09-08T00:00:00.000Z").getTime(), 0, 0);
+
+    expect(totals.deepseekCalls).toEqual({ status: "ok", value: 1 });
+    expect(totals.tavilySearches).toEqual({ status: "ok", value: 1 });
+  });
 });
 
 describe("buildDeepSeekBreakdown (task J: usage breakdown by operation correct)", () => {
@@ -82,6 +117,14 @@ describe("buildDeepSeekBreakdown (task J: usage breakdown by operation correct)"
     const rows: UsageEventRow[] = [row({ service: "tavily", operation: "market_discovery" })];
 
     expect(buildDeepSeekBreakdown(rows)).toEqual([]);
+  });
+
+  it("sums event_count for a batched row, consistent with retailer_fetch batching elsewhere", () => {
+    const rows: UsageEventRow[] = [row({ operation: "deal_verifier", input_units: 100, output_units: 50, event_count: 3 })];
+
+    const breakdown = buildDeepSeekBreakdown(rows);
+
+    expect(breakdown[0]).toMatchObject({ calls: 3, inputTokens: 300, outputTokens: 150 });
   });
 });
 

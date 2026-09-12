@@ -53,13 +53,29 @@
 -- -----------------------------------------------------------------------------
 -- `service = 'retailer_fetch'` is now genuinely wired into the codebase's
 -- ONE central outbound-fetch boundary, src/ingestion/adapters/web-crawl/
--- discovery/fetch.ts's `safeFetchText` — every real HTTP attempt (one row
--- per hop, including each redirect) records exactly one event here, tagged
--- with `operation` in {watch_page, product_detail, discovery,
--- manual_validation, market_benchmark}. No schema change was needed for
--- this — the table was already designed generically enough (see the
--- `service`/`operation` column comments below, unchanged from the first
--- version of this file).
+-- discovery/fetch.ts's `safeFetchText` — every real HTTP attempt (one hop,
+-- including each redirect) is tracked, tagged with `operation` in
+-- {watch_page, product_detail, discovery, manual_validation,
+-- market_benchmark}.
+--
+-- -----------------------------------------------------------------------------
+-- Batching pass (task Part G) — still additive, still unapplied
+-- -----------------------------------------------------------------------------
+-- retailer_fetch volume (one event per HTTP attempt, potentially dozens per
+-- minute during a watcher/scheduler pass) made a literal "one insert per
+-- event" write pattern itself a production risk once 0028 would be applied
+-- — many Supabase round-trips within a single Worker invocation is exactly
+-- the CPU/subrequest contention already fixed once for the unconditional
+-- pre-migration insert attempts (see this file's own earlier comment).
+--
+-- `event_count` lets ONE ROW represent MANY fetch attempts that share the
+-- same (service, operation, status): src/lib/observability/usage-events.ts
+-- accumulates retailer_fetch events in an in-memory, per-isolate bucket
+-- keyed by (operation, status) and flushes a handful of aggregated rows
+-- (one per distinct bucket) instead of one row per fetch. DeepSeek/Tavily
+-- are low-volume by comparison and keep writing one row per call, with
+-- `event_count` simply defaulting to 1 for them — no behavior change,
+-- just an explicit, consistent column every row now carries.
 -- =============================================================================
 
 create table if not exists public.service_usage_events (
@@ -87,7 +103,22 @@ create table if not exists public.service_usage_events (
   -- pricing.ts), and the UI labels that clearly as "Estimated API Cost".
   input_units  integer,
   output_units integer,
+  -- Mean latency across every attempt this row represents when batched
+  -- (see event_count below); the exact single-call latency when
+  -- event_count = 1. min/max latency across a batch, when meaningfully
+  -- different from the mean, live in `metadata` (e.g.
+  -- {"minLatencyMs":40,"maxLatencyMs":900}) rather than as their own
+  -- columns — kept optional/best-effort, never required for a row to be
+  -- valid.
   latency_ms   integer,
+  -- How many actual calls/fetch attempts this ONE row represents.
+  -- Defaults to 1 (the original per-call semantics, unchanged for
+  -- DeepSeek/Tavily) — retailer_fetch is the only writer that ever sets
+  -- this above 1, when src/lib/observability/usage-events.ts flushes an
+  -- in-memory batch of same-(service,operation,status) fetch attempts as
+  -- one row. Admin aggregation MUST read SUM(event_count), never
+  -- COUNT(rows) — see src/lib/admin/monitoring/freshness-queries.ts.
+  event_count  integer     not null default 1,
   -- Safe, non-sensitive context only — e.g. {"dataSourceId": "..."} or
   -- {"marketplaceSlug": "shopee"}. NEVER a raw prompt, raw HTML, API key,
   -- or other request/response content. Application code is responsible for

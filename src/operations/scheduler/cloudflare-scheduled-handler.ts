@@ -153,6 +153,7 @@ import {
   RECOVERY_RESERVED_FLOOR,
 } from "./scheduled-invocation-budget";
 import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-recorder";
+import { flushRetailerFetchUsage } from "@/lib/observability/usage-events";
 import { processDueSocialPosts } from "@/social/publishing/outbox-service";
 
 export async function handleCloudflareScheduledEvent(): Promise<void> {
@@ -260,6 +261,19 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     await processDueSocialPosts();
   } catch (error) {
     console.error("[scheduler] social publishing pass threw unexpectedly:", error);
+  }
+
+  // End-of-run flush (task Part G section 3: "prefer an explicit end-of-run
+  // flush" — this tick's watcher/discovery/verification passes above are
+  // the ONLY things that call safeFetchText, so this is their natural
+  // lifecycle boundary). Purely additive observability: never throws,
+  // never awaited by anything that could delay the tick's own completion
+  // signal, and does nothing at all beyond this one bounded flush attempt
+  // — no change to scheduler cadence/budgets/discovery behavior.
+  try {
+    await flushRetailerFetchUsage();
+  } catch (error) {
+    console.error("[scheduler] retailer-fetch usage flush threw unexpectedly:", error);
   }
 
   // One concise end-of-tick line — never per-stage, never per-item.

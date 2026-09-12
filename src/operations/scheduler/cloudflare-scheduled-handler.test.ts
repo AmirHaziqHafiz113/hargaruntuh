@@ -9,6 +9,7 @@ const {
   runDueDealWatchPagesMock,
   runDueWebsiteDealVerificationsMock,
   runDueProductFallbackTargetsMock,
+  flushRetailerFetchUsageMock,
 } = vi.hoisted(() => ({
   runDueSourcesMock: vi.fn(),
   recordSchedulerTickMock: vi.fn(),
@@ -18,6 +19,7 @@ const {
   runDueDealWatchPagesMock: vi.fn(),
   runDueWebsiteDealVerificationsMock: vi.fn(),
   runDueProductFallbackTargetsMock: vi.fn(),
+  flushRetailerFetchUsageMock: vi.fn(async () => undefined),
 }));
 
 vi.mock("./run-due-sources", () => ({ runDueSources: runDueSourcesMock }));
@@ -27,6 +29,7 @@ vi.mock("./run-due-deal-watch-pages", () => ({ runDueDealWatchPages: runDueDealW
 vi.mock("./run-due-website-deal-verifications", () => ({ runDueWebsiteDealVerifications: runDueWebsiteDealVerificationsMock }));
 vi.mock("./run-due-product-fallback-targets", () => ({ runDueProductFallbackTargets: runDueProductFallbackTargetsMock }));
 vi.mock("@/operations/monitoring/scheduler-tick-recorder", () => ({ recordSchedulerTick: recordSchedulerTickMock }));
+vi.mock("@/lib/observability/usage-events", () => ({ flushRetailerFetchUsage: flushRetailerFetchUsageMock }));
 vi.mock("@/social/publishing/outbox-service", () => ({ processDueSocialPosts: processDueSocialPostsMock }));
 
 import { handleCloudflareScheduledEvent } from "./cloudflare-scheduled-handler";
@@ -89,6 +92,42 @@ beforeEach(() => {
   runDueProductFallbackTargetsMock.mockResolvedValue({
     status: "ok",
     summary: { checked: 0, candidatesInspected: 0, candidatesFilteredOut: 0, dealCandidatesCreated: 0, dealsExpired: 0, results: [] },
+  });
+  flushRetailerFetchUsageMock.mockResolvedValue(undefined);
+});
+
+describe("handleCloudflareScheduledEvent — retailer-fetch usage flush (task Part G section 3: explicit end-of-run flush)", () => {
+  it("O/P: flushes retailer-fetch usage exactly once, AFTER every fetch-producing pass, without touching scheduler cadence/budget accounting", async () => {
+    const order: string[] = [];
+
+    runDueDealWatchPagesMock.mockImplementation(async () => {
+      order.push("watcher");
+
+      return OK_WATCH_RESULT;
+    });
+    runDueWebsiteDealVerificationsMock.mockImplementation(async () => {
+      order.push("verification");
+
+      return OK_VERIFICATION_RESULT;
+    });
+    flushRetailerFetchUsageMock.mockImplementation(async () => {
+      order.push("flush");
+    });
+
+    await handleCloudflareScheduledEvent();
+
+    expect(flushRetailerFetchUsageMock).toHaveBeenCalledTimes(1);
+    expect(order.indexOf("flush")).toBeGreaterThan(order.indexOf("watcher"));
+    expect(order.indexOf("flush")).toBeGreaterThan(order.indexOf("verification"));
+  });
+
+  it("a flush failure never fails the scheduled invocation — monitoring/social still run", async () => {
+    flushRetailerFetchUsageMock.mockRejectedValue(new Error("flush failed"));
+
+    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+
+    expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
+    expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
   });
 });
 

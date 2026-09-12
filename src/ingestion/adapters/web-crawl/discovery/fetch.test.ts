@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { recordServiceUsageEventMock } = vi.hoisted(() => ({
-  recordServiceUsageEventMock: vi.fn(async (_input: Record<string, unknown>) => undefined),
+const { recordRetailerFetchUsageMock } = vi.hoisted(() => ({
+  recordRetailerFetchUsageMock: vi.fn(async (_operation: string, _status: string, _latencyMs: number) => undefined),
 }));
 
-vi.mock("@/lib/observability/usage-events", () => ({ recordServiceUsageEvent: recordServiceUsageEventMock }));
+vi.mock("@/lib/observability/usage-events", () => ({ recordRetailerFetchUsage: recordRetailerFetchUsageMock }));
 
 import type { FetchBudget } from "./fetch";
 import { createSingleFetchBudget, safeFetchText, spend } from "./fetch";
 
 beforeEach(() => {
-  recordServiceUsageEventMock.mockClear();
+  recordRetailerFetchUsageMock.mockClear();
 });
 
 afterEach(() => {
@@ -294,26 +294,24 @@ describe("safeFetchText", () => {
   });
 });
 
-describe("safeFetchText — retailer_fetch usage instrumentation (accuracy hardening pass, task Part E section 1)", () => {
-  it("A: one successful fetch records exactly one retailer_fetch usage event", async () => {
+describe("safeFetchText — retailer_fetch usage instrumentation (accuracy hardening pass, task Part E section 1; batched, task Part G)", () => {
+  it("A: one successful fetch records exactly one retailer_fetch usage event (into the in-memory accumulator, not a direct DB write)", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => textResponse(200, "<urlset></urlset>")));
 
     await safeFetchText(baseOptions({ operation: "watch_page" }));
 
-    expect(recordServiceUsageEventMock).toHaveBeenCalledTimes(1);
-    expect(recordServiceUsageEventMock).toHaveBeenCalledWith(
-      expect.objectContaining({ service: "retailer_fetch", operation: "watch_page", status: "success" })
-    );
+    expect(recordRetailerFetchUsageMock).toHaveBeenCalledTimes(1);
+    expect(recordRetailerFetchUsageMock).toHaveBeenCalledWith("watch_page", "success", expect.any(Number));
   });
 
-  it("B: the SAME target fetched 5 times records 5 separate events, never deduplicated to 1", async () => {
+  it("B: the SAME target fetched 5 times records 5 separate accumulator calls, never deduplicated to 1", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => textResponse(200, "ok")));
 
     for (let i = 0; i < 5; i += 1) {
       await safeFetchText(baseOptions({ operation: "watch_page" }));
     }
 
-    expect(recordServiceUsageEventMock).toHaveBeenCalledTimes(5);
+    expect(recordRetailerFetchUsageMock).toHaveBeenCalledTimes(5);
   });
 
   it("C: a failed fetch (network error) is also recorded once, with status='failure'", async () => {
@@ -327,12 +325,12 @@ describe("safeFetchText — retailer_fetch usage instrumentation (accuracy harde
     const result = await safeFetchText(baseOptions({ operation: "discovery" }));
 
     expect(result).toEqual({ ok: false, reason: "network_error" });
-    expect(recordServiceUsageEventMock).toHaveBeenCalledTimes(1);
-    expect(recordServiceUsageEventMock).toHaveBeenCalledWith(expect.objectContaining({ service: "retailer_fetch", status: "failure" }));
+    expect(recordRetailerFetchUsageMock).toHaveBeenCalledTimes(1);
+    expect(recordRetailerFetchUsageMock).toHaveBeenCalledWith("discovery", "failure", expect.any(Number));
   });
 
   it("D: a usage-logging failure never breaks the actual retailer fetch", async () => {
-    recordServiceUsageEventMock.mockRejectedValueOnce(new Error("usage ledger unavailable"));
+    recordRetailerFetchUsageMock.mockRejectedValueOnce(new Error("usage ledger unavailable"));
     vi.stubGlobal("fetch", vi.fn(async () => textResponse(200, "<urlset></urlset>")));
 
     const result = await safeFetchText(baseOptions());
@@ -340,14 +338,15 @@ describe("safeFetchText — retailer_fetch usage instrumentation (accuracy harde
     expect(result.ok).toBe(true);
   });
 
-  it("E: no raw HTML/response body is ever passed to the usage logger", async () => {
+  it("E: no raw HTML/response body/URL is ever passed to the usage logger — only operation/status/latency", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => textResponse(200, "<urlset><secret>do-not-log-me</secret></urlset>")));
 
     await safeFetchText(baseOptions());
 
-    const payload = recordServiceUsageEventMock.mock.calls[0][0];
+    const args = recordRetailerFetchUsageMock.mock.calls[0];
 
-    expect(JSON.stringify(payload)).not.toContain("do-not-log-me");
+    expect(JSON.stringify(args)).not.toContain("do-not-log-me");
+    expect(JSON.stringify(args)).not.toMatch(/https?:\/\//);
   });
 
   it("only counts a hop that actually reached the network — budget/scope/URL-validation rejections never log a fetch attempt", async () => {
@@ -358,7 +357,7 @@ describe("safeFetchText — retailer_fetch usage instrumentation (accuracy harde
     await safeFetchText(baseOptions({ budget: { remaining: 0 } }));
 
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(recordServiceUsageEventMock).not.toHaveBeenCalled();
+    expect(recordRetailerFetchUsageMock).not.toHaveBeenCalled();
   });
 
   it("a redirect hop records one usage event PER hop — each hop is its own real network attempt", async () => {
@@ -371,6 +370,6 @@ describe("safeFetchText — retailer_fetch usage instrumentation (accuracy harde
 
     await safeFetchText(baseOptions());
 
-    expect(recordServiceUsageEventMock).toHaveBeenCalledTimes(2);
+    expect(recordRetailerFetchUsageMock).toHaveBeenCalledTimes(2);
   });
 });

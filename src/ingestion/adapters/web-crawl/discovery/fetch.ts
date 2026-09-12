@@ -34,7 +34,7 @@
  * forwarding) is applied here and nowhere weakened to compensate.
  */
 
-import { recordServiceUsageEvent } from "@/lib/observability/usage-events";
+import { recordRetailerFetchUsage } from "@/lib/observability/usage-events";
 
 import { CRAWLER_USER_AGENT } from "./config";
 import { isWithinSourceScope, normalizeCandidateUrl } from "./url";
@@ -185,17 +185,24 @@ async function readBodyWithLimit(response: Response, maxBytes: number): Promise<
 }
 
 /**
- * Best-effort, defense-in-depth wrapper around recordServiceUsageEvent —
- * that function's own contract is already "never throws" (see
- * src/lib/observability/usage-events.ts's own doc), but this second layer
- * of try/catch means a retailer fetch can NEVER be broken by usage logging
- * even if that contract were ever violated (task Part E section 1: "usage
- * logging failure must NEVER break the retailer fetch"). Never logs the
- * response body/HTML — only the hostname, operation, status, and latency.
+ * Best-effort, defense-in-depth wrapper around recordRetailerFetchUsage —
+ * that function's own contract is already "never throws" for the
+ * synchronous accumulation step, and its occasional auto-flush swallows
+ * its own errors too (see src/lib/observability/usage-events.ts's own
+ * doc), but this second layer of try/catch means a retailer fetch can
+ * NEVER be broken by usage logging even if either contract were ever
+ * violated (task Part E section 1 / Part G section 6: "usage logging
+ * failure must NEVER break the retailer fetch").
+ *
+ * Deliberately does NOT pass a hostname (task Part G section 2: "prefer
+ * low-cardinality aggregation") — once fetches are batched by
+ * (operation, status) across potentially many different retailers, a
+ * single hostname per aggregated row would no longer mean anything
+ * specific; the batch's own `operation` tag is the useful dimension here.
  */
-async function logRetailerFetchUsage(operation: RetailerFetchOperation, status: "success" | "failure", latencyMs: number, hostname: string): Promise<void> {
+async function logRetailerFetchUsage(operation: RetailerFetchOperation, status: "success" | "failure", latencyMs: number): Promise<void> {
   try {
-    await recordServiceUsageEvent({ service: "retailer_fetch", operation, status, latencyMs, metadata: { hostname } });
+    await recordRetailerFetchUsage(operation, status, latencyMs);
   } catch {
     // Never let a usage-logging failure propagate into the actual fetch.
   }
@@ -248,14 +255,14 @@ export async function safeFetchText(options: SafeFetchOptions): Promise<SafeFetc
       // failed, unlike the budget/scope/URL-validation checks above, which
       // never made a real request at all and are correctly never logged
       // here.
-      await logRetailerFetchUsage(options.operation, "failure", Date.now() - fetchStartedAt, validated.value.hostname);
+      await logRetailerFetchUsage(options.operation, "failure", Date.now() - fetchStartedAt);
 
       return { ok: false, reason: isTimeout ? "timeout" : "network_error" };
     } finally {
       clearTimeout(timeoutId);
     }
 
-    await logRetailerFetchUsage(options.operation, "success", Date.now() - fetchStartedAt, validated.value.hostname);
+    await logRetailerFetchUsage(options.operation, "success", Date.now() - fetchStartedAt);
 
     // `redirect: "manual"` surfaces a redirect as an opaqueredirect-shaped
     // response in a browser, but in the Workers/undici fetch implementation
