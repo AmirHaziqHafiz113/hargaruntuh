@@ -134,3 +134,20 @@ describe("recoverStuckRun — resumable web-crawl vs. cancel-everything-else (ta
     });
   });
 });
+
+describe("recoverStuckRun — scheduler as the recovery trigger (shopee-my automatic recovery)", () => {
+  it("applies the SAME transition as the admin path (non-web-crawl -> cancelled) and records who triggered it, with age and threshold", async () => {
+    const { update } = mockUpdateChain([{ id: "run-1" }]);
+    const outcome = await recoverStuckRun("run-1", baseSnapshot({ sourceType: "api" }), { recoveredBy: "scheduler" });
+
+    expect(outcome).toBe("recovered");
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ status: "cancelled" }));
+    expect(recordOperationalEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "source_recovered",
+        importRunId: "run-1",
+        metadata: expect.objectContaining({ trigger: "scheduler", recoveredRunId: "run-1", staleThresholdMinutes: 30 }),
+      })
+    );
+  });
+});

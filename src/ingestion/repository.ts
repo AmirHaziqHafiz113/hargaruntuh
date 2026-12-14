@@ -90,7 +90,7 @@ export async function findDataSource(
  * is explicitly cleared, even though NULL is already the column default —
  * see supabase/migrations/0008_import_run_control.sql.
  */
-export async function createImportRun(dataSourceId: string): Promise<string> {
+export async function createImportRun(dataSourceId: string, metadata?: Record<string, unknown>): Promise<string> {
   const nowIso = new Date().toISOString();
 
   const { data, error } = await supabaseAdmin
@@ -101,6 +101,7 @@ export async function createImportRun(dataSourceId: string): Promise<string> {
       started_at: nowIso,
       heartbeat_at: nowIso,
       cancellation_requested_at: null,
+      ...(metadata ? { metadata } : {}),
     })
     .select("id")
     .single();
@@ -636,6 +637,7 @@ interface ListingRow {
   id: string;
   product_id: string;
   current_price: number | string;
+  affiliate_url: string | null;
 }
 
 async function selectListing(
@@ -645,7 +647,7 @@ async function selectListing(
 ): Promise<ListingRow | null> {
   const { data, error } = await supabaseAdmin
     .from("listings")
-    .select("id, product_id, current_price")
+    .select("id, product_id, current_price, affiliate_url")
     .eq("marketplace_id", marketplaceId)
     .eq("external_product_id", externalProductId)
     .eq("external_variant_id", externalVariantId)
@@ -763,6 +765,31 @@ async function resolveOrCreateProduct(listing: ValidatedListing, context: Persis
   return createProduct(listing, context.categoryId);
 }
 
+/**
+ * Optional ENRICHMENT columns: facts about a listing that only some sources
+ * (or some observations) carry — an affiliate link captured through the
+ * manual/extension flow, an image, rating, review count, stock status.
+ *
+ * On an UPDATE of an existing listing, an incoming observation that does not
+ * carry one of these (null/undefined) must NOT erase what is already stored:
+ * a thinner observation (e.g. an Apify search row) knows less than the row it
+ * is refreshing, which says nothing about the value being gone. A PRESENT
+ * incoming value still replaces the stored one. On INSERT there is nothing
+ * to preserve, so an absent value is simply stored as null.
+ *
+ * Deliberately NOT in this list:
+ *   - current_price: the observation itself — always written (and compared by
+ *     persistListing to decide price_history).
+ *   - original_price: describes the SAME observation as current_price (the
+ *     "was" price it is currently discounted from). Preserving an old value
+ *     when the new observation has none would keep showing a stale
+ *     strikethrough price after a sale ends, so an absent original_price
+ *     intentionally still clears it (existing behaviour, unchanged).
+ *   - title / product_url / currency / merchant_id: required identity-ish
+ *     fields, always present after validation.
+ */
+const PRESERVED_WHEN_ABSENT_COLUMNS = ["affiliate_url", "image_url", "stock_status", "rating", "review_count"] as const;
+
 /** Listing columns the engine is allowed to overwrite on every import. */
 function mutableListingFields(
   listing: ValidatedListing,
@@ -786,6 +813,36 @@ function mutableListingFields(
     last_seen_at: seenAt,
     updated_at: seenAt,
   };
+}
+
+/**
+ * The UPDATE payload for an existing listing: the same fields as an insert,
+ * minus every enrichment column the incoming observation does not carry — an
+ * omitted key in a Supabase update leaves the stored value untouched.
+ */
+export function mutableListingUpdateFields(
+  listing: ValidatedListing,
+  merchantId: string,
+  seenAt: string,
+  existingAffiliateUrl?: string | null
+): Record<string, unknown> {
+  const fields = mutableListingFields(listing, merchantId, seenAt);
+
+  for (const column of PRESERVED_WHEN_ABSENT_COLUMNS) {
+    if (fields[column] === null || fields[column] === undefined) {
+      delete fields[column];
+    }
+  }
+
+  // "Ensure affiliate URL if absent": a generated default fills a null/blank
+  // stored value only. An explicit incoming affiliateUrl was already kept
+  // above, and any existing non-blank link (manual / extension) is never
+  // touched.
+  if (fields.affiliate_url === undefined && listing.defaultAffiliateUrl && !existingAffiliateUrl?.trim()) {
+    fields.affiliate_url = listing.defaultAffiliateUrl;
+  }
+
+  return fields;
 }
 
 export interface PersistListingContext {
@@ -837,6 +894,8 @@ export async function persistListing(
       external_variant_id: listing.externalVariantId,
       first_seen_at: seenAt,
       ...mutableListingFields(listing, context.merchantId, seenAt),
+      // A brand-new listing with no affiliate link of its own gets the generated default, if any.
+      affiliate_url: listing.affiliateUrl ?? listing.defaultAffiliateUrl ?? null,
     })
     .select("id")
     .single();
@@ -874,7 +933,7 @@ async function updateExistingListing(
 ): Promise<PersistListingResult> {
   const { error } = await supabaseAdmin
     .from("listings")
-    .update(mutableListingFields(listing, context.merchantId, seenAt))
+    .update(mutableListingUpdateFields(listing, context.merchantId, seenAt, existing.affiliate_url))
     .eq("id", existing.id);
 
   if (error) {

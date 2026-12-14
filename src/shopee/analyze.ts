@@ -52,6 +52,7 @@ import { classifyProductTitleCategory } from "@/ingestion/category-resolver";
 import { persistNormalizedListingObservation } from "@/ingestion/observe-listing";
 import { loadMarketplaceIds } from "@/ingestion/repository";
 import { DEFAULT_VARIANT_ID, type NormalizedListing } from "@/ingestion/types";
+import type { ManagementSource } from "@/deals/types";
 import { autoQueueSocialCandidatesForActivatedDeals } from "@/social/automation/queue-service";
 import { passesCheapDealFilter, type DealFilterRejectionReason } from "@/watcher/deal-filter";
 import type { DealJudge, DealJudgeInput, DealJudgeVerdict } from "@/watcher/types";
@@ -72,7 +73,10 @@ import { extractStoredJudgeCache, resolveJudgeCache } from "./judge-cache";
 import { buildShopeeMarketJudge } from "./market-deal-judge";
 import { extractKnownRetailerUrls } from "./market/known-retailer-urls";
 import type { MarketPriceProviderResult, MarketPriceQuery } from "./market/types";
-import { qualifyShopeeDealAgainstMarket, type ShopeeMarketQualification } from "./market-qualify";
+import { evaluatePriceIntelligence, type IntelligenceResult } from "@/intelligence/pipeline";
+import type { PricePoint } from "@/intelligence/types";
+import { hasIndependentMarketEvidence, qualifyShopeeDealAgainstMarket, type ShopeeMarketQualification } from "./market-qualify";
+import { MANUAL_DEAL_EXISTS_REASON } from "./apify-verification-report";
 import { completeShopeeRefreshJob } from "./refresh-queue";
 import { resolveShopeeAffiliateLink } from "./resolve-link";
 import type {
@@ -119,11 +123,33 @@ export interface ShopeeDealMetadata {
 }
 
 export interface ShopeeDealPipelineOptions {
+  /** Which management_source the resulting deal row carries. Default "manual" (admin / Chrome-extension flow); "automated" for Apify discovery. */
+  managementSource?: ManagementSource;
   /** Overridable for tests. Defaults to createDeepSeekDealJudge(). */
   judge?: DealJudge;
   dealMetadata?: ShopeeDealMetadata;
   /** Overridable for tests — see market-qualify.ts. Defaults to the real (Cheapskit-existing-data-only) provider. */
   fetchMarketObservations?: (query: MarketPriceQuery) => Promise<MarketPriceProviderResult>;
+  /**
+   * The listing has ALREADY been persisted by the caller (the Apify ingestion
+   * run did it moments ago). Skips the redundant listing re-persist and the
+   * refresh-queue completion — roughly 7-10 Supabase requests saved on a path
+   * that is request-budgeted. The listing is only referenced by id from here on.
+   */
+  existingListingId?: string;
+  /**
+   * Called immediately before the AI judge. Returning a string DEFERS the
+   * verification: the judge is not called, no deal is created/updated/expired,
+   * and the result is the existing AI_UNAVAILABLE ("verification unavailable,
+   * retry later") outcome. Used by the budget-bounded automated path when its
+   * market evidence was cut short by the request budget.
+   */
+  deferJudge?: () => string | null;
+  /**
+   * Automated runs only: resolves this listing's own price points for historical price intelligence (null =
+   * unavailable, which is "no information", never a verdict). Omitted by the manual flow, whose behaviour is unchanged.
+   */
+  loadHistoryPoints?: () => Promise<PricePoint[] | null>;
 }
 
 export interface AnalyzeShopeeLinkOptions extends ShopeeDealPipelineOptions {
@@ -195,12 +221,16 @@ function buildMarketBenchmark(qualification: ShopeeMarketQualification): ShopeeD
  * touches a deal that is BOTH currently `active` AND `manual` — an
  * already-expired/candidate/automated row is left alone.
  */
-async function expireIfStaleActiveManualDeal(
+async function expireIfStaleActiveOwnedDeal(
+  owner: ManagementSource,
   dealId: string | null | undefined,
   status: string | null | undefined,
   managementSource: string | null | undefined
 ): Promise<void> {
-  if (dealId && status === "active" && managementSource === "manual") {
+  // Only a deal owned by THIS pipeline mode is ever expired: a manual run
+  // never touches an automated row and an automated (Apify) run never
+  // touches a manual one.
+  if (dealId && status === "active" && managementSource === owner) {
     await expireManualShopeeDeal(dealId);
   }
 }
@@ -231,6 +261,11 @@ export async function runShopeeDealPipeline(
   options: ShopeeDealPipelineOptions = {}
 ): Promise<AnalyzeShopeeLinkResult> {
   const { currentPrice } = facts;
+  // Who owns the deal row this run may create/refresh/expire. Defaults to the
+  // original manual/extension behaviour; the Apify path passes "automated"
+  // (src/shopee/apify-verification.ts) so it reuses this exact qualification
+  // + judging logic without ever being recorded as a manual deal.
+  const owner: ManagementSource = options.managementSource ?? "manual";
 
   // Resolved BEFORE market qualification (rather than only once the
   // deterministic filter passes) so every outcome below — including the
@@ -258,6 +293,22 @@ export async function runShopeeDealPipeline(
   const snapshot = await loadExistingShopeeDealSnapshot(marketplaceId, facts.itemId, DEFAULT_VARIANT_ID);
   const storedJudge = snapshot ? extractStoredJudgeCache(snapshot.reason) : null;
 
+  // An automated (Apify) run never competes with a manual deal: the manual
+  // flow owns that row and its own recheck cycle. Returned BEFORE any Tavily/
+  // DeepSeek work.
+  if (owner === "automated" && snapshot?.dealId && snapshot.managementSource === "manual") {
+    return {
+      status: "ALREADY_EXISTS",
+      facts,
+      discountPercent: snapshot.discountPercent ?? 0,
+      savingsAmount: snapshot.savingsAmount ?? 0,
+      score: 0,
+      verdictReason: MANUAL_DEAL_EXISTS_REASON,
+      dealId: snapshot.dealId,
+      listingId: snapshot.listingId,
+    };
+  }
+
   // -----------------------------------------------------------------------
   // Cost-saver: cross-batch recent-analysis reuse (task Part B section 9)
   // -----------------------------------------------------------------------
@@ -273,7 +324,7 @@ export async function runShopeeDealPipeline(
   if (
     snapshot?.dealId &&
     snapshot.dealStatus === "active" &&
-    snapshot.managementSource === "manual" &&
+    snapshot.managementSource === owner &&
     storedJudge &&
     canReuseRecentAnalysis({
       currentPrice,
@@ -317,14 +368,42 @@ export async function runShopeeDealPipeline(
     { fetchMarketObservations: options.fetchMarketObservations }
   );
 
+  // PRICE & MARKET INTELLIGENCE (automated runs only; the manual flow is unchanged). One deterministic fusion of the
+  // market observations just accepted (cached + live), Cheapskit's own price history, official RRP and the seller's
+  // claim. Only a safe fusion may supply the reference price and the independent evidence an automated deal needs.
+  let intelligence: IntelligenceResult | null = null;
+
+  if (owner === "automated") {
+    intelligence = await evaluatePriceIntelligence({
+      currentPrice,
+      shopeeTitle: facts.title,
+      sellerOriginalPrice: facts.referencePrice,
+      marketObservations: qualification.marketEvidence.observations,
+      loadHistoryPoints: options.loadHistoryPoints,
+    });
+  }
+
+  const intelligenceSafe = intelligence?.fused.safeForAutomatedActivation === true;
+  const historyOnlyReference = intelligenceSafe && intelligence?.fused.referenceSource === "history";
+  // The fused reference replaces the market median/seller price only when it is SAFE; otherwise the original
+  // qualification stands (and an automated run stops below for lack of independent evidence).
+  const effectiveReferencePrice = owner === "automated" && intelligenceSafe ? (intelligence!.fused.referencePrice as number) : qualification.referencePrice;
+
   const filterResult = passesCheapDealFilter({
     currentPrice,
-    referencePrice: qualification.referencePrice,
+    referencePrice: effectiveReferencePrice,
     availability: facts.availability,
   });
 
   if (!filterResult.passes) {
-    await expireIfStaleActiveManualDeal(snapshot?.dealId, snapshot?.dealStatus, snapshot?.managementSource);
+    // A pure DATA GAP (no market evidence AND no reference at all) is missing information, not a negative verdict: an
+    // automated deal is never expired for it (an evidence/intelligence outage must not retire a valid deal). Manual
+    // behaviour is unchanged.
+    const dataGapOnly = qualification.evidenceType === null && filterResult.reason === "NO_REFERENCE_OR_PREVIOUS_PRICE";
+
+    if (!(owner === "automated" && dataGapOnly)) {
+      await expireIfStaleActiveOwnedDeal(owner, snapshot?.dealId, snapshot?.dealStatus, snapshot?.managementSource);
+    }
 
     // Distinguish a genuine DATA GAP ("Cheapskit found no Malaysian retail
     // comparison AND Shopee showed no reference price at all") from every
@@ -341,6 +420,7 @@ export async function runShopeeDealPipeline(
         status: "MARKET_BENCHMARK_UNAVAILABLE",
         reason: "No credible Malaysian retail comparison was found for this product yet.",
         facts,
+        ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
       };
     }
 
@@ -349,10 +429,29 @@ export async function runShopeeDealPipeline(
 
   // filterResult.passes guarantees both numbers below are real, positive,
   // and currentPrice < referencePrice — see deal-filter.ts's own contract.
+  // CHEAPSKIT RULE: the seller's own original / strike-through price is never, by itself, enough to
+  // activate an AUTOMATED deal. Without independent evidence (credible external Malaysian retail
+  // pricing at HIGH/MEDIUM confidence) an automated run stops here: no AI judge call, no deal write,
+  // no expiry of an existing deal (thin evidence can be our own request cap, not a verdict on the
+  // deal). The manual / extension flow is unchanged — a human reviews that path.
+  // Safety gate (deterministic — nothing after this point, including the AI judge, can override it): an automated deal
+  // needs a SAFE fused reference AND either the existing independent market-evidence rule or meaningful history.
+  if (owner === "automated" && !(intelligenceSafe && (hasIndependentMarketEvidence(qualification) || historyOnlyReference))) {
+    return {
+      status: "MARKET_BENCHMARK_UNAVAILABLE",
+      reason:
+        "No independent Malaysian market evidence (credible external retail pricing) was found. The seller's own original price alone is never enough to activate an automated deal.",
+      facts,
+      ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
+    };
+  }
+
   const discountPercent = filterResult.discountPercent as number;
   const savingsAmount = filterResult.savingsAmount as number;
-  const referencePrice = qualification.referencePrice as number;
-  const evidenceType = qualification.evidenceType as NonNullable<ShopeeMarketQualification["evidenceType"]>;
+  const referencePrice = effectiveReferencePrice as number;
+  const evidenceType: NonNullable<ShopeeMarketQualification["evidenceType"]> = historyOnlyReference
+    ? "CHEAPSKIT_PRICE_HISTORY"
+    : (qualification.evidenceType as NonNullable<ShopeeMarketQualification["evidenceType"]>);
   const marketBenchmark = buildMarketBenchmark(qualification);
   const comparison = buildComparison(qualification);
 
@@ -373,6 +472,8 @@ export async function runShopeeDealPipeline(
       listingId: snapshot.listingId,
       evidenceType,
       ...(marketBenchmark ? { marketBenchmark } : {}),
+    ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
+      ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
       ...(comparison ? { comparison } : {}),
     };
   }
@@ -418,10 +519,18 @@ export async function runShopeeDealPipeline(
     categorySlug: classifyProductTitleCategory(facts.title),
   };
 
-  const observation = await persistNormalizedListingObservation(listing);
+  let listingId: string;
 
-  if (!observation.ok) {
-    return { status: "RESOLUTION_FAILED", reason: `Could not save the observed product: ${observation.reason}` };
+  if (options.existingListingId !== undefined) {
+    listingId = options.existingListingId;
+  } else {
+    const observation = await persistNormalizedListingObservation(listing);
+
+    if (!observation.ok) {
+      return { status: "RESOLUTION_FAILED", reason: `Could not save the observed product: ${observation.reason}` };
+    }
+
+    listingId = observation.listingId;
   }
 
   // Shopee Priority Refresh Scheduler (task Part H section 12): "reuse the
@@ -434,10 +543,29 @@ export async function runShopeeDealPipeline(
   // (never the public/high-volume retailer-fetch hot path the prior
   // incident was about) — a dropped background promise on a Cloudflare
   // Worker is a real risk this codebase already learned to avoid.
-  await completeShopeeRefreshJob(observation.listingId);
+  if (options.existingListingId === undefined) {
+    await completeShopeeRefreshJob(listingId);
+  }
 
-  const existingDeal = await findExistingDeal(observation.listingId);
+  const existingDeal = await findExistingDeal(listingId);
   const eventType = existingDeal ? "PRICE_DROP" : "NEW_DEAL";
+
+  // Second guard (the snapshot above only sees active/candidate rows): never
+  // let an automated run proceed to the DealJudge / upsert against a row a
+  // human-driven flow owns.
+  if (owner === "automated" && existingDeal?.managementSource === "manual") {
+    return {
+      status: "ALREADY_EXISTS",
+      facts,
+      discountPercent,
+      savingsAmount,
+      score: 0,
+      verdictReason: MANUAL_DEAL_EXISTS_REASON,
+      dealId: existingDeal.id,
+      listingId,
+      evidenceType,
+    };
+  }
 
   const judgeInput: DealJudgeInput = {
     product: {
@@ -454,7 +582,7 @@ export async function runShopeeDealPipeline(
     retailer: { sourceId: SHOPEE_RETAILER_SOURCE_ID, marketplaceSlug: SHOPEE_MARKETPLACE_SLUG, name: "Shopee Malaysia" },
     provenance: { watchPageUrl: facts.canonicalUrl },
     // This flow only ever reaches here with an admin-supplied affiliate URL.
-    affiliateAvailable: true,
+    affiliateAvailable: facts.affiliateUrl.length > 0,
     evidenceType: "RETAILER_REFERENCE",
     eventType,
   };
@@ -498,7 +626,14 @@ export async function runShopeeDealPipeline(
 
   let verdict: DealJudgeVerdict;
 
-  if (judgeCacheDecision.reuse) {
+  const deferral = options.deferJudge?.() ?? null;
+
+  if (deferral !== null) {
+    // Same shape the judge itself returns when AI is unavailable, so the
+    // existing AI_UNAVAILABLE handling below applies: nothing is created,
+    // refreshed or expired, and the listing/price history stay as stored.
+    verdict = { verdict: "WATCH", score: 0, reason: `${AI_UNAVAILABLE_REASON_PREFIX} — ${deferral}` };
+  } else if (judgeCacheDecision.reuse) {
     logCostOptimization("deal-judge", "FINGERPRINT_CACHE_HIT");
     verdict = { verdict: judgeCacheDecision.verdict, score: judgeCacheDecision.score, reason: judgeCacheDecision.reason };
   } else {
@@ -513,7 +648,21 @@ export async function runShopeeDealPipeline(
       buildShopeeMarketJudge(
         facts.title,
         { price: currentPrice, qualifier: facts.priceQualifier, sellerOriginalPrice: facts.referencePrice },
-        qualification
+        qualification,
+        ...(intelligence
+          ? [{
+              referencePrice: intelligence.fused.referencePrice,
+              referenceSource: intelligence.fused.referenceSource,
+              confidence: intelligence.fused.confidence,
+              dealConfidence: intelligence.fused.dealConfidence,
+              discountVsReferencePct: intelligence.fused.discountVsReferencePct,
+              historicalPosition: intelligence.fused.historicalPosition,
+              marketRetailerCount: intelligence.fused.marketRetailerCount,
+              median90d: intelligence.fused.median90d,
+              historicalLow90d: intelligence.fused.historicalLow90d,
+              historyQuality: intelligence.fused.historyQuality,
+            }]
+          : [])
       );
 
     verdict = await judge.evaluate(judgeInput);
@@ -524,7 +673,7 @@ export async function runShopeeDealPipeline(
   }
 
   if (verdict.verdict === "IGNORE") {
-    await expireIfStaleActiveManualDeal(existingDeal?.id, existingDeal?.status, existingDeal?.managementSource);
+    await expireIfStaleActiveOwnedDeal(owner, existingDeal?.id, existingDeal?.status, existingDeal?.managementSource);
 
     return {
       status: "IGNORE",
@@ -535,6 +684,8 @@ export async function runShopeeDealPipeline(
       verdictReason: verdict.reason,
       evidenceType,
       ...(marketBenchmark ? { marketBenchmark } : {}),
+    ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
+      ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
       ...(comparison ? { comparison } : {}),
     };
   }
@@ -544,7 +695,7 @@ export async function runShopeeDealPipeline(
   if (verdict.verdict === "STRONG_DEAL" && verdict.score >= minScore) {
     const upserted = await upsertManualShopeeDeal(
       {
-        listingId: observation.listingId,
+        listingId,
         currentPrice,
         referencePrice,
         savingsAmount,
@@ -562,6 +713,8 @@ export async function runShopeeDealPipeline(
         voucherSavings: options.dealMetadata?.voucherSavings,
         marketBenchmark,
         comparison,
+        managementSource: owner,
+        priceIntelligence: intelligence?.snapshot ?? null,
       },
       existingDeal
     );
@@ -599,18 +752,20 @@ export async function runShopeeDealPipeline(
       score: verdict.score,
       verdictReason: verdict.reason,
       dealId: upserted.dealId,
-      listingId: observation.listingId,
+      listingId,
       evidenceType,
       ...(facts.referencePrice != null ? { sellerOriginalPrice: facts.referencePrice } : {}),
       ...(options.dealMetadata?.sellerProductDiscount != null ? { sellerProductDiscount: options.dealMetadata.sellerProductDiscount } : {}),
       ...(options.dealMetadata?.voucherPrice != null ? { voucherPrice: options.dealMetadata.voucherPrice } : {}),
       ...(options.dealMetadata?.voucherSavings != null ? { voucherSavings: options.dealMetadata.voucherSavings } : {}),
       ...(marketBenchmark ? { marketBenchmark } : {}),
+    ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
+      ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
       ...(comparison ? { comparison } : {}),
     };
   }
 
-  await expireIfStaleActiveManualDeal(existingDeal?.id, existingDeal?.status, existingDeal?.managementSource);
+  await expireIfStaleActiveOwnedDeal(owner, existingDeal?.id, existingDeal?.status, existingDeal?.managementSource);
 
   return {
     status: "WATCH",
@@ -625,6 +780,7 @@ export async function runShopeeDealPipeline(
     ...(options.dealMetadata?.voucherPrice != null ? { voucherPrice: options.dealMetadata.voucherPrice } : {}),
     ...(options.dealMetadata?.voucherSavings != null ? { voucherSavings: options.dealMetadata.voucherSavings } : {}),
     ...(marketBenchmark ? { marketBenchmark } : {}),
+    ...(intelligence ? { priceIntelligence: intelligence.snapshot } : {}),
     ...(comparison ? { comparison } : {}),
   };
 }

@@ -42,6 +42,14 @@ export interface NormalizedListing {
   currency: string;
   productUrl: string;
   affiliateUrl?: string;
+  /**
+   * A generated affiliate URL used ONLY when the listing has none: written on
+   * insert when `affiliateUrl` is absent, and on update only if the stored
+   * affiliate_url is null/blank. Never replaces an existing non-blank value
+   * (manual / extension-captured links win) and never overrides an explicit
+   * `affiliateUrl`. See persistListing in repository.ts.
+   */
+  defaultAffiliateUrl?: string;
   imageUrl?: string;
   stockStatus?: string;
   rating?: number;
@@ -64,10 +72,49 @@ export interface ValidatedListing extends NormalizedListing {
 export interface IngestionAdapter {
   /** Must match an existing, active `data_sources.slug`. */
   sourceSlug: string;
-  /** Fetch/read the raw items. Throwing here fails the whole run. */
-  load(): Promise<unknown[]>;
+  /** Fetch/read the raw items. Throwing here fails the whole run. `context` identifies the run (and who started it) for adapters that need it. */
+  load(context?: IngestionLoadContext): Promise<unknown[]>;
   /** Translate one raw item. Throwing here rejects only that item. */
   normalize(raw: unknown): NormalizedListing | Promise<NormalizedListing>;
+
+  /**
+   * Optional post-run hook for source-specific follow-up work that needs the
+   * ids of what this run actually persisted (e.g. the shopee-my adapter's
+   * capped, Shopee-specific deal verification). Called by runIngestion only
+   * when the run finished `succeeded`, after the run row is finalized — and
+   * also when nothing was persisted (an empty list), so the hook can record
+   * "no candidates" instead of staying silent.
+   * Failures are caught and logged by the engine — never fail the import.
+   */
+  afterIngestion?(persisted: PersistedIngestionItem[], context: IngestionRunContext): Promise<void>;
+}
+
+/** What load() is told about the run it belongs to. */
+export interface IngestionLoadContext {
+  runId: string;
+  /** "scheduled" when the cron scheduler started the run; absent for a manual (admin) run. */
+  trigger?: ImportRunTrigger;
+}
+
+/** Identifies the finished run to an afterIngestion hook, so follow-up work can record its outcome against it. */
+export interface IngestionRunContext {
+  runId: string;
+  sourceId: string;
+  sourceSlug: string;
+  /**
+   * `import_runs.metadata` exactly as THIS run wrote it at creation (`{ trigger }` for a scheduled run, `{}` otherwise).
+   * Lets a hook that merges its own key into the metadata skip re-reading the row (one request) — valid only because
+   * nothing else writes metadata for a run of this shape between creation and this hook.
+   */
+  runMetadata?: Record<string, unknown>;
+}
+
+/** One item runIngestion successfully persisted, handed to IngestionAdapter.afterIngestion. */
+export interface PersistedIngestionItem {
+  raw: unknown;
+  listingId: string;
+  created: boolean;
+  priceChanged: boolean;
 }
 
 /** Machine-readable reason a field failed validation. */
@@ -102,6 +149,9 @@ export type ImportRunStatus =
   | "succeeded"
   | "failed"
   | "cancelled";
+
+/** Who started a run. Stored at `import_runs.metadata.trigger` only for scheduled runs; absent means a manual (admin) run. */
+export type ImportRunTrigger = "scheduled";
 
 /** Machine-readable reason an item or a run failed. Stored in `import_errors.error_code`. */
 export type IngestionErrorCode =

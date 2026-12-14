@@ -36,6 +36,8 @@
 import "server-only";
 
 import { domainOf, isExcludedResult, rankResultRelevance } from "../retail-discovery/domain-filter";
+import { normalizeModelCode } from "../../product-identity";
+import { extractSizeTokens } from "../size-tokens";
 import { searchTavilyWeb } from "./client";
 import type { TavilySearchEnv } from "./config";
 import type { DiscoveredUrlCandidate, RetailUrlDiscoveryOptions, RetailUrlDiscoveryProvider, RetailUrlDiscoveryQuery, RetailUrlDiscoveryResult } from "../retail-url-discovery-types";
@@ -129,9 +131,26 @@ export function buildTavilySearchQueries(query: RetailUrlDiscoveryQuery): string
     return [];
   }
 
-  const searchTerm = query.modelNumber && query.modelNumber.trim().length > 0 ? query.modelNumber.trim() : productName;
+  const code = query.modelNumber?.trim() ?? "";
 
-  return [`"${searchTerm}" Malaysia price`, `"${searchTerm}" Malaysia buy`].slice(0, MAX_TAVILY_SEARCHES);
+  if (code === "") {
+    // No explicit model code: the existing generic behaviour, unchanged.
+    return [`"${productName}" Malaysia price`, `"${productName}" Malaysia buy`].slice(0, MAX_TAVILY_SEARCHES);
+  }
+
+  // Strong identity: the exact code leads BOTH queries and the brand rides along (retailers index by brand + code), then
+  // query 1 adds the capacity/size spec found in the title ("2.0HP") and query 2 adds a few product-family words. Still
+  // exactly two queries at most — better targeted, not more of them.
+  const brand = (query.brand ?? "").trim();
+  const sizeSpecs = extractSizeTokens(`${query.model ?? ""} ${query.variant ?? ""}`).map((token) => `${token.value}${token.unit}`);
+  const first = [`"${code}"`, brand, sizeSpecs[0] ?? "", "Malaysia price"].filter(Boolean).join(" ");
+  const familyWords = (query.model ?? "")
+    .split(/\s+/)
+    .filter((word) => word.length >= 3 && !QUERY_NOISE_WORDS.has(word.toLowerCase()) && normalizeModelCode(word) !== normalizeModelCode(code) && !/^\d/.test(word))
+    .slice(0, 3);
+  const second = [`"${code}"`, brand, ...familyWords, "Malaysia buy"].filter(Boolean).join(" ");
+
+  return [first, second].slice(0, MAX_TAVILY_SEARCHES);
 }
 
 export interface TavilyRetailUrlDiscoveryDependencies {

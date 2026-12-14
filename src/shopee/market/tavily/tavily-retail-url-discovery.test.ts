@@ -38,8 +38,24 @@ describe("buildTavilySearchQueries", () => {
   it("prefers a strong model number as the search term for BOTH queries when present", () => {
     const queries = buildTavilySearchQueries({ ...QUERY, modelNumber: "WH-1000XM5" });
 
-    expect(queries[0]).toBe('"WH-1000XM5" Malaysia price');
-    expect(queries[1]).toBe('"WH-1000XM5" Malaysia buy');
+    expect(queries[0]).toBe('"WH-1000XM5" razer Malaysia price');
+    expect(queries[1]).toBe('"WH-1000XM5" razer barracuda Malaysia buy');
+  });
+
+  it("production case: the exact model code survives (the 4-token phrase cap used to cut it off) with brand + capacity, still two queries", () => {
+    const queries = buildTavilySearchQueries({
+      brand: "sharp",
+      model: "J-Tech Inverter Plasmacluster Air Conditioner 2.0HP",
+      modelNumber: "AHXP18YMD",
+      searchName: "sharp j-tech inverter plasmacluster air conditioner 2.0hp",
+    });
+
+    expect(queries).toEqual(['"AHXP18YMD" sharp 2hp Malaysia price', '"AHXP18YMD" sharp J-Tech Inverter Plasmacluster Malaysia buy']);
+    expect(queries.length).toBeLessThanOrEqual(MAX_TAVILY_SEARCHES);
+  });
+
+  it("no model code: keeps the existing generic brand + family phrase", () => {
+    expect(buildTavilySearchQueries({ brand: "sharp", model: "J-Tech Inverter Plasmacluster Air Conditioner", searchName: "x" })[0]).toBe('"sharp J-Tech Inverter Plasmacluster Air" Malaysia price');
   });
 
   it("returns no queries at all when brand/model/searchName yield nothing usable", () => {

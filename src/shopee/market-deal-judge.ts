@@ -43,6 +43,7 @@ Rules, followed strictly:
 - The nationwide retail comparison (realDiscountPercent, vsLowestRetailDiscountPercent, vsRrpDiscountPercent) should carry MAJOR weight in your score whenever market confidence is HIGH or MEDIUM — this is Cheapskit's primary value proposition.
 - "qualifier": "AFTER_VOUCHER" means the Shopee price shown is CONDITIONAL on a voucher the buyer may or may not receive — you may still judge worth from it, but your reason must make this conditionality explicit (e.g. "with an applicable voucher"), never state it as an unconditional price.
 - When market confidence is LOW, say so plainly and describe the evidence as "limited" rather than "typical" — still usable, just weaker. When market confidence is MARKET_MATCH_UNCERTAIN or INSUFFICIENT_EVIDENCE, there is no usable market comparison at all: reduce your confidence in the verdict accordingly, judge conservatively from whatever Shopee-side evidence exists, and say plainly that no reliable market comparison exists — never claim one anyway.
+- When an "intelligence" object is present it is Cheapskit's own deterministic evidence summary (reference price and source, confidence, historical position such as a 90-day low, retailer count). Treat its numbers as facts: you may weigh commercial attractiveness and context, but never contradict them or claim evidence it does not state (for example never call something a historical low unless historicalPosition says so).
 - Keep the reason short (one or two sentences, plain text), and EXPLAIN the market comparison when evidence allows it (e.g. "Shopee shows RM88.91 with an applicable voucher, and comparable Malaysian retailers sell this around RM259 — that is about 66% below the typical retail price.").
 
 Verdicts:
@@ -74,6 +75,7 @@ interface CompactMarketJudgeInput {
   };
   /** Merchant names + prices ONLY — judgment context, never a citation DeepSeek can echo as if it found the source itself. */
   sources: Array<{ merchant: string; price: number }>;
+  intelligence?: JudgeIntelligenceSummary;
   derived: {
     sellerClaimedDiscountPercent: number | null;
     realDiscountPercent: number | null;
@@ -136,8 +138,23 @@ const AI_UNAVAILABLE_VERDICT: DealJudgeVerdict = {
   reason: "AI Deal Judge unavailable — retained for later re-judging.",
 };
 
+/** Deterministic evidence summary handed to the judge. The judge may weigh qualitative context; it cannot change these numbers or the safety gate (the pipeline never reaches the judge when the gate is false). */
+export interface JudgeIntelligenceSummary {
+  referencePrice: number | null;
+  referenceSource: string;
+  confidence: string;
+  dealConfidence: string;
+  discountVsReferencePct: number | null;
+  historicalPosition: string;
+  marketRetailerCount: number;
+  median90d: number | null;
+  historicalLow90d: number | null;
+  historyQuality: string;
+}
+
 export interface ShopeeMarketJudgeInput {
   productTitle: string;
+  priceIntelligence?: JudgeIntelligenceSummary;
   shopeeEvidence: ShopeeMarketJudgeShopeeEvidence;
   marketEvidence: MarketBenchmarkResult;
   comparison: ShopeeVsMarketComparison;
@@ -162,6 +179,7 @@ export async function judgeShopeeDealWithMarketContext(input: ShopeeMarketJudgeI
     sources: input.marketEvidence.observations
       .filter((observation) => observation.sourceType !== "OFFICIAL_MY_RRP")
       .map((observation) => ({ merchant: observation.merchantName, price: observation.price })),
+    ...(input.priceIntelligence ? { intelligence: input.priceIntelligence } : {}),
     derived: {
       sellerClaimedDiscountPercent: input.comparison.sellerClaimedDiscountPercent,
       realDiscountPercent: input.comparison.realDiscountPercent,
@@ -201,7 +219,8 @@ export async function judgeShopeeDealWithMarketContext(input: ShopeeMarketJudgeI
 export function buildShopeeMarketJudge(
   productTitle: string,
   shopeeEvidence: ShopeeMarketJudgeShopeeEvidence,
-  qualification: Pick<ShopeeMarketQualification, "marketEvidence" | "comparison">
+  qualification: Pick<ShopeeMarketQualification, "marketEvidence" | "comparison">,
+  priceIntelligence?: JudgeIntelligenceSummary
 ): DealJudge {
   return {
     async evaluate(): Promise<DealJudgeVerdict> {
@@ -210,6 +229,7 @@ export function buildShopeeMarketJudge(
         shopeeEvidence,
         marketEvidence: qualification.marketEvidence,
         comparison: qualification.comparison,
+        ...(priceIntelligence ? { priceIntelligence } : {}),
       });
     },
   };

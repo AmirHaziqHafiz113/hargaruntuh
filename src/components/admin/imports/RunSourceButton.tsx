@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState } from "react";
+import { useRouter } from "next/navigation";
+import { useActionState, useEffect } from "react";
 
 import { runSourceNowAction } from "@/lib/admin/imports/actions";
 import { IDLE_IMPORT_OPERATION_STATE } from "@/lib/admin/imports/types";
@@ -27,6 +28,15 @@ interface RunSourceButtonProps {
 export function RunSourceButton({ sourceId, sourceName }: RunSourceButtonProps) {
   const boundAction = runSourceNowAction.bind(null, sourceId);
   const [state, formAction, isPending] = useActionState(boundAction, IDLE_IMPORT_OPERATION_STATE);
+  const router = useRouter();
+
+  // A run on the Workers Free envelope skips the in-action page re-render (it would spend
+  // external subrequests the run needs); refresh in a SEPARATE request once the result arrives.
+  useEffect(() => {
+    if (state.status === "ok") {
+      router.refresh();
+    }
+  }, [state, router]);
 
   return (
     <div>

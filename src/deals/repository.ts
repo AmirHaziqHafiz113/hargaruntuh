@@ -61,7 +61,7 @@ function toNullableNumber(value: unknown): number | null {
 export async function loadActiveListings(): Promise<ListingForEvaluation[]> {
   const { data, error } = await supabaseAdmin
     .from("listings")
-    .select("id, marketplace_id, current_price, rating, review_count")
+    .select("id, marketplace_id, current_price, rating, review_count, marketplace:marketplaces ( slug )")
     .eq("is_active", true);
 
   if (error) {
@@ -74,11 +74,13 @@ export async function loadActiveListings(): Promise<ListingForEvaluation[]> {
     current_price: number | string;
     rating: number | string | null;
     review_count: number | null;
+    marketplace: { slug: string } | Array<{ slug: string }> | null;
   }>;
 
   return rows.map((row) => ({
     listingId: row.id,
     marketplaceId: row.marketplace_id,
+    marketplaceSlug: (Array.isArray(row.marketplace) ? row.marketplace[0]?.slug : row.marketplace?.slug) ?? null,
     currentPrice: toNumber(row.current_price),
     rating: toNullableNumber(row.rating),
     reviewCount: toNullableNumber(row.review_count),

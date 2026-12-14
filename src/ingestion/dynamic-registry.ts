@@ -180,7 +180,7 @@ export async function resolveAdapterForSource(source: DynamicSourceInput): Promi
       return { ok: false, reason: toDynamicReason(runnability) };
     }
 
-    return { ok: true, createAdapter: registered.createAdapter, dealEvaluationAllowed: true, chunked: false };
+    return { ok: true, createAdapter: registered.createAdapter, dealEvaluationAllowed: registered.dealEvaluationAllowed ?? true, chunked: false };
   }
 
   if (source.sourceType === WEB_CRAWL_SOURCE_TYPE) {

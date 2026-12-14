@@ -56,7 +56,7 @@ import { verifyUnknownRetailerCandidate, type IdentityResolution } from "./retai
 import { buildCompactProductPhrase, createTavilyRetailUrlDiscoveryProvider } from "./tavily/tavily-retail-url-discovery";
 import { fetchExistingCheapskitMarketObservations } from "./existing-data-provider";
 import { listActiveRetailerSources, createOnDemandRetailAcquisitionProvider } from "./on-demand-retail-acquisition";
-import { matchRetailCandidate, type AiMatchOutcome } from "./retail-matching";
+import { explainLowIdentity, matchRetailCandidate, type AiMatchOutcome } from "./retail-matching";
 import { fetchAndExtractRetailProduct } from "./retail-fetch";
 import type { MalaysiaRetailAcquisitionProvider, RetailAcquisitionQuery, RetailCandidate } from "./retail-types";
 import type { DiscoveredUrlCandidate, RetailUrlDiscoveryProvider } from "./retail-url-discovery-types";
@@ -232,7 +232,7 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
     if (!fetched.ok) {
       const reason = fetchFailureReasonCode(fetched.reason);
 
-      logCandidateOutcome({ domain: discoveredUrl.domain, stage: ctx.stage, outcome: "rejected", reason, pricePresent: false });
+      logCandidateOutcome({ domain: discoveredUrl.domain, stage: ctx.stage, outcome: "rejected", reason, pricePresent: false, detail: fetched.failure });
       reject(reason);
       continue;
     }
@@ -259,6 +259,7 @@ async function fetchVerifyAndAcceptCandidates(discovered: DiscoveredUrlCandidate
         pageConfirmation: fetched.candidate.pageConfirmation,
         pricePresent: true,
         availability: fetched.candidate.availability,
+        detail: reason === "IDENTITY_LOW" ? explainLowIdentity(fetched.candidate.title, ctx.acquisitionQuery) : undefined,
       });
       reject(reason);
       continue;

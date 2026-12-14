@@ -106,7 +106,7 @@ describe("runDueProductFallbackTargets — generic Website Retailer discovery, T
 
     expect(result).toEqual({
       status: "ok",
-      summary: { checked: 0, candidatesInspected: 0, candidatesFilteredOut: 0, dealCandidatesCreated: 0, dealsExpired: 0, results: [] },
+      summary: { checked: 0, candidatesInspected: 0, candidatesFilteredOut: 0, dealCandidatesCreated: 0, dealsExpired: 0, deferredForHeadroom: 0, results: [] },
     });
   });
 });

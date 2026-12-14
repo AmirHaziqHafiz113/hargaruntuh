@@ -48,6 +48,7 @@ import {
   recordFinalWebsiteCollectionProgress,
   runIngestion,
 } from "@/ingestion";
+import type { ImportRunTrigger } from "@/ingestion/types";
 import type { WebCrawlChunkRequest } from "@/ingestion/adapters/web-crawl/adapter";
 import { MAX_PRODUCT_PAGES_PER_MONITORING_RUN, MAX_WEBSITE_PAGES_PER_CHUNK } from "@/ingestion/adapters/web-crawl/configuration";
 import { resolveAdapterForSource } from "@/ingestion/dynamic-registry";
@@ -156,6 +157,17 @@ export interface RunRegisteredSourceOptions {
    * `runIngestion()`, which uses it instead of creating a new row.
    */
   existingRunId?: string;
+  /** Set by the scheduler only. Recorded at `import_runs.metadata.trigger` so scheduled runs are visible next to manual ones. */
+  trigger?: ImportRunTrigger;
+  /**
+   * Set only by the scheduler's dedicated-source path, which has JUST read the source's queued/running rows
+   * (src/operations/scheduler/recover-stale-dedicated-run.ts) and found none in flight — the friendly pre-check
+   * would repeat that exact read. It is UX-only by design: migration 0007's unique index (via isOverlapConflict
+   * below) remains the real guarantee, so skipping it cannot allow a second concurrent run.
+   */
+  skipInFlightPrecheck?: boolean;
+  /** The scheduler passes the data_sources row it JUST selected (with configuration/marketplace) so the run does not re-read it. */
+  knownSource?: { id: string; slug: string; name: string; is_active: boolean; source_type: string; configuration: unknown; marketplace_id: string | null };
 }
 
 const ZERO_COUNTERS = {
@@ -188,7 +200,7 @@ export async function runRegisteredSource(
   sourceId: string,
   options: RunRegisteredSourceOptions = {}
 ): Promise<RunSourceResult> {
-  const source = await loadSourceById(sourceId);
+  const source = options.knownSource && options.knownSource.id === sourceId ? options.knownSource : await loadSourceById(sourceId);
 
   if (!source) {
     if (options.existingRunId !== undefined) {
@@ -235,7 +247,7 @@ export async function runRegisteredSource(
     return { status: "error", reason, inFlightRunId: null };
   }
 
-  if (options.existingRunId === undefined) {
+  if (options.existingRunId === undefined && !options.skipInFlightPrecheck) {
     const preCheckInFlightId = await findInFlightRunId(source.id);
 
     if (preCheckInFlightId !== null) {
@@ -265,7 +277,11 @@ export async function runRegisteredSource(
   let ingestionResult;
 
   try {
-    ingestionResult = await runIngestion(resolution.createAdapter(chunkRequest), { existingRunId: options.existingRunId });
+    ingestionResult = await runIngestion(resolution.createAdapter(chunkRequest), {
+      existingRunId: options.existingRunId,
+      trigger: options.trigger,
+      knownDataSource: { id: source.id, slug: source.slug, isActive: source.is_active },
+    });
   } catch (error) {
     // runIngestion() is documented to never throw — every outcome comes
     // back as a typed IngestionResult. This is a defensive backstop only,

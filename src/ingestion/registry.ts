@@ -50,6 +50,15 @@ export interface RegisteredSource {
    */
   developmentOnly: boolean;
   /**
+   * Whether runRegisteredSource runs the generic whole-catalog evaluateDeals()
+   * sweep after a successful import. Default true. false for a source whose
+   * marketplace is excluded from that sweep anyway (shopee: deals come only
+   * from the Shopee-specific verification, see src/deals/source-policy.ts) —
+   * the import cannot change any listing the sweep would manage, so running
+   * it would only spend requests re-evaluating unrelated marketplaces.
+   */
+  dealEvaluationAllowed?: boolean;
+  /**
    * Whether this source may EVER be picked up by the scheduled-import
    * system (supabase/migrations/0010_source_scheduling.sql,
    * src/operations/scheduler/), independent of whether it may be run
@@ -96,10 +105,9 @@ const REGISTRY: ReadonlyMap<string, RegisteredSource> = new Map<string, Register
     SHOPEE_MY_SOURCE_SLUG,
     {
       slug: SHOPEE_MY_SOURCE_SLUG,
-      // Always throws today — see its own doc in adapter.ts. Safe to
-      // register anyway: checkConfiguration below refuses this source
-      // before createAdapter() is ever reached (checkSourcePreconditions,
-      // src/operations/imports/preconditions.ts, runs first).
+      // Builds the Apify-backed adapter, and throws unless SHOPEE_MY_PROVIDER=apify and its credentials
+      // are set — see its doc in adapter.ts. checkConfiguration below refuses this source before
+      // createAdapter() is ever reached (checkSourcePreconditions, src/operations/imports/preconditions.ts).
       createAdapter: createShopeeMyAdapterFromEnv,
       // Real production data, not a development tool — same shape as any
       // future real marketplace adapter, gated by checkConfiguration
@@ -110,6 +118,9 @@ const REGISTRY: ReadonlyMap<string, RegisteredSource> = new Map<string, Register
       // Cloudflare Cron scheduler once configured. checkConfiguration is
       // what actually keeps it inert until then.
       schedulingAllowed: true,
+      // Shopee is excluded from the generic evaluateDeals() sweep (source-policy.ts); its deals
+      // come only from verifyApifyShopeeCandidates (afterIngestion), so skip the pointless sweep.
+      dealEvaluationAllowed: false,
       checkConfiguration: checkShopeeMyConfiguration,
     },
   ],

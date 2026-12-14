@@ -65,7 +65,10 @@ export const adminNavGroups: AdminNavGroup[] = [
     label: "Monitoring",
     items: [
       { label: "Operations", href: "/admin/operations", icon: OperationsIcon, enabled: true },
+      { label: "Retailers", href: "/admin/retailers", icon: OperationsIcon, enabled: true },
       { label: "Watch Diagnostic", href: "/admin/watcher/diagnostic", icon: OperationsIcon, enabled: true },
+      { label: "Price Intelligence", href: "/admin/intelligence", icon: OperationsIcon, enabled: true },
+      { label: "Smart Discovery", href: "/admin/discovery", icon: OperationsIcon, enabled: true },
       { label: "Product Freshness", href: "/admin/monitoring/freshness", icon: OperationsIcon, enabled: true },
       { label: "Alerts", href: "/admin/alerts", icon: AlertsIcon, enabled: true },
     ],
@@ -74,6 +77,8 @@ export const adminNavGroups: AdminNavGroup[] = [
     label: "Growth",
     items: [
       { label: "Analytics", href: "/admin/analytics", icon: AnalyticsIcon, enabled: true },
+      { label: "Marketing Desk", href: "/admin/marketing", icon: SocialIcon, enabled: true },
+      { label: "Performance", href: "/admin/performance", icon: AnalyticsIcon, enabled: true },
       { label: "Social", href: "/admin/social", icon: SocialIcon, enabled: true },
       { label: "Clicks", href: "/admin/clicks", icon: AnalyticsIcon, enabled: false },
     ],

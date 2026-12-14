@@ -159,6 +159,41 @@ export default async function AdminProductFreshnessPage(props: PageProps<"/admin
         ]}
       />
 
+      <AdminCard title="Apify Budget (this month, UTC)">
+        {data.apify.status === "ok" ? (
+          <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+            <div>
+              <dt className="text-xs text-ink-500">Apify Calls This Month</dt>
+              <dd className="font-semibold text-ink-900 tabular-nums">{data.apify.callsThisMonth.toLocaleString("en-US")}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-ink-500">Estimated Spend</dt>
+              <dd className="font-semibold text-ink-900 tabular-nums">{formatEstimatedCostUsd(data.apify.spentUsd)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-ink-500">Monthly Budget</dt>
+              <dd className="font-semibold text-ink-900 tabular-nums">{formatEstimatedCostUsd(data.apify.budgetUsd)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-ink-500">Remaining</dt>
+              <dd className={`font-semibold tabular-nums ${data.apify.blocked ? "text-warn-600" : "text-ink-900"}`}>
+                {formatEstimatedCostUsd(data.apify.remainingUsd)}
+                {data.apify.blocked ? " — next run would exceed the budget; Apify calls are blocked" : ""}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="text-sm text-ink-500">
+            Apify budget unavailable — the usage ledger can&apos;t be read or the budget settings are invalid. Paid Apify requests are blocked (fail closed) until
+            this is fixed.
+          </p>
+        )}
+        <p className="mt-3 text-xs text-ink-500">
+          Spend is <strong>estimated</strong> from the configured per-run cost: Apify&apos;s synchronous endpoint returns no billed amount. A request that may have
+          started a run (timeout, network drop, 5xx) is counted until proven otherwise.
+        </p>
+      </AdminCard>
+
       <AdminFreshnessFilterBar filters={filters} availableMarketplaces={data.availableMarketplaces} />
 
       <AdminProductFreshnessSummaryList summaries={productSummaries} productNames={productNames} />

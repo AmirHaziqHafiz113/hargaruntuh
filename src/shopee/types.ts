@@ -140,6 +140,8 @@ export interface ShopeeMarketBenchmarkUnavailable {
   status: "MARKET_BENCHMARK_UNAVAILABLE";
   reason: string;
   facts: ShopeeManualFacts;
+  /** Deterministic price-intelligence diagnostics (automated runs): why the evidence was/was not enough. Never model output. */
+  priceIntelligence?: import("@/intelligence/snapshot").PriceIntelligenceSnapshot;
 }
 
 export interface ShopeeJudgedResult {
@@ -167,7 +169,9 @@ export interface ShopeeJudgedResult {
    * own reference price — used ONLY when no retail benchmark could be
    * computed at all; see market-qualify.ts.
    */
-  evidenceType?: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE";
+  evidenceType?: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | "CHEAPSKIT_PRICE_HISTORY";
+  /** Deterministic price-intelligence diagnostics for this verdict (automated runs). */
+  priceIntelligence?: import("@/intelligence/snapshot").PriceIntelligenceSnapshot;
   /**
    * Shopee's own declared reference/"original" price — now OPTIONAL,
    * SECONDARY display context only ("Shopee-listed reference", task section

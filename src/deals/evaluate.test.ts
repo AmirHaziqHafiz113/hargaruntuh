@@ -95,6 +95,110 @@ describe("evaluateDeals — automatic social queueing integration", () => {
   });
 });
 
+describe("evaluateDeals — skipped listings cost no database work (sweep request waste removed)", () => {
+  const SHOPEE = { ...LISTING, listingId: "shopee-1", marketplaceId: "marketplace-shopee", marketplaceSlug: "shopee" };
+  const WEB = { ...LISTING, listingId: "web-1", marketplaceId: WEB_CRAWL_MARKETPLACE_ID };
+
+  it("a skipped shopee listing causes no deal lookup and no price-history lookup", async () => {
+    repositoryMocks.loadActiveListings.mockResolvedValue([SHOPEE]);
+
+    await evaluateDeals();
+
+    expect(repositoryMocks.findExistingDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.loadRecentPriceHistory).not.toHaveBeenCalled();
+  });
+
+  it("300 skipped shopee/web-crawl listings produce ZERO per-listing requests; only the two batch loads happen", async () => {
+    const skipped = Array.from({ length: 300 }, (_, i) => (i % 2 === 0 ? { ...SHOPEE, listingId: `s-${i}` } : { ...WEB, listingId: `w-${i}` }));
+
+    repositoryMocks.loadActiveListings.mockResolvedValue(skipped);
+
+    const result = await evaluateDeals();
+
+    expect(result).toMatchObject({ evaluated: 300, unchanged: 300, activated: 0, candidates: 0, expired: 0, errors: [] });
+    expect(repositoryMocks.findExistingDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.loadRecentPriceHistory).not.toHaveBeenCalled();
+    expect(repositoryMocks.upsertQualifyingDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
+  });
+
+  it("a normal listing alongside skipped ones is still looked up and evaluated exactly once", async () => {
+    repositoryMocks.loadActiveListings.mockResolvedValue([SHOPEE, WEB, LISTING]);
+    repositoryMocks.upsertQualifyingDeal.mockResolvedValue("deal-normal");
+    assessDealMock.mockReturnValue(QUALIFYING_ACTIVE_ASSESSMENT);
+
+    const result = await evaluateDeals();
+
+    expect(repositoryMocks.findExistingDeal).toHaveBeenCalledTimes(1);
+    expect(repositoryMocks.findExistingDeal).toHaveBeenCalledWith(LISTING.listingId);
+    expect(repositoryMocks.loadRecentPriceHistory).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ evaluated: 3, activated: 1, unchanged: 2 });
+  });
+
+  it("manual-deal protection is intact for a listing the sweep DOES manage: it is looked up, then left untouched", async () => {
+    repositoryMocks.loadActiveListings.mockResolvedValue([LISTING]);
+    repositoryMocks.findExistingDeal.mockResolvedValue({ id: "deal-m", status: "active", startsAt: "2026-01-01T00:00:00Z", managementSource: "manual" });
+
+    const result = await evaluateDeals();
+
+    expect(repositoryMocks.findExistingDeal).toHaveBeenCalledWith(LISTING.listingId);
+    expect(result).toMatchObject({ unchanged: 1, activated: 0, expired: 0 });
+    expect(repositoryMocks.loadRecentPriceHistory).not.toHaveBeenCalled();
+    expect(repositoryMocks.upsertQualifyingDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
+  });
+
+  it("generic behaviour for a managed listing is unchanged: a non-qualifying listing with an existing automated deal is still expired", async () => {
+    repositoryMocks.loadActiveListings.mockResolvedValue([LISTING]);
+    repositoryMocks.findExistingDeal.mockResolvedValue({ id: "deal-a", status: "active", startsAt: "2026-01-01T00:00:00Z", managementSource: "automated" });
+    assessDealMock.mockReturnValue({ ...QUALIFYING_ACTIVE_ASSESSMENT, qualifies: false, status: null });
+
+    const result = await evaluateDeals();
+
+    expect(result.expired).toBe(1);
+    expect(repositoryMocks.expireDeal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("evaluateDeals — shopee listings are never evaluated by the generic price-history path", () => {
+  const SHOPEE_LISTING = { ...LISTING, listingId: "shopee-listing", marketplaceId: "marketplace-shopee", marketplaceSlug: "shopee" };
+
+  it("creates, activates and expires nothing for a shopee listing even with a qualifying price-history drop", async () => {
+    repositoryMocks.loadActiveListings.mockResolvedValue([SHOPEE_LISTING]);
+    assessDealMock.mockReturnValue(QUALIFYING_ACTIVE_ASSESSMENT);
+
+    const result = await evaluateDeals();
+
+    expect(result).toMatchObject({ evaluated: 1, activated: 0, candidates: 0, expired: 0, unchanged: 1 });
+    expect(repositoryMocks.upsertQualifyingDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.loadRecentPriceHistory).not.toHaveBeenCalled();
+    expect(autoQueueMock).not.toHaveBeenCalled();
+  });
+
+  it("does not expire an existing automated, market-verified shopee deal just because price history shows no drop", async () => {
+    repositoryMocks.loadActiveListings.mockResolvedValue([SHOPEE_LISTING]);
+    repositoryMocks.findExistingDeal.mockResolvedValue({ id: "deal-x", status: "active", startsAt: "2026-01-01T00:00:00.000Z", managementSource: "automated" });
+    findPreviousDistinctPriceMock.mockReturnValue(null);
+
+    await evaluateDeals();
+
+    expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
+  });
+
+  it("a non-shopee listing in the same pass is still evaluated and activated exactly as before", async () => {
+    repositoryMocks.loadActiveListings.mockResolvedValue([SHOPEE_LISTING, { ...LISTING, marketplaceSlug: "lazada" }]);
+    repositoryMocks.upsertQualifyingDeal.mockResolvedValue("deal-lazada");
+    assessDealMock.mockReturnValue(QUALIFYING_ACTIVE_ASSESSMENT);
+
+    const result = await evaluateDeals();
+
+    expect(result).toMatchObject({ evaluated: 2, activated: 1, unchanged: 1 });
+    expect(repositoryMocks.upsertQualifyingDeal).toHaveBeenCalledTimes(1);
+    expect(repositoryMocks.upsertQualifyingDeal).toHaveBeenCalledWith(expect.objectContaining({ listingId: "listing-1", status: "active" }), null);
+  });
+});
+
 describe("evaluateDeals — social candidate generation failure doesn't fail deal evaluation", () => {
   it("still returns a normal, error-free result when autoQueueSocialCandidatesForActivatedDeals rejects", async () => {
     repositoryMocks.loadActiveListings.mockResolvedValue([LISTING]);
@@ -209,11 +313,11 @@ describe("evaluateDeals — Step 1: web-crawl listings are skipped ENTIRELY (exc
     expect(result.unchanged).toBe(1);
     expect(repositoryMocks.expireDeal).not.toHaveBeenCalled();
     expect(repositoryMocks.upsertQualifyingDeal).not.toHaveBeenCalled();
-    // A manual takeover is checked first and would also short-circuit —
-    // this asserts the SOURCE-POLICY skip specifically, by using an
-    // automated existing deal that would otherwise be eligible for
-    // expiry under the OLD (pre-Step-1) behavior.
-    expect(repositoryMocks.findExistingDeal).toHaveBeenCalledWith(WEB_CRAWL_LISTING.listingId);
+    // The source-policy skip now happens BEFORE any lookup: an automated
+    // existing deal that would be eligible for expiry under the old
+    // behaviour is never even loaded.
+    expect(repositoryMocks.findExistingDeal).not.toHaveBeenCalled();
+    expect(repositoryMocks.loadRecentPriceHistory).not.toHaveBeenCalled();
   });
 
   it("a manually-managed web-crawl deal is still left untouched (manual-takeover check still runs first, for any source)", async () => {

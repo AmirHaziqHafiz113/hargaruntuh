@@ -13,6 +13,7 @@ import type { FetchBudget } from "@/ingestion/adapters/web-crawl/discovery/fetch
 import { safeFetchText } from "@/ingestion/adapters/web-crawl/discovery/fetch";
 import { extractProductFromHtml } from "@/ingestion/adapters/web-crawl/extract";
 
+import { categorizeFetchFailure, type FetchFailureCategory } from "./retail-discovery/diagnostics";
 import type { RetailCandidate, RetailCandidateAvailability } from "./retail-types";
 
 export interface FetchRetailProductParams {
@@ -27,7 +28,7 @@ export interface FetchRetailProductParams {
 
 export type FetchRetailProductResult =
   | { ok: true; candidate: RetailCandidate }
-  | { ok: false; reason: "fetch_failed" | "not_a_product" | "no_price" };
+  | { ok: false; reason: "fetch_failed" | "not_a_product" | "no_price"; /** Safe categorical cause (fetch_http_403, fetch_timeout, ...). */ failure?: FetchFailureCategory };
 
 function toAvailability(raw: string): RetailCandidateAvailability {
   return raw === "in_stock" || raw === "out_of_stock" ? raw : "unknown";
@@ -47,13 +48,13 @@ export async function fetchAndExtractRetailProduct(params: FetchRetailProductPar
   });
 
   if (!fetched.ok) {
-    return { ok: false, reason: "fetch_failed" };
+    return { ok: false, reason: "fetch_failed", failure: categorizeFetchFailure(fetched.reason, fetched.httpStatus) };
   }
 
   const extraction = extractProductFromHtml(fetched.text, fetched.url, { hostname: params.hostname, externalMerchantId: params.hostname });
 
   if (extraction.confirmation.outcome === "not_product") {
-    return { ok: false, reason: "not_a_product" };
+    return { ok: false, reason: "not_a_product", failure: "fetch_parse_failure" };
   }
 
   if (extraction.price.status !== "observable" || extraction.price.currentPrice === null) {

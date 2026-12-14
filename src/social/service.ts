@@ -46,7 +46,24 @@ const DEFAULT_PLATFORMS: readonly SocialPlatform[] = ["facebook"];
  */
 export const IMAGE_MISSING_REASON = "Not ready: product image required. No canonical product or listing image is available yet.";
 
+/**
+ * Stage 12 hook: lets the marketing engine supply the caption (and its decision record) for each platform instead of
+ * the generic template. Called once per platform AFTER the campaign id is known, because the destination URL carries
+ * it. Returning null means "do not create this platform's post" (e.g. its copy failed claim validation).
+ */
+export interface MarketingCopyResult {
+  caption: string;
+  record: Record<string, unknown>;
+  angle: string;
+  score: number;
+  variant: string;
+}
+
+export type MarketingCopyProvider = (platform: SocialPlatform, destinationUrl: string, campaignId: string) => Promise<MarketingCopyResult | null>;
+
 export interface CreateSocialCandidatesOptions {
+  /** Engine-supplied captions (Stage 12). Omitted by every pre-existing caller, which keeps the original generic captions. */
+  marketingCopy?: MarketingCopyProvider;
   /** Defaults to ["facebook"] — this task deliberately does not auto-select every channel; the admin action always passes an explicit platform. */
   platforms?: readonly SocialPlatform[];
   /** Defaults to defaultSocialEligibilityPolicy (src/social/eligibility.ts) — an explicit, swappable policy input, never a hardcoded threshold. */
@@ -79,7 +96,7 @@ export interface CreatedSocialPostSummary {
 }
 
 export type CreateSocialCandidatesResult =
-  | { status: "ok"; created: CreatedSocialPostSummary[] }
+  | { status: "ok"; created: CreatedSocialPostSummary[]; /** Platforms the marketing copy provider declined (Stage 12 only). */ skipped?: Array<{ platform: SocialPlatform; reason: string }> }
   | { status: "ineligible"; reason: string }
   | { status: "not_found" }
   | { status: "error"; message: string };
@@ -253,8 +270,9 @@ async function createOneCandidate(
   captionVariant: number,
   imageUrl: string | null,
   campaignId: string,
-  saleEventKey: string
-): Promise<CreatedSocialPostSummary | { error: string }> {
+  saleEventKey: string,
+  marketingCopy?: MarketingCopyProvider
+): Promise<CreatedSocialPostSummary | { error: string } | { skipped: string }> {
   const existing = await loadExistingCandidates(dealId, platform);
 
   if (existing === null) {
@@ -294,7 +312,7 @@ async function createOneCandidate(
   const referencePrice = toNullableNumber(context.reference_price);
   const currentPrice = toNumber(context.current_price);
 
-  const caption = generateCaption(
+  let caption = generateCaption(
     {
       productTitle: product.name,
       currentPrice,
@@ -307,6 +325,18 @@ async function createOneCandidate(
     platform,
     captionVariant
   );
+  let marketingColumns: Record<string, unknown> = {};
+
+  if (marketingCopy) {
+    const copy = await marketingCopy(platform, destinationUrl, campaignId);
+
+    if (!copy) {
+      return { skipped: "Marketing copy was not publishable (claim validation failed)." };
+    }
+
+    caption = copy.caption;
+    marketingColumns = { marketing: copy.record, marketing_angle: copy.angle, marketing_score: copy.score, marketing_variant: copy.variant };
+  }
 
   // `imageUrl` is resolved ONCE by the caller (createSocialCandidatesForDeal,
   // via resolveSocialImageCandidates) — the same image applies to every
@@ -323,25 +353,29 @@ async function createOneCandidate(
   // exact function, so there is no second insert path that could omit it.
   const productId = product.id;
 
-  const { data, error } = await supabaseAdmin
-    .from("social_posts")
-    .insert({
-      deal_id: dealId,
-      product_id: productId,
-      platform,
-      status: "pending_review",
-      caption,
-      destination_url: destinationUrl,
-      image_url: imageUrl,
-      content_version: decision.nextVersion,
-      generation_source: generationSource,
-      source_current_price: currentPrice,
-      source_reference_price: referencePrice,
-      campaign_id: campaignId,
-      sale_event_key: saleEventKey,
-    })
-    .select("id, status, content_version")
-    .single();
+  const baseRow = {
+    deal_id: dealId,
+    product_id: productId,
+    platform,
+    status: "pending_review",
+    caption,
+    destination_url: destinationUrl,
+    image_url: imageUrl,
+    content_version: decision.nextVersion,
+    generation_source: generationSource,
+    source_current_price: currentPrice,
+    source_reference_price: referencePrice,
+    campaign_id: campaignId,
+    sale_event_key: saleEventKey,
+  };
+
+  let { data, error } = await supabaseAdmin.from("social_posts").insert({ ...baseRow, ...marketingColumns }).select("id, status, content_version").single();
+
+  // Migration 0034 not applied yet: the marketing columns do not exist. Keep the post (caption already validated)
+  // and simply store it without the decision record, rather than losing it.
+  if (error && Object.keys(marketingColumns).length > 0 && /marketing/i.test(error.message ?? "")) {
+    ({ data, error } = await supabaseAdmin.from("social_posts").insert(baseRow).select("id, status, content_version").single());
+  }
 
   if (error) {
     // Social Publishing Queue race handling: two concurrent requests can
@@ -486,6 +520,7 @@ export async function createSocialCandidatesForDeal(
   const generationSource = options.generationSource ?? "manual";
   const captionVariant = options.captionVariant ?? 0;
   const created: CreatedSocialPostSummary[] = [];
+  const skipped: Array<{ platform: SocialPlatform; reason: string }> = [];
 
   // Campaign model ("ONE PRODUCT + ONE SALE EVENT = ONE SOCIAL CAMPAIGN",
   // task section 1): every platform row this call creates shares the same
@@ -508,15 +543,21 @@ export async function createSocialCandidatesForDeal(
       captionVariant,
       imageUrl,
       campaignId,
-      saleEventKey
+      saleEventKey,
+      options.marketingCopy
     );
 
     if ("error" in result) {
       return { status: "error", message: result.error };
     }
 
+    if ("skipped" in result) {
+      skipped.push({ platform, reason: result.skipped });
+      continue;
+    }
+
     created.push(result);
   }
 
-  return { status: "ok", created };
+  return skipped.length > 0 ? { status: "ok", created, skipped } : { status: "ok", created };
 }

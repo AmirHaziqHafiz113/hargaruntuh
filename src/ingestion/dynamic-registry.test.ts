@@ -185,3 +185,27 @@ describe("getDynamicSchedulingCapability", () => {
     });
   });
 });
+
+describe("resolveAdapterForSource — shopee-my skips the generic post-import deal sweep", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("shopee-my resolves with dealEvaluationAllowed=false (its deals come only from the Shopee-specific verification)", async () => {
+    vi.stubEnv("SHOPEE_MY_PROVIDER", "apify");
+    vi.stubEnv("APIFY_API_TOKEN", "test-token-not-real");
+    vi.stubEnv("NODE_ENV", "production");
+
+    const result = await resolveAdapterForSource({ id: "s2", slug: SHOPEE_MY_SOURCE_SLUG, sourceType: "api", configuration: {}, marketplaceId: null });
+
+    expect(result).toMatchObject({ ok: true, dealEvaluationAllowed: false, chunked: false });
+  });
+
+  it("other registered sources keep dealEvaluationAllowed=true", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+
+    const result = await resolveAdapterForSource({ id: "s1", slug: LOCAL_FIXTURE_SOURCE_SLUG, sourceType: "fixture", configuration: {}, marketplaceId: null });
+
+    expect(result.ok && result.dealEvaluationAllowed).toBe(true);
+  });
+});

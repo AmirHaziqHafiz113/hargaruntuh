@@ -26,7 +26,14 @@ import type { ImportRunStatus } from "@/ingestion/types";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { recordOperationalEvent } from "@/operations/monitoring/record-event";
 
-import { isStaleImportRun, type StaleCheckInput } from "./stale";
+import { isStaleImportRun, STALE_THRESHOLD_MINUTES, type StaleCheckInput } from "./stale";
+
+/** Minutes since the run's last sign of life (heartbeat, else start) — for the audit record only. */
+function ageMinutes(run: StaleCheckInput, now: Date): number | null {
+  const referenceMs = Date.parse(run.status === "running" && run.heartbeatAt !== null ? run.heartbeatAt : run.startedAt);
+
+  return Number.isFinite(referenceMs) ? Math.round((now.getTime() - referenceMs) / 60_000) : null;
+}
 
 export interface RunControlSnapshot extends StaleCheckInput {
   cancellationRequestedAt: string | null;
@@ -112,12 +119,18 @@ const WEB_CRAWL_SOURCE_TYPE_LITERAL = "web-crawl";
  * database-level SELECT ... FOR UPDATE lock. That tiny residual window is
  * accepted, documented risk, not a gap this task closes further.
  */
-export async function recoverStuckRun(runId: string, fresh: RunControlSnapshot): Promise<RecoverStuckRunOutcome> {
+export interface RecoverStuckRunOptions {
+  /** Who triggered the recovery; defaults to an admin (the Recover Stuck Run button). The status transition is identical either way. */
+  recoveredBy?: "admin" | "scheduler";
+}
+
+export async function recoverStuckRun(runId: string, fresh: RunControlSnapshot, options: RecoverStuckRunOptions = {}): Promise<RecoverStuckRunOutcome> {
   if (!isStaleImportRun(fresh)) {
     return "no_longer_stale";
   }
 
   const nowIso = new Date().toISOString();
+  const recoveredBy = options.recoveredBy ?? "admin";
   // Any web-crawl source's `running` row is a chunked collection by
   // construction (dynamic-registry.ts always reports `chunked: true` for
   // web-crawl) — resumable even when it crashed during its FIRST chunk,
@@ -166,7 +179,19 @@ export async function recoverStuckRun(runId: string, fresh: RunControlSnapshot):
       importRunId: runId,
       summary: isResumableWebCrawlRun
         ? "Stuck website import recovered by an admin — resumes from its saved progress on the next scheduler tick."
-        : "Stuck import run recovered by an admin.",
+        : recoveredBy === "scheduler"
+          ? "Stale import run automatically recovered by the scheduler before its next scheduled run."
+          : "Stuck import run recovered by an admin.",
+      ...(recoveredBy === "scheduler"
+        ? {
+            metadata: {
+              trigger: "scheduler",
+              recoveredRunId: runId,
+              staleThresholdMinutes: STALE_THRESHOLD_MINUTES,
+              ageMinutes: ageMinutes(fresh, new Date(nowIso)),
+            },
+          }
+        : {}),
     });
 
     return isResumableWebCrawlRun ? "resumed" : "recovered";

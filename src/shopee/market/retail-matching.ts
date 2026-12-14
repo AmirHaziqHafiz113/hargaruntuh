@@ -21,56 +21,15 @@ import { callDeepSeekChatJSON } from "@/ai/deepseek/client";
 
 import { logCostOptimization } from "../cost-optimization-log";
 import { computeCandidateIdentityFingerprint, computeSourceIdentityFingerprint } from "./identity-fingerprint";
+import { extractSizeTokens, type SizeToken } from "./size-tokens";
 import type { IdentityConfidence, MarketPriceQuery } from "./types";
-import { classifyIdentityConfidence } from "./existing-data-provider";
+import { candidateNamesModelCode, classifyIdentityConfidence } from "./existing-data-provider";
 import type { RetailAcquisitionQuery } from "./retail-types";
 
 const DEEPSEEK_MATCH_TIMEOUT_MS = 12_000;
 const DEEPSEEK_MATCH_MAX_OUTPUT_TOKENS = 200;
 
-/**
- * Numeric spec/capacity tokens ("30L", "1500W", "220V", "6.7 inch",
- * "10000mAh") — a generic, unit-anchored pattern so it never matches a bare
- * number (a model number, a year, a price) without a recognisable unit
- * suffix attached.
- */
-const SIZE_TOKEN_PATTERN = /\b(\d+(?:\.\d+)?)\s?(l|ml|kg|g|w|kw|v|mah|tb|gb|mm|cm|hp|inch|in)\b/gi;
-const INCH_QUOTE_PATTERN = /\b(\d+(?:\.\d+)?)"/g;
-
-export interface SizeToken {
-  unit: string;
-  value: number;
-}
-
-/** Never throws. Returns [] for text with no unit-anchored numeric token. */
-export function extractSizeTokens(text: string): SizeToken[] {
-  const tokens: SizeToken[] = [];
-  const lower = text.toLowerCase();
-
-  SIZE_TOKEN_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = SIZE_TOKEN_PATTERN.exec(lower)) !== null) {
-    const value = Number(match[1]);
-    const unit = match[2] === "in" ? "inch" : match[2];
-
-    if (Number.isFinite(value)) {
-      tokens.push({ unit, value });
-    }
-  }
-
-  INCH_QUOTE_PATTERN.lastIndex = 0;
-
-  while ((match = INCH_QUOTE_PATTERN.exec(lower)) !== null) {
-    const value = Number(match[1]);
-
-    if (Number.isFinite(value)) {
-      tokens.push({ unit: "inch", value });
-    }
-  }
-
-  return tokens;
-}
+export { extractSizeTokens, type SizeToken } from "./size-tokens";
 
 /**
  * True when the candidate title mentions the SAME unit as a query token but
@@ -104,7 +63,7 @@ export interface DeterministicMatchResult {
  * AMBIGUOUS meaning only, never overrides a clear brand/variant mismatch).
  */
 export function classifyRetailCandidateMatch(candidateTitle: string, query: RetailAcquisitionQuery): DeterministicMatchResult {
-  const baseQuery: MarketPriceQuery = { brand: query.brand, model: query.model, variant: query.variant ?? null, category: query.category ?? null };
+  const baseQuery: MarketPriceQuery = { brand: query.brand, model: query.model, modelNumber: query.modelNumber ?? null, variant: query.variant ?? null, category: query.category ?? null };
   const base = classifyIdentityConfidence(candidateTitle, baseQuery);
 
   if (base === "LOW") {
@@ -119,6 +78,25 @@ export function classifyRetailCandidateMatch(candidateTitle: string, query: Reta
   }
 
   return { confidence: base, sizeConflict: false };
+}
+
+/**
+ * WHY a deterministic LOW happened, as a fixed word for logs — observational only, it never changes a decision. Lets
+ * production tell "retailer title omits the brand" from "different capacity" from "model code not on the page".
+ */
+export function explainLowIdentity(candidateTitle: string, query: RetailAcquisitionQuery): "brand_missing" | "variant_conflict" | "size_conflict" | "model_code_missing" | "other" {
+  const name = candidateTitle.toLowerCase();
+  const brand = query.brand?.toLowerCase().trim();
+
+  if (!brand || !name.includes(brand)) return "brand_missing";
+
+  const withoutCode = classifyIdentityConfidence(candidateTitle, { brand: query.brand, model: query.model, variant: query.variant ?? null, category: query.category ?? null });
+
+  if (withoutCode === "LOW") return "variant_conflict";
+  if (hasSizeConflict(extractSizeTokens(`${query.model ?? ""} ${query.searchName}`), extractSizeTokens(candidateTitle))) return "size_conflict";
+  if (query.modelNumber && !candidateNamesModelCode(name, query.modelNumber)) return "model_code_missing";
+
+  return "other";
 }
 
 /**

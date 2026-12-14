@@ -291,3 +291,41 @@ describe("callDeepSeekChatJSON — 429 rate limit (no retry storm)", () => {
     fetchSpy.mockRestore();
   });
 });
+
+describe("callDeepSeekChatJSON — retry is optional work on a metered (Workers Free) invocation", () => {
+  async function withArmedMeter<T>(limit: number, reserve: number, fn: () => Promise<T>): Promise<T> {
+    const { runWithRequestMeter } = await import("@/lib/observability/request-meter");
+
+    return runWithRequestMeter(limit, async (meter) => {
+      meter.arm();
+      meter.setMandatoryReserve(reserve);
+
+      return fn();
+    });
+  }
+
+  it("does NOT retry a retryable failure when the retry would eat the mandatory reserve", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("boom", { status: 500 }));
+
+    const result = await withArmedMeter(10, 10, () => callDeepSeekChatJSON({ ...BASE_INPUT, env: ENV }));
+
+    expect(result.status).toBe("http_error");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("still retries when the reserve stays intact", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("boom", { status: 500 }));
+
+    await withArmedMeter(10, 2, () => callDeepSeekChatJSON({ ...BASE_INPUT, env: ENV }));
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("outside a metered scope the retry behaviour is unchanged", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("boom", { status: 500 }));
+
+    await callDeepSeekChatJSON({ ...BASE_INPUT, env: ENV });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+});

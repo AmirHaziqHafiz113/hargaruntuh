@@ -63,6 +63,16 @@ import { inspectFilterVerifyAndCreate, type ProcessWatchTargetResult } from "@/w
 
 import { MAX_PRODUCT_FALLBACK_TARGETS_PER_TICK } from "@/watcher/config";
 
+import { actualRequests, hasRequestHeadroom } from "./request-headroom";
+import { PRODUCT_DETAIL_FETCH_RESERVATION, WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST } from "./scheduled-invocation-budget";
+
+/**
+ * Worst case of ONE candidate: known-price read (1) + detail fetch (4) + a full expensive evaluation (15). This pass
+ * keeps its own local budgets, so it is NOT visible to the shared reservation budget; the REAL request meter is what
+ * bounds it (see request-headroom.ts). Production showed 15–31 requests for three candidates, i.e. highly variable.
+ */
+export const PRODUCT_FALLBACK_CANDIDATE_WORST_CASE = 1 + PRODUCT_DETAIL_FETCH_RESERVATION + WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST;
+
 export interface ProductFallbackTargetOutcome {
   sourceSlug: string;
   url: string;
@@ -78,6 +88,8 @@ export interface ProductFallbackTickSummary {
   candidatesFilteredOut: number;
   dealCandidatesCreated: number;
   dealsExpired: number;
+  /** Due candidates NOT started this tick because the real request count left no safe headroom (they stay due). */
+  deferredForHeadroom?: number;
   results: ProductFallbackTargetOutcome[];
 }
 
@@ -155,7 +167,21 @@ export async function runDueProductFallbackTargets(now: Date = new Date()): Prom
   const dueTargets = await loadDueProductFallbackTargets(now, MAX_PRODUCT_FALLBACK_TARGETS_PER_TICK);
   const results: ProductFallbackTargetOutcome[] = [];
 
-  for (const due of dueTargets) {
+  let deferredForHeadroom = 0;
+  // Reserve for the NEXT candidate = the worst case, raised to the largest cost actually measured this tick.
+  let nextCandidateReserve = PRODUCT_FALLBACK_CANDIDATE_WORST_CASE;
+
+  for (const [index, due] of dueTargets.entries()) {
+    // Request-aware admission on the REAL meter, before each candidate (never mid-candidate): enough room must remain
+    // for this candidate's worst case AND the tail (health, usage flush, verification's idle read).
+    if (!hasRequestHeadroom(nextCandidateReserve)) {
+      deferredForHeadroom = dueTargets.length - index;
+
+      break;
+    }
+
+    const requestsBefore = actualRequests();
+
     try {
       results.push(await processDueProductFallbackTarget(due));
     } catch (error) {
@@ -169,6 +195,12 @@ export async function runDueProductFallbackTargets(now: Date = new Date()): Prom
         dealsExpired: 0,
       });
     }
+
+    const requestsAfter = actualRequests();
+
+    if (requestsBefore !== null && requestsAfter !== null) {
+      nextCandidateReserve = Math.max(nextCandidateReserve, requestsAfter - requestsBefore);
+    }
   }
 
   const summary = results.reduce<ProductFallbackTickSummary>(
@@ -180,7 +212,7 @@ export async function runDueProductFallbackTargets(now: Date = new Date()): Prom
 
       return acc;
     },
-    { checked: results.length, candidatesInspected: 0, candidatesFilteredOut: 0, dealCandidatesCreated: 0, dealsExpired: 0, results }
+    { checked: results.length, candidatesInspected: 0, candidatesFilteredOut: 0, dealCandidatesCreated: 0, dealsExpired: 0, deferredForHeadroom, results }
   );
 
   return { status: "ok", summary };

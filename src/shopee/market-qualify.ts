@@ -51,7 +51,7 @@ export interface QualifyShopeeDealOptions {
   fetchMarketObservations?: (query: MarketPriceQuery) => Promise<MarketPriceProviderResult>;
 }
 
-export type ShopeeDealEvidenceType = "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE";
+export type ShopeeDealEvidenceType = "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | "CHEAPSKIT_PRICE_HISTORY";
 
 export interface ShopeeMarketQualification {
   identity: ShopeeProductIdentity;
@@ -104,6 +104,7 @@ export async function qualifyShopeeDealAgainstMarket(
               brand: identity.brand,
               model: identity.model,
               variant: identity.variant,
+              modelNumber: identity.modelNumber,
               shopeeTitle: input.productTitle,
               possibleBrand: identity.possibleBrand,
               possibleModel: identity.possibleModel,
@@ -126,4 +127,31 @@ export async function qualifyShopeeDealAgainstMarket(
   }
 
   return { identity, marketEvidence, comparison, evidenceType: null, referencePrice: null };
+}
+
+/**
+ * INDEPENDENT evidence for an automated (Apify) deal: credible external
+ * Malaysian retail pricing — a real market median backed by HIGH or MEDIUM
+ * confidence (two or more trusted/verified retailers, or an official RRP with
+ * retailers). Cheapskit's own tracked retailer listings arrive through this
+ * same benchmark (existing-data-provider), so they count as well.
+ *
+ * Deliberately NOT independent evidence:
+ *   - the seller's own original / strike-through price (the `RETAILER_REFERENCE`
+ *     fallback above): it is the seller's claim about their own listing and is
+ *     trivially inflatable. Used on its own, it must never activate an automated deal.
+ *   - a LOW-confidence benchmark (a single retailer): too weak to carry a deal alone.
+ *
+ * Cheapskit's own price HISTORY for the listing is not (yet) an input here; a
+ * brand-new listing has none, and this is the conservative choice.
+ */
+export function hasIndependentMarketEvidence(qualification: Pick<ShopeeMarketQualification, "evidenceType" | "marketEvidence">): boolean {
+  const evidence = qualification.marketEvidence;
+
+  return (
+    qualification.evidenceType === "MALAYSIA_RETAIL_BENCHMARK" &&
+    evidence.status === "ok" &&
+    evidence.medianRetailPrice !== null &&
+    (evidence.confidence === "HIGH" || evidence.confidence === "MEDIUM")
+  );
 }

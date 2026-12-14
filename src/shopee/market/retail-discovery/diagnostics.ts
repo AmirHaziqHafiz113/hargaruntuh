@@ -13,6 +13,25 @@
  * accidentally pass one through.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
+/**
+ * Optional in-memory tap on the diagnostic lines below, scoped to ONE async flow (AsyncLocalStorage, so concurrent
+ * requests never see each other's events). A caller that wants a compact post-run summary (the Market Intelligence job)
+ * wraps its acquisition in runWithDiscoverySink; with no sink open these functions behave exactly as before.
+ * The sink only ever receives the same bounded fields that are logged — never URLs, bodies or headers.
+ */
+export interface DiscoverySink {
+  candidate(input: LogCandidateOutcomeInput): void;
+  summary(input: LogMarketDiscoverySummaryInput): void;
+}
+
+const sinkStorage = new AsyncLocalStorage<DiscoverySink>();
+
+export function runWithDiscoverySink<T>(sink: DiscoverySink, fn: () => Promise<T>): Promise<T> {
+  return sinkStorage.run(sink, fn);
+}
+
 export const CANDIDATE_REJECTION_REASONS = [
   "URL_FILTERED",
   "FETCH_FAILED",
@@ -31,6 +50,58 @@ export const CANDIDATE_REJECTION_REASONS = [
 ] as const;
 export type CandidateRejectionReason = (typeof CANDIDATE_REJECTION_REASONS)[number];
 
+/**
+ * Safe, categorical reason a candidate page fetch failed (or parsed to nothing). Never carries a URL, header, body or
+ * error message — only a fixed word (and an HTTP status class/code for http failures).
+ */
+export type FetchFailureCategory =
+  | "fetch_http_401"
+  | "fetch_http_403"
+  | "fetch_http_404"
+  | "fetch_http_429"
+  | "fetch_http_4xx"
+  | "fetch_http_5xx"
+  | "fetch_http_other"
+  | "fetch_timeout"
+  | "fetch_redirect_rejected"
+  | "fetch_network_error"
+  | "fetch_request_headroom"
+  | "fetch_budget_exhausted"
+  | "fetch_unsupported_response"
+  | "fetch_url_rejected"
+  | "fetch_parse_failure";
+
+export function categorizeFetchFailure(reason: string, httpStatus?: number): FetchFailureCategory {
+  switch (reason) {
+    case "http_error":
+      if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404 || httpStatus === 429) return `fetch_http_${httpStatus}`;
+      if (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500) return "fetch_http_4xx";
+      if (httpStatus !== undefined && httpStatus >= 500 && httpStatus < 600) return "fetch_http_5xx";
+
+      return "fetch_http_other";
+    case "timeout":
+      return "fetch_timeout";
+    case "too_many_redirects":
+    case "redirect_out_of_scope":
+    case "redirect_missing_location":
+      return "fetch_redirect_rejected";
+    case "request_refused":
+      return "fetch_request_headroom";
+    case "budget_exhausted":
+      return "fetch_budget_exhausted";
+    case "unsupported_content_type":
+    case "response_too_large":
+      return "fetch_unsupported_response";
+    case "invalid_url":
+    case "out_of_scope":
+      return "fetch_url_rejected";
+    case "parse_failure":
+      return "fetch_parse_failure";
+    default:
+      return "fetch_network_error";
+  }
+}
+
 export type CandidateAiMatch = "SAME_PRODUCT" | "DIFFERENT_PRODUCT" | "UNCERTAIN" | "UNAVAILABLE" | "NOT_USED";
 export type CandidateCredibility = "OFFICIAL_BRAND" | "KNOWN_RETAILER" | "UNKNOWN_RETAILER" | "VERIFIED_UNKNOWN_RETAILER";
 
@@ -47,10 +118,18 @@ export interface LogCandidateOutcomeInput {
   pricePresent: boolean;
   availability?: "in_stock" | "out_of_stock" | "unknown";
   credibility?: CandidateCredibility;
+  /** Fixed-vocabulary sub-reason: a FetchFailureCategory for fetch failures, or an identity cause (see classifyIdentityRejection). */
+  detail?: string;
 }
 
 /** One safe, bounded log line per candidate decision — task section 4. */
 export function logCandidateOutcome(input: LogCandidateOutcomeInput): void {
+  try {
+    sinkStorage.getStore()?.candidate(input);
+  } catch {
+    // A diagnostics tap must never affect matching.
+  }
+
   console.log("[retail-discovery-candidate]", {
     domain: input.domain,
     stage: input.stage,
@@ -62,6 +141,7 @@ export function logCandidateOutcome(input: LogCandidateOutcomeInput): void {
     pricePresent: input.pricePresent,
     availability: input.availability,
     credibility: input.credibility,
+    detail: input.detail,
   });
 }
 
@@ -111,6 +191,12 @@ export interface LogMarketDiscoverySummaryInput {
 
 /** One safe, bounded summary log line per discovery-provider call — task section 10. */
 export function logMarketDiscoverySummary(input: LogMarketDiscoverySummaryInput): void {
+  try {
+    sinkStorage.getStore()?.summary(input);
+  } catch {
+    // A diagnostics tap must never affect matching.
+  }
+
   console.log("[shopee-market-discovery]", input);
 }
 

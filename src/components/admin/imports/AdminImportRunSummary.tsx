@@ -1,13 +1,14 @@
 import { RecoverStuckRunButton } from "@/components/admin/imports/RecoverStuckRunButton";
 import { RequestCancelButton } from "@/components/admin/imports/RequestCancelButton";
 import { RetryImportButton } from "@/components/admin/imports/RetryImportButton";
-import { Badge } from "@/components/ui/Badge";
+import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import { formatDurationMs } from "@/lib/admin/imports/duration";
 import { calculateRejectionRate, describeRunStatus } from "@/lib/admin/imports/status-display";
 import type { AdminImportRunDetail } from "@/lib/admin/imports/types";
 import type { AdminRole } from "@/lib/auth/types";
 import { formatDateTime } from "@/lib/format";
 import { isRetryableStatus } from "@/operations/imports/retry-policy";
+import { describeApifyVerificationResult, type ApifyShopeeVerificationReport, type ApifyVerificationResultCode } from "@/shopee/apify-verification-report";
 
 interface StatProps {
   label: string;
@@ -19,6 +20,36 @@ function Stat({ label, value }: StatProps) {
     <div>
       <p className="text-xs text-ink-500">{label}</p>
       <p className="text-lg font-bold tabular-nums text-ink-900">{value}</p>
+    </div>
+  );
+}
+
+const VERIFICATION_TONES: Record<ApifyVerificationResultCode, BadgeTone> = {
+  activated: "save",
+  failed: "danger",
+  deferred_budget: "warn",
+  ai_unavailable: "warn",
+  insufficient_market_evidence: "warn",
+  weak_or_rejected: "neutral",
+  already_active: "info",
+  skipped_existing_manual_deal: "info",
+  skipped_unchanged_price: "neutral",
+  no_candidates: "neutral",
+};
+
+/** Import status and the post-import Shopee verification outcome are separate facts: an import can succeed while verification safely defers. */
+function ApifyVerificationBlock({ report }: { report: ApifyShopeeVerificationReport }) {
+  return (
+    <div className="space-y-2 rounded-lg border border-line bg-canvas/60 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-xs font-semibold text-ink-500 uppercase tracking-wide">Shopee Verification</h3>
+        <Badge tone={VERIFICATION_TONES[report.result]}>{report.result.replaceAll("_", " ")}</Badge>
+      </div>
+      <p className="text-sm text-ink-700">{describeApifyVerificationResult(report.result)}</p>
+      <p className="text-xs text-ink-500">
+        Attempted {report.attempted} · verified {report.verified} · activated {report.activated} · deferred {report.deferred} · skipped {report.skipped}
+        {report.budget ? ` · request budget ${report.budget.used}/${report.budget.limit}` : ""}
+      </p>
     </div>
   );
 }
@@ -81,6 +112,10 @@ export function AdminImportRunSummary({ run, adminRole }: AdminImportRunSummaryP
           {run.status === "queued" ? " (resumes on the next scheduler tick)" : ""}
         </p>
       ) : null}
+
+      {run.trigger === "scheduled" ? <p className="text-xs text-ink-500">Started by the scheduler.</p> : null}
+
+      {run.apifyShopeeVerification ? <ApifyVerificationBlock report={run.apifyShopeeVerification} /> : null}
 
       {isInFlight ? (
         <div className="space-y-3 rounded-lg border border-line bg-canvas/60 p-3">

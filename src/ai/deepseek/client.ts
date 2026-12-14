@@ -40,6 +40,7 @@
 import "server-only";
 
 import { fetchWithTimeout, parseJsonSafely, truncateForSummary } from "@/social/providers/shared/fetch-with-timeout";
+import { getEnforcingRequestMeter } from "@/lib/observability/request-meter";
 import { recordServiceUsageEvent } from "@/lib/observability/usage-events";
 
 import { getDeepSeekConfig, type DeepSeekEnv } from "./config";
@@ -271,6 +272,16 @@ export async function callDeepSeekChatJSON(input: CallDeepSeekChatJSONInput): Pr
   const first = await performOnce(config.baseUrl, config.apiKey, config.model, input);
 
   if (!first.retryable) {
+    await logCall(config.model, input.operation, first.result);
+
+    return first.result;
+  }
+
+  // On a metered invocation (Cloudflare Workers Free: 50 external subrequests) a retry is OPTIONAL
+  // work: only take it if the capacity reserved for mandatory steps stays intact.
+  const meter = getEnforcingRequestMeter();
+
+  if (meter && !meter.canSpendOptional(1)) {
     await logCall(config.model, input.operation, first.result);
 
     return first.result;

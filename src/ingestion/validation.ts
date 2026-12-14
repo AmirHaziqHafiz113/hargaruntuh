@@ -244,6 +244,7 @@ export function validateListing(input: NormalizedListing): ValidationResult {
   );
 
   const affiliateUrl = optionalUrl("affiliateUrl", input.affiliateUrl, issues);
+  const defaultAffiliateUrl = optionalUrl("defaultAffiliateUrl", input.defaultAffiliateUrl, issues);
   const imageUrl = optionalUrl("imageUrl", input.imageUrl, issues);
   const merchantStoreUrl = optionalUrl(
     "merchantStoreUrl",
@@ -353,6 +354,10 @@ export function validateListing(input: NormalizedListing): ValidationResult {
 
   if (affiliateUrl !== undefined) {
     value.affiliateUrl = affiliateUrl;
+  }
+
+  if (defaultAffiliateUrl !== undefined) {
+    value.defaultAffiliateUrl = defaultAffiliateUrl;
   }
 
   if (imageUrl !== undefined) {

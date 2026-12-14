@@ -17,6 +17,25 @@
  * event at all.
  *
  * -----------------------------------------------------------------------------
+ * CPU-limit hardening: three tick kinds, ONE meaningful workload per tick
+ * -----------------------------------------------------------------------------
+ * Production symptom: almost every `* * * * *` tick ended in "Exceeded CPU Limit" right after `[cron-before-watcher]`,
+ * so the late optional passes (Smart Discovery planner, Market Intelligence) were never reached
+ * (market_price_observations stayed empty). The old standard tick ran EVERY pass on EVERY minute — including the
+ * Shopee refresh-queue scan (marketplace + listings + deals + clicks + state reads and JS aggregation) — and put
+ * Market Intelligence LAST, behind a shared budget the watcher passes could already have spent.
+ *
+ *   dedicated   a Shopee acquisition is due → run only that source and return (unchanged, fully isolated).
+ *   background  tick-policy.ts selected one slotted workload (planner / intelligence / maintenance / refresh enqueue)
+ *               → recovery + that ONE workload + preloaded due-sources + health. The watcher family and the queued
+ *               manual collections wait one minute: they are due-driven and simply picked up next tick.
+ *   foreground  every other minute → recovery, queued manual work, watcher, Tier 3 fallback, website verification,
+ *               preloaded due-sources, health. Each pass is one bounded "what is due" read when idle.
+ *
+ * Every phase logs one `[cron-phase]` line (cron-phase.ts) with its request-meter delta so `wrangler tail` shows where
+ * requests go. The legacy "Ordering" notes below describe the foreground order, which is unchanged.
+ *
+ * -----------------------------------------------------------------------------
  * Ordering — reprioritized to wire in the continuous deal watcher
  * -----------------------------------------------------------------------------
  * recover stale jobs (recoverStaleWebsiteRuns) -> process queued/manual
@@ -145,27 +164,99 @@ import { formatDealWatchTickSummaryLine } from "./deal-watch-log-summary";
 import { formatWebsiteDealVerificationTickSummaryLine } from "./website-deal-verification-log-summary";
 import { formatSchedulerSummaryLine } from "./log-summary";
 import { recoverStaleWebsiteRuns } from "./recover-stale-website-runs";
-import { runDueSources } from "./run-due-sources";
+import { runDiscoveryPlanning } from "./run-discovery-planning";
+import { runIntelligenceMaintenance } from "./run-intelligence-maintenance";
+import { runMarketIntelligence } from "./run-market-intelligence";
+import { findDueDedicatedSource, loadCandidateSources, runDedicatedSource, runDueSources, type CandidateSourceRow } from "./run-due-sources";
 import { runQueuedManualCollections } from "./run-queued-manual-collections";
 import {
   createScheduledInvocationBudget,
   MONITORING_AND_SOCIAL_RESERVED_FLOOR,
   RECOVERY_RESERVED_FLOOR,
+  type ScheduledInvocationBudget,
 } from "./scheduled-invocation-budget";
+import { formatCronTickLine, logPhaseSkippedForHeadroom, runCronPhase } from "./cron-phase";
+import { actualRequests, hasRequestHeadroom, HARD_REQUEST_CEILING, SKIPPED_REQUEST_HEADROOM, TAIL_RESERVE } from "./request-headroom";
+import { selectBackgroundWorkload, type BackgroundWorkload } from "./tick-policy";
 import { recordSchedulerTick } from "@/operations/monitoring/scheduler-tick-recorder";
+import { getRequestMeter, runWithScheduledEnvelope } from "@/lib/observability/request-meter";
 import { flushRetailerFetchUsage } from "@/lib/observability/usage-events";
 import { enqueueDueShopeeRefreshes } from "@/shopee/refresh-queue";
+import { isMarketingPlannerDue } from "@/marketing/schedule-gate";
+import { MARKETING, MARKETING_PLANNER_REQUEST_COST } from "@/marketing/config";
+import { isSocialPublishingEnabled } from "@/social/publishing/feature-flag";
 import { processDueSocialPosts } from "@/social/publishing/outbox-service";
 
-export async function handleCloudflareScheduledEvent(): Promise<void> {
-  // Pre-watcher-CPU diagnosis follow-up (production: some ticks die with
-  // ONLY a "[watch-page-step] step=fetch_start" breadcrumb, no further
-  // progress) — this timestamp lets us distinguish "the watcher's own work
-  // burns the CPU" from "most of this invocation's CPU was already spent by
-  // an earlier stage (recovery/queued-manual-collections) before the
-  // watcher even got its turn". Diagnostic only: never read by any stage,
-  // never affects ordering/budgets/behavior.
-  const invocationStartedAt = Date.now();
+/** Foreground-only passes, listed for the `skipped=` diagnostic of a background tick. */
+const FOREGROUND_ONLY_PASSES = ["queued-collections", "watcher", "product-fallback", "website-verification"] as const;
+/** Every slotted workload, listed for the `skipped=` diagnostic of a foreground tick. */
+const BACKGROUND_WORKLOADS: readonly BackgroundWorkload[] = ["discovery-planner", "market-intelligence", "intelligence-maintenance", "shopee-refresh-enqueue"];
+
+/**
+ * Request metering for scheduled work. The whole invocation runs inside ONE per-invocation request meter
+ * (runWithScheduledEnvelope: 42, no pre-scope overhead — a cron event has no edge proxy/requireAdmin), so every
+ * Supabase/Apify/Tavily/DeepSeek/retailer request the tick makes is counted by the same canonical
+ * `meteredFetch` the admin Run Now path uses. Counting alone refuses nothing; enforcement starts only when a
+ * flow arms the meter (the Shopee adapter does, after proving the meter is observing).
+ *
+ * DEDICATED TICKS: a source in DEDICATED_INVOCATION_SOURCE_SLUGS (config.ts) is sized to use most of the 42
+ * envelope on its own, so it cannot share an invocation with the watcher/verification/social passes. The
+ * candidate list is loaded FIRST (the same single query runDueSources would have made); when such a source is
+ * due, this invocation runs only that source and returns. Every other pass simply runs on the next
+ * minute's tick (the cron fires every minute). recordSchedulerTick/social are skipped on that one tick so
+ * nothing but the source's own, already-reserved work can touch the envelope.
+ *
+ * `now` is injectable so the slot policy is testable; the Worker always uses the real clock.
+ */
+export async function handleCloudflareScheduledEvent(now: Date = new Date()): Promise<void> {
+  await runWithScheduledEnvelope(async () => {
+    const startedAt = Date.now();
+    const candidates = await runCronPhase("due-source-check", () => loadCandidateSources(now));
+    const dedicated = candidates ? findDueDedicatedSource(candidates, now) : null;
+
+    if (dedicated) {
+      await runCronPhase("shopee-dedicated", () => runDedicatedTick(dedicated, now));
+      console.log(formatCronTickLine({ kind: "dedicated", workload: "shopee-acquisition", skipped: ["everything-else"], elapsedMs: Date.now() - startedAt, requests: getRequestMeter()?.count ?? null }));
+
+      return;
+    }
+
+    await runStandardTick(candidates, now, startedAt);
+  });
+}
+
+async function runDedicatedTick(source: CandidateSourceRow, now: Date): Promise<void> {
+  const result = await runDedicatedSource(source, now);
+  const meter = getRequestMeter();
+
+  if (result.status === "ok") {
+    console.log(`[scheduler] dedicated tick: ${formatSchedulerSummaryLine(result.summary)}`);
+  }
+
+  console.log(
+    `[scheduler] dedicated tick source=${source.slug} externalSubrequests=${meter?.count ?? "unmetered"} limit=${meter?.limit ?? "n/a"} armed=${meter?.armed ?? false}`
+  );
+}
+
+/** Runs one best-effort pass inside a phase log; a throw is logged (fixed text + Error#message) and swallowed — one failure never blocks the rest. */
+async function bestEffort<T>(
+  phase: string,
+  failureMessage: string,
+  fn: () => Promise<T>,
+  classify?: (value: T) => "ok" | typeof SKIPPED_REQUEST_HEADROOM
+): Promise<T | undefined> {
+  try {
+    return await runCronPhase(phase, fn, classify);
+  } catch (error) {
+    console.error(failureMessage, error);
+
+    return undefined;
+  }
+}
+
+async function runStandardTick(candidates: CandidateSourceRow[] | null, now: Date, startedAt: number): Promise<void> {
+  // Pre-watcher-CPU diagnosis (kept): timestamp for the [cron-before-watcher] marker. Diagnostic only.
+  const invocationStartedAt = startedAt;
 
   // Whole-invocation subrequest budget — see this module's own doc above.
   // Created fresh for THIS invocation only; the two floors are reserved
@@ -175,7 +266,20 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
   scheduledBudget.reserve(RECOVERY_RESERVED_FLOOR);
   scheduledBudget.reserve(MONITORING_AND_SOCIAL_RESERVED_FLOOR);
 
-  try {
+  // HARD CEILING (request-headroom.ts): the reservation budget above is an estimate, the meter is the truth. Arm it so
+  // the 43rd REAL request of this invocation is refused (never sent) as a last-resort backstop, and keep the tail
+  // reserve out of reach of every optional gate. Admission checks below stop optional work well before that.
+  const meter = getRequestMeter();
+
+  meter?.arm();
+  meter?.setMandatoryReserve(TAIL_RESERVE);
+
+  // ONE deterministic decision, made from the clock alone before any query (tick-policy.ts).
+  const workload = selectBackgroundWorkload(now);
+  const kind = workload ? "background" : "foreground";
+
+  // Stale-run recovery stays on EVERY tick (unchanged semantics, one bounded read): a self-healing pass must not wait.
+  await bestEffort("stale-recovery", "[scheduler] stale website run recovery pass threw unexpectedly:", async () => {
     const recoveryResult = await recoverStaleWebsiteRuns();
 
     if (recoveryResult.status === "ok" && recoveryResult.summary.recovered > 0) {
@@ -185,11 +289,114 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     } else if (recoveryResult.status === "error") {
       console.error("[scheduler] stale website run recovery pass failed to load candidates.");
     }
-  } catch (error) {
-    console.error("[scheduler] stale website run recovery pass threw unexpectedly:", error);
+  });
+
+  let skippedForHeadroom: string[] = [];
+
+  if (workload === null) {
+    skippedForHeadroom = await runForegroundPasses(scheduledBudget, invocationStartedAt);
+  } else {
+    await runBackgroundWorkload(workload, now, scheduledBudget);
   }
 
-  try {
+  const result = await runCronPhase("due-sources", () => runDueSources(now, scheduledBudget, candidates ?? undefined));
+
+  // recordSchedulerTick/processDueSocialPosts are NEVER gated by
+  // scheduledBudget — their own small audited cost was already withheld
+  // from every earlier stage via MONITORING_AND_SOCIAL_RESERVED_FLOOR above.
+  await runCronPhase("scheduler-health", () => recordSchedulerTick(result));
+
+  // Social is a no-op (zero requests) while SOCIAL_PUBLISHING_ENABLED is off; when on it needs a stale-recovery write and a
+  // due read, so it is admitted only if those two fit under the hard ceiling with the usage flush's one still free.
+  if (!isSocialPublishingEnabled()) {
+    // Disabled: no DB/network access at all. Manual posting and the admin UI never go through this scheduled pass.
+    console.log("[social] skipped publishing_disabled requests=0");
+  } else if (hasRequestHeadroom(2, 1)) {
+    await bestEffort("social", "[scheduler] social publishing pass threw unexpectedly:", () => processDueSocialPosts());
+  } else {
+    logPhaseSkippedForHeadroom("social");
+    skippedForHeadroom.push("social");
+  }
+
+  // Stage 12 marketing planner: OPT-IN (MARKETING_PLANNER_SCHEDULED=true; unset = zero requests), foreground ticks only, at most
+  // twice an hour on minutes no background slot uses, and admitted only if its worst case fits under the hard ceiling
+  // with the usage flush's request still free. It only creates review-ready candidates — it never publishes.
+  if (workload === null && isMarketingPlannerDue(now)) {
+    if (hasRequestHeadroom(MARKETING_PLANNER_REQUEST_COST, 1)) {
+      await bestEffort("marketing", "[scheduler] marketing planner pass threw unexpectedly:", async () => {
+        const { runMarketingPlanner } = await import("@/marketing/planner-service");
+
+        await runMarketingPlanner({ now, maxCreate: MARKETING.PLANNER_MAX_CREATE_SCHEDULED });
+      });
+    } else {
+      logPhaseSkippedForHeadroom("marketing");
+      skippedForHeadroom.push("marketing");
+    }
+  }
+
+  // End-of-run flush (task Part G section 3: "prefer an explicit end-of-run
+  // flush" — this tick's watcher/discovery/verification passes above are
+  // the ONLY things that call safeFetchText, so this is their natural
+  // lifecycle boundary). Purely additive observability: never throws,
+  // never awaited by anything that could delay the tick's own completion
+  // signal, and does nothing at all beyond this one bounded flush attempt
+  // — no change to scheduler cadence/budgets/discovery behavior.
+  // The flush is one bulk insert; if even that does not fit, the in-memory buckets are simply kept/dropped with the isolate.
+  if (hasRequestHeadroom(1, 0)) {
+    await bestEffort("usage-flush", "[scheduler] retailer-fetch usage flush threw unexpectedly:", () => flushRetailerFetchUsage());
+  } else {
+    logPhaseSkippedForHeadroom("usage-flush");
+    skippedForHeadroom.push("usage-flush");
+  }
+
+  // One concise end-of-tick line — never per-stage, never per-item. reservedBudget = estimates, actualRequests = traffic.
+  const actual = actualRequests();
+
+  console.log(
+    `[scheduler] reservedBudget=${scheduledBudget.used}/${scheduledBudget.limit} (reservations, not traffic) ` +
+      `actualRequests=${actual ?? "unmetered"} hardLimit=${HARD_REQUEST_CEILING} actualRemaining=${actual === null ? "n/a" : Math.max(0, HARD_REQUEST_CEILING - actual)} ` +
+      `withinHardLimit=${actual === null ? "unknown" : actual <= HARD_REQUEST_CEILING}`
+  );
+  console.log(
+    formatCronTickLine({
+      kind,
+      workload,
+      skipped: [
+        ...(workload === null ? BACKGROUND_WORKLOADS : [...FOREGROUND_ONLY_PASSES, ...BACKGROUND_WORKLOADS.filter((name) => name !== workload)]),
+        ...skippedForHeadroom.map((phase) => `${phase}(${SKIPPED_REQUEST_HEADROOM})`),
+      ],
+      elapsedMs: Date.now() - startedAt,
+      requests: actual,
+      reservedBudget: scheduledBudget.used,
+    })
+  );
+
+  if (result.status === "error") {
+    console.error("[scheduler] Cheapskit scheduler invocation failed to load candidate sources.");
+
+    return;
+  }
+
+  console.log(formatSchedulerSummaryLine(result.summary));
+}
+
+/** The ordinary minute: queued manual work, the due-driven watcher family. Nothing here is a scan — each pass first asks "what is due?". */
+async function runForegroundPasses(scheduledBudget: ScheduledInvocationBudget, invocationStartedAt: number): Promise<string[]> {
+  const skippedForHeadroom: string[] = [];
+
+  // Each optional phase needs at least its own idle read above the tail reserve, judged on the REAL request count.
+  const admit = (phase: string): boolean => {
+    if (hasRequestHeadroom(1)) {
+      return true;
+    }
+
+    logPhaseSkippedForHeadroom(phase);
+    skippedForHeadroom.push(phase);
+
+    return false;
+  };
+
+  if (admit("queued-collections")) await bestEffort("queued-collections", "[scheduler] queued manual collection pass threw unexpectedly:", async () => {
     const queuedResult = await runQueuedManualCollections(scheduledBudget);
 
     if (queuedResult.status === "ok" && queuedResult.summary.checked > 0) {
@@ -201,13 +408,13 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     } else if (queuedResult.status === "error") {
       console.error("[scheduler] queued manual collection pass failed to load requests.");
     }
-  } catch (error) {
-    console.error("[scheduler] queued manual collection pass threw unexpectedly:", error);
-  }
+  });
 
-  console.log(`[cron-before-watcher] elapsedMs=${Date.now() - invocationStartedAt} scheduledSubrequestBudgetUsed=${scheduledBudget.used}`);
+  console.log(
+    `[cron-before-watcher] elapsedMs=${Date.now() - invocationStartedAt} reservedBudget=${scheduledBudget.used} actualRequests=${actualRequests() ?? "unmetered"}`
+  );
 
-  try {
+  if (admit("watcher")) await bestEffort("watcher", "[scheduler] deal watcher pass threw unexpectedly:", async () => {
     const watchResult = await runDueDealWatchPages(new Date(), scheduledBudget);
 
     if (watchResult.status === "ok" && watchResult.summary.checked > 0) {
@@ -215,11 +422,9 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     } else if (watchResult.status === "error") {
       console.error("[scheduler] deal watcher pass failed to load due watch targets.");
     }
-  } catch (error) {
-    console.error("[scheduler] deal watcher pass threw unexpectedly:", error);
-  }
+  });
 
-  try {
+  if (admit("product-fallback")) await bestEffort("product-fallback", "[scheduler] product fallback (Tier 3) pass threw unexpectedly:", async () => {
     // Generic Website Retailer discovery, Tier 3 (task Part A) — a
     // separate, additive pass for retailers with no deal hub/catalog page
     // but a usable product sitemap. Deliberately runs AFTER the Tier 1/2
@@ -227,6 +432,10 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
     // headroom) and uses its own small, LOCAL budgets rather than the
     // shared scheduledBudget — see that module's own doc for why.
     const productFallbackResult = await runDueProductFallbackTargets(new Date());
+
+    if (productFallbackResult.status === "ok" && (productFallbackResult.summary.deferredForHeadroom ?? 0) > 0) {
+      console.log(`[product-fallback] deferredForHeadroom=${productFallbackResult.summary.deferredForHeadroom} (candidates stay due for a later tick)`);
+    }
 
     if (productFallbackResult.status === "ok" && productFallbackResult.summary.checked > 0) {
       console.log(
@@ -237,75 +446,74 @@ export async function handleCloudflareScheduledEvent(): Promise<void> {
           `dealsExpired=${productFallbackResult.summary.dealsExpired}`
       );
     }
-  } catch (error) {
-    console.error("[scheduler] product fallback (Tier 3) pass threw unexpectedly:", error);
-  }
 
-  try {
+    return productFallbackResult;
+  }, (result) => (result.status === "ok" && result.summary.checked === 0 && (result.summary.deferredForHeadroom ?? 0) > 0 ? SKIPPED_REQUEST_HEADROOM : "ok"));
+
+  if (admit("website-verification")) await bestEffort("website-verification", "[scheduler] website deal verification pass threw unexpectedly:", async () => {
     const verificationResult = await runDueWebsiteDealVerifications(scheduledBudget);
 
     if (verificationResult.status === "ok" && verificationResult.summary.checked > 0) {
       console.log(formatWebsiteDealVerificationTickSummaryLine(verificationResult.summary));
     }
-  } catch (error) {
-    console.error("[scheduler] website deal verification pass threw unexpectedly:", error);
-  }
+  });
 
-  try {
-    // Shopee Priority Refresh Scheduler (task Part H) — DB-only: decides
-    // which Shopee listings are due and enqueues a bounded batch for the
-    // browser extension to pick up later. Never fetches Shopee, never
-    // calls DeepSeek/Tavily, so it deliberately does NOT reserve/consume
-    // any of scheduledBudget (that budget exists specifically to bound
-    // outbound HTTP subrequests — this pass makes none).
-    const shopeeRefreshResult = await enqueueDueShopeeRefreshes(new Date());
+  return skippedForHeadroom;
+}
 
-    if (shopeeRefreshResult.status === "ok" && (shopeeRefreshResult.enqueuedCount > 0 || shopeeRefreshResult.escalatedCount > 0)) {
-      console.log(
-        `[shopee-refresh] due=${shopeeRefreshResult.dueCount} enqueued=${shopeeRefreshResult.enqueuedCount} newRows=${shopeeRefreshResult.newRowsCreated} escalated=${shopeeRefreshResult.escalatedCount}`
-      );
+/** Exactly ONE slotted workload (tick-policy.ts), never two. Each one's own gates (disabled flag, budget, request meter) still apply. */
+async function runBackgroundWorkload(workload: BackgroundWorkload, now: Date, scheduledBudget: ScheduledInvocationBudget): Promise<void> {
+  switch (workload) {
+    case "discovery-planner":
+      await bestEffort("discovery-planner", "[scheduler] discovery planning pass threw unexpectedly:", async () => {
+        // Smart Discovery: plan the next scheduled Shopee search target. Runs on a normal tick with headroom, never
+        // inside the dedicated Shopee acquisition invocation. A valid existing plan is one read and a return.
+        const planning = await runDiscoveryPlanning(now, scheduledBudget);
+
+        if (planning.status === "done" && planning.plan.status !== "already_planned") {
+          console.log(`[discovery] planning pass: ${planning.plan.status}`);
+        }
+      });
+
+      return;
+
+    case "market-intelligence":
+      // Price & Market Intelligence: refresh persisted observations for ONE product. Its slot is a background tick, so
+      // the watcher family has not spent the shared budget before it. Metered and fail-closed inside the pass.
+      await bestEffort("market-intelligence", "[scheduler] market intelligence pass threw unexpectedly:", () => runMarketIntelligence(now, scheduledBudget));
+
+      return;
+
+    case "intelligence-maintenance":
+      await bestEffort("intelligence-maintenance", "[scheduler] intelligence maintenance pass threw unexpectedly:", () => runIntelligenceMaintenance(now, scheduledBudget));
+
+      return;
+
+    case "shopee-refresh-enqueue":
+      await bestEffort("shopee-refresh-enqueue", "[scheduler] Shopee refresh enqueue pass threw unexpectedly:", async () => {
+        // Shopee Priority Refresh Scheduler (task Part H) — DB-only: decides which Shopee listings are due and enqueues a
+        // bounded batch for the browser extension. Never fetches Shopee, never calls DeepSeek/Tavily, so it reserves
+        // nothing from scheduledBudget (that budget bounds outbound HTTP subrequests — this pass makes none). It scans
+        // listings/deals/clicks, which is why it now has a 15-minute slot instead of running every minute.
+        const shopeeRefreshResult = await enqueueDueShopeeRefreshes(now);
+
+        if (shopeeRefreshResult.status === "schema_missing") {
+          console.log("[shopee-refresh] skipped capability_unavailable");
+        }
+
+        if (shopeeRefreshResult.status === "ok" && (shopeeRefreshResult.enqueuedCount > 0 || shopeeRefreshResult.escalatedCount > 0)) {
+          console.log(
+            `[shopee-refresh] due=${shopeeRefreshResult.dueCount} enqueued=${shopeeRefreshResult.enqueuedCount} newRows=${shopeeRefreshResult.newRowsCreated} escalated=${shopeeRefreshResult.escalatedCount}`
+          );
+        }
+      });
+
+      return;
+
+    default: {
+      const exhaustive: never = workload;
+
+      throw new Error(`Unhandled background workload: ${String(exhaustive)}`);
     }
-  } catch (error) {
-    console.error("[scheduler] Shopee refresh enqueue pass threw unexpectedly:", error);
   }
-
-  const result = await runDueSources(new Date(), scheduledBudget);
-
-  // recordSchedulerTick/processDueSocialPosts are NEVER gated by
-  // scheduledBudget — their own small audited cost was already withheld
-  // from every earlier stage via MONITORING_AND_SOCIAL_RESERVED_FLOOR above.
-  await recordSchedulerTick(result);
-
-  try {
-    await processDueSocialPosts();
-  } catch (error) {
-    console.error("[scheduler] social publishing pass threw unexpectedly:", error);
-  }
-
-  // End-of-run flush (task Part G section 3: "prefer an explicit end-of-run
-  // flush" — this tick's watcher/discovery/verification passes above are
-  // the ONLY things that call safeFetchText, so this is their natural
-  // lifecycle boundary). Purely additive observability: never throws,
-  // never awaited by anything that could delay the tick's own completion
-  // signal, and does nothing at all beyond this one bounded flush attempt
-  // — no change to scheduler cadence/budgets/discovery behavior.
-  try {
-    await flushRetailerFetchUsage();
-  } catch (error) {
-    console.error("[scheduler] retailer-fetch usage flush threw unexpectedly:", error);
-  }
-
-  // One concise end-of-tick line — never per-stage, never per-item.
-  console.log(
-    `[scheduler] scheduledSubrequestBudgetLimit=${scheduledBudget.limit} scheduledSubrequestBudgetUsed=${scheduledBudget.used} ` +
-      `scheduledSubrequestBudgetRemaining=${scheduledBudget.remaining} scheduledSubrequestBudgetReached=${scheduledBudget.remaining === 0}`
-  );
-
-  if (result.status === "error") {
-    console.error("[scheduler] Cheapskit scheduler invocation failed to load candidate sources.");
-
-    return;
-  }
-
-  console.log(formatSchedulerSummaryLine(result.summary));
 }

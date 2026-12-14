@@ -50,9 +50,33 @@ export interface DealEvaluationPolicy {
 const TRUSTED_SOURCE_POLICY: DealEvaluationPolicy = { allowAutomaticActivation: true, manageAutomatically: true };
 const WEB_CRAWL_SOURCE_POLICY: DealEvaluationPolicy = { allowAutomaticActivation: false, manageAutomatically: false };
 
+/**
+ * Marketplaces whose deals may ONLY be created/refreshed/expired by their own
+ * source-specific verification pipeline, never by this generic price-history
+ * sweep. Shopee: price history alone (and a seller's own "original price")
+ * is not sufficient evidence — deals come from src/shopee/ (market benchmark
+ * + AI judge), via the manual/extension flow (management_source "manual") or
+ * the Apify flow (src/shopee/apify-verification.ts, "automated").
+ *
+ * Fully skipped (manageAutomatically: false), not merely downgraded to
+ * candidate: the generic sweep would otherwise EXPIRE a verified deal on its
+ * next run, because a market-verified deal need not have any matching
+ * price_history drop.
+ */
+const SOURCE_VERIFIED_ONLY_POLICY: DealEvaluationPolicy = { allowAutomaticActivation: false, manageAutomatically: false };
+const SOURCE_VERIFIED_MARKETPLACE_SLUGS: ReadonlySet<string> = new Set(["shopee"]);
+
 /** `isWebCrawlSourced` is decided by the caller from loadWebCrawlMarketplaceIds() (repository.ts) — this function itself never touches the database. */
-export function getDealEvaluationPolicy(isWebCrawlSourced: boolean): DealEvaluationPolicy {
-  return isWebCrawlSourced ? WEB_CRAWL_SOURCE_POLICY : TRUSTED_SOURCE_POLICY;
+export function getDealEvaluationPolicy(isWebCrawlSourced: boolean, marketplaceSlug?: string | null): DealEvaluationPolicy {
+  if (isWebCrawlSourced) {
+    return WEB_CRAWL_SOURCE_POLICY;
+  }
+
+  if (marketplaceSlug && SOURCE_VERIFIED_MARKETPLACE_SLUGS.has(marketplaceSlug)) {
+    return SOURCE_VERIFIED_ONLY_POLICY;
+  }
+
+  return TRUSTED_SOURCE_POLICY;
 }
 
 /**

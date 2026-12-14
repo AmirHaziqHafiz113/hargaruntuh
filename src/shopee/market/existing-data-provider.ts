@@ -70,9 +70,44 @@ export function classifyIdentityConfidence(candidateName: string, query: MarketP
     }
   }
 
+  // An explicit model code is the strongest identity there is, so when the query carries one it DECIDES the match:
+  // the candidate must name that exact code (whole token(s); a longer/different suffix is a different product). A page
+  // that only matches the product family — or names a different code — is LOW, never ambiguous-MEDIUM.
+  if (query.modelNumber && query.modelNumber.trim() !== "") {
+    return candidateNamesModelCode(name, query.modelNumber) ? "HIGH" : "LOW";
+  }
+
   const model = query.model?.toLowerCase().trim();
 
   return model && name.includes(model) ? "HIGH" : "MEDIUM";
+}
+
+/**
+ * True when `text` contains `code` as exact whole token(s): "WH-1000XM6", "WH 1000XM6" and "wh1000xm6" all match, but
+ * "AHXP18YMD-W" / "AHXP18YMDX" do not match "AHXP18YMD". Runs of up to three adjacent words are joined so
+ * hyphen/space spelling differences do not matter, while token boundaries still stop suffix/prefix extensions.
+ */
+export function candidateNamesModelCode(text: string, code: string): boolean {
+  const target = code.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+  if (target === "") return false;
+
+  // Words keep their inner hyphens ("AHXP18YMD-W" is ONE word, so the "-W" suffix makes it a different code); only then
+  // are separators dropped for comparison.
+  const tokens = text.toLowerCase().split(/[^a-z0-9-]+/).map((word) => word.replace(/[^a-z0-9]/g, "")).filter(Boolean);
+
+  for (let start = 0; start < tokens.length; start += 1) {
+    let joined = "";
+
+    for (let end = start; end < Math.min(tokens.length, start + 3); end += 1) {
+      joined += tokens[end];
+
+      if (joined === target) return true;
+      if (joined.length >= target.length) break;
+    }
+  }
+
+  return false;
 }
 
 function toNumber(value: unknown): number | null {

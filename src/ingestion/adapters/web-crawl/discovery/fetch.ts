@@ -37,6 +37,7 @@
 import { recordRetailerFetchUsage } from "@/lib/observability/usage-events";
 
 import { CRAWLER_USER_AGENT } from "./config";
+import { meteredFetch } from "@/lib/observability/request-meter";
 import { isWithinSourceScope, normalizeCandidateUrl } from "./url";
 
 /**
@@ -104,6 +105,7 @@ export type SafeFetchFailureReason =
   | "redirect_missing_location"
   | "timeout"
   | "network_error"
+  | "request_refused"
   | "http_error"
   | "unsupported_content_type"
   | "response_too_large";
@@ -237,7 +239,7 @@ export async function safeFetchText(options: SafeFetchOptions): Promise<SafeFetc
     let response: Response;
 
     try {
-      response = await fetch(validated.value.href, {
+      response = await meteredFetch(validated.value.href, {
         method: "GET",
         redirect: "manual",
         credentials: "omit",
@@ -257,7 +259,10 @@ export async function safeFetchText(options: SafeFetchOptions): Promise<SafeFetc
       // here.
       await logRetailerFetchUsage(options.operation, "failure", Date.now() - fetchStartedAt);
 
-      return { ok: false, reason: isTimeout ? "timeout" : "network_error" };
+      // The invocation request meter refused the call (never sent) — a headroom decision, not a network fault.
+      const refused = error instanceof Error && error.name === "SubrequestBudgetExceededError";
+
+      return { ok: false, reason: isTimeout ? "timeout" : refused ? "request_refused" : "network_error" };
     } finally {
       clearTimeout(timeoutId);
     }

@@ -19,7 +19,8 @@ import "server-only";
 import { estimateDeepSeekCostUsd, estimateTavilyCostUsd, formatEstimatedCostUsd } from "@/config/external-service-pricing";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { buildContainsPattern, splitSearchWords } from "@/lib/products/search-query";
-import { loadUsageEventsSince, type UsageEventRow } from "@/lib/observability/usage-events";
+import { checkApifyBudget, loadApifyBudgetConfig } from "@/lib/observability/apify-budget";
+import { loadApifyUsageEventsSince, loadUsageEventsSince, type UsageEventRow } from "@/lib/observability/usage-events";
 import { loadShopeeRefreshStatesByListingIds, shopeeRefreshQueueDisplayLabel } from "@/shopee/refresh-queue";
 import type { MetricValue } from "@/lib/admin/types";
 
@@ -30,6 +31,7 @@ import type {
   AdminFreshnessKpis,
   AdminFreshnessListingRow,
   AdminFreshnessListingsResult,
+  AdminFreshnessApifySection,
   AdminFreshnessUsageSection,
   AdminProductFreshnessPageData,
   DeepSeekOperationBreakdownEntry,
@@ -510,6 +512,24 @@ async function loadUsageSection(now: Date): Promise<AdminFreshnessUsageSection> 
   };
 }
 
+/** Apify month-to-date calls/spend vs the monthly budget — one ledger query, same logic as the budget guard itself. */
+export async function loadApifySection(now: Date): Promise<AdminFreshnessApifySection> {
+  const decision = await checkApifyBudget({ now, config: loadApifyBudgetConfig(), loadRows: loadApifyUsageEventsSince });
+
+  if (decision.allowed === false && decision.reason === "apify_budget_check_unavailable") {
+    return { status: "unavailable" };
+  }
+
+  return {
+    status: "ok",
+    callsThisMonth: decision.calls,
+    spentUsd: decision.spentUsd,
+    budgetUsd: decision.budgetUsd,
+    remainingUsd: decision.remainingUsd,
+    blocked: !decision.allowed,
+  };
+}
+
 function toMetric(value: number | null): MetricValue {
   return value === null ? { status: "error" } : { status: "ok", value };
 }
@@ -582,11 +602,12 @@ async function loadScalingHealth(now: Date, freshnessRows: AdminFreshnessListing
 // -----------------------------------------------------------------------------
 
 export async function getAdminProductFreshnessPageData(filters: AdminFreshnessFilters, now: Date = new Date()): Promise<AdminProductFreshnessPageData> {
-  const [kpis, listings, availableMarketplaces, usage] = await Promise.all([
+  const [kpis, listings, availableMarketplaces, usage, apify] = await Promise.all([
     loadFreshnessKpis(now),
     getAdminFreshnessListingsPage(filters, now),
     loadAvailableMarketplaces(),
     loadUsageSection(now),
+    loadApifySection(now),
   ]);
 
   const listingRows = listings.status === "ok" ? listings.rows : [];
@@ -610,7 +631,7 @@ export async function getAdminProductFreshnessPageData(filters: AdminFreshnessFi
     deepSeekCallsPrevious7DayAverage: deepSeekPrevious7DayAverage,
   });
 
-  return { kpis, listings, availableMarketplaces, usage, alerts, scalingHealth };
+  return { kpis, listings, availableMarketplaces, usage, apify, alerts, scalingHealth };
 }
 
 export { COST_VS_ROUTINE_CHECK_EXPLANATIONS, formatEstimatedCostUsd };

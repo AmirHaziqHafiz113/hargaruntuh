@@ -4,6 +4,7 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 
 import { requireEnv } from "@/lib/env";
+import { meteredFetch } from "@/lib/observability/request-meter";
 
 const supabaseUrl = requireEnv(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
@@ -38,6 +39,8 @@ export async function createSupabaseServerClient() {
   const cookieStore = await cookies();
 
   return createServerClient(supabaseUrl, supabasePublishableKey, {
+    // Counted by the per-invocation request meter (requireAdmin's auth lookup) — see request-meter.ts.
+    global: { fetch: meteredFetch },
     cookies: {
       getAll() {
         return cookieStore.getAll();

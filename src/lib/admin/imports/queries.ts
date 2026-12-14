@@ -28,6 +28,7 @@
  * still-growing "elapsed so far" figure.
  */
 
+import { parseApifyVerificationReport } from "@/shopee/apify-verification-report";
 import "server-only";
 
 import { toWebsiteCollectionProgress } from "@/ingestion";
@@ -89,6 +90,10 @@ async function toCountMetric(
 
     return { status: "error" };
   }
+}
+
+function parseRunTrigger(metadata: unknown): "scheduled" | null {
+  return metadata !== null && typeof metadata === "object" && (metadata as Record<string, unknown>).trigger === "scheduled" ? "scheduled" : null;
 }
 
 // -----------------------------------------------------------------------------
@@ -232,6 +237,8 @@ function mapImportRunRow(row: RawImportRunRow, now: Date): AdminImportRunRow {
     cancellationRequestedAt: row.cancellation_requested_at,
     isStale: isStaleImportRun({ status: row.status, startedAt: row.started_at, heartbeatAt: row.heartbeat_at }, now),
     websiteCollectionProgress: progress ? { cursor: progress.cursor, total: progress.total } : null,
+    apifyShopeeVerification: parseApifyVerificationReport(row.metadata),
+    trigger: parseRunTrigger(row.metadata),
   };
 }
 

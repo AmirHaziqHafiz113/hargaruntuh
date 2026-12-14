@@ -160,6 +160,12 @@ export interface ShopeeProductIdentity {
    * treated as a confirmed `model`.
    */
   possibleModel: string | null;
+  /**
+   * The ONE explicit manufacturer model code genuinely present in the FULL title (e.g. "AHXP18YMD", "WH-1000XM6",
+   * "SM-S938B"), read from the whole title — not from the length-capped `model` phrase, which can cut a trailing code
+   * off. Null when the title has no such token, or has several different ones (ambiguous: nothing is guessed).
+   */
+  modelNumber: string | null;
 }
 
 /**
@@ -288,6 +294,36 @@ function assessDiscoveryEligibility(title: string): { eligible: boolean; possibl
   return { eligible: true, possibleBrand, possibleModel };
 }
 
+/** Connectivity/panel/standard labels that look like codes ("WiFi6", "Bluetooth5", "DDR5") but identify no specific product. */
+const GENERIC_STANDARD_CODE = /^(wifi|bluetooth|usb|usbc|hdmi|ddr|lpddr|gddr|nvme|pcie|hdr|uhd|qled|oled|amoled|ipx|ip)\d+[a-z]?$/;
+
+/** Normalises a model code for comparison: lowercase alphanumerics only ("WH-1000XM6" === "wh1000xm6"). */
+export function normalizeModelCode(code: string): string {
+  return code.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Finds a manufacturer model code in free text: a token of 5–20 characters made of letters, digits and inner hyphens
+ * that contains at least one digit and at least two letters, and is not a unit-anchored spec ("128GB", "2.0HP", "55inch").
+ * Exactly one distinct code (after normalisation) is returned; zero or several distinct codes -> null, because choosing
+ * between them would be a guess. Never invents a code: the returned string is a verbatim token from `text`.
+ */
+export function extractModelCode(text: string): string | null {
+  const found = new Map<string, string>();
+
+  for (const raw of text.split(/[\s,;:()\[\]{}/|]+/)) {
+    const token = raw.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, "");
+
+    if (token.length < 5 || token.length > 20 || !/^[a-z0-9]+(-[a-z0-9]+)*$/i.test(token)) continue;
+    if (!/\d/.test(token) || token.replace(/[^a-z]/gi, "").length < 2) continue;
+    if (SPEC_TOKEN_PATTERN.test(token) || /^\d/.test(token) || GENERIC_STANDARD_CODE.test(normalizeModelCode(token))) continue;
+
+    found.set(normalizeModelCode(token), token);
+  }
+
+  return found.size === 1 ? [...found.values()][0] : null;
+}
+
 const VARIANT_COLOR_WORDS = ["black", "white", "red", "blue", "green", "silver", "gold", "grey", "gray", "pink", "purple", "yellow", "orange"];
 
 function findVariant(title: string): string | null {
@@ -311,16 +347,17 @@ export function extractShopeeProductIdentity(rawTitle: string): ShopeeProductIde
   const title = typeof rawTitle === "string" ? rawTitle.trim() : "";
 
   if (title.length === 0) {
-    return { brand: null, model: null, variant: null, searchName: "", confidence: "LOW", discoveryEligible: false, possibleBrand: null, possibleModel: null };
+    return { brand: null, model: null, variant: null, searchName: "", confidence: "LOW", discoveryEligible: false, possibleBrand: null, possibleModel: null, modelNumber: null };
   }
 
+  const modelNumber = extractModelCode(title);
   const lower = title.toLowerCase();
   const brandMatch = KNOWN_BRANDS.find((brand) => new RegExp(`\\b${brand}\\b`, "i").test(lower));
 
   if (!brandMatch) {
     const { eligible, possibleBrand, possibleModel } = assessDiscoveryEligibility(title);
 
-    return { brand: null, model: null, variant: null, searchName: "", confidence: "LOW", discoveryEligible: eligible, possibleBrand, possibleModel };
+    return { brand: null, model: null, variant: null, searchName: "", confidence: "LOW", discoveryEligible: eligible, possibleBrand, possibleModel, modelNumber };
   }
 
   const brand = brandMatch;
@@ -352,5 +389,5 @@ export function extractShopeeProductIdentity(rawTitle: string): ShopeeProductIde
   // A recognised known brand always justifies discovery — trivially true,
   // and `possibleBrand`/`possibleModel` stay null since the REAL, curated
   // `brand`/`model` above already fill that role.
-  return { brand, model, variant, searchName, confidence, discoveryEligible: true, possibleBrand: null, possibleModel: null };
+  return { brand, model, variant, searchName, confidence, discoveryEligible: true, possibleBrand: null, possibleModel: null, modelNumber };
 }

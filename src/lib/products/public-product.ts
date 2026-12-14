@@ -20,6 +20,7 @@
  * safe server-side diagnostic, and returns a `status: "error"` result.
  */
 
+import { readSnapshot } from "@/intelligence/snapshot";
 import { supabase } from "@/lib/supabase";
 import type { MarketBenchmarkResult } from "@/shopee/market/benchmark";
 import { computeShopeeVsMarketComparison } from "@/shopee/market/comparison";
@@ -270,14 +271,14 @@ export function parseMarketBenchmark(
  * non-Shopee deal's differently-shaped reason) maps to `null` — the display
  * layer treats `null` the same as the legacy RETAILER_REFERENCE shape.
  */
-function extractMarketEvidenceType(reason: unknown): "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | null {
+function extractMarketEvidenceType(reason: unknown): "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | "CHEAPSKIT_PRICE_HISTORY" | null {
   if (typeof reason !== "object" || reason === null) {
     return null;
   }
 
   const value = (reason as { marketEvidenceType?: unknown }).marketEvidenceType;
 
-  return value === "MALAYSIA_RETAIL_BENCHMARK" || value === "RETAILER_REFERENCE" ? value : null;
+  return value === "MALAYSIA_RETAIL_BENCHMARK" || value === "RETAILER_REFERENCE" || value === "CHEAPSKIT_PRICE_HISTORY" ? value : null;
 }
 
 /**
@@ -327,6 +328,7 @@ function mapDeal(deal: RawDealRow, currentPrice: number, originalPrice: number |
     detectedAt: deal.detected_at,
     marketBenchmark,
     marketEvidenceType: extractMarketEvidenceType(deal.reason),
+    priceIntelligence: readSnapshot(deal.reason),
     marketVerifiedAt: extractMarketVerifiedAt(deal.reason, marketBenchmark?.observations ?? []),
   };
 }

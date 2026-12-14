@@ -41,12 +41,14 @@ import {
 } from "./repository";
 import {
   type ImportRunCounters,
+  type ImportRunTrigger,
   type ImportRunStatus,
   type IngestionAdapter,
   type IngestionErrorCode,
   type IngestionIssue,
   type IngestionResult,
   type NormalizedListing,
+  type PersistedIngestionItem,
   type ValidatedListing,
   type ValidationIssue,
 } from "./types";
@@ -189,6 +191,8 @@ interface RunContext {
   merchantIds: Map<string, string>;
   counters: ImportRunCounters;
   errors: IngestionIssue[];
+  /** Items persisted this run — collected only when the adapter has an afterIngestion hook. */
+  persisted: PersistedIngestionItem[];
 }
 
 /** Records one item-level failure and counts it as rejected. */
@@ -339,6 +343,10 @@ async function processItem(
 
     context.counters.itemsProcessed += 1;
 
+    if (context.adapter.afterIngestion) {
+      context.persisted.push({ raw, listingId: result.listingId, created: result.created, priceChanged: result.priceChanged });
+    }
+
     if (result.created) {
       context.counters.itemsCreated += 1;
     } else {
@@ -369,6 +377,13 @@ export interface RunIngestionOptions {
    * unchanged, a brand-new row created here.
    */
   existingRunId?: string;
+  /** Recorded at `import_runs.metadata.trigger` when this call creates the run. Omitted for a manual run (nothing is written). */
+  trigger?: ImportRunTrigger;
+  /**
+   * The data_sources row the caller JUST read (id/slug/active). When its slug is the adapter's, the run reuses it
+   * instead of looking the same row up again — one Supabase request saved per run on a request-budgeted path.
+   */
+  knownDataSource?: { id: string; slug: string; isActive: boolean };
 }
 
 /**
@@ -400,7 +415,7 @@ export async function runIngestion(
   let source: Awaited<ReturnType<typeof findDataSource>>;
 
   try {
-    source = await findDataSource(sourceSlug);
+    source = options.knownDataSource && options.knownDataSource.slug === sourceSlug ? options.knownDataSource : await findDataSource(sourceSlug);
   } catch (error) {
     errors.push({
       index: null,
@@ -433,7 +448,7 @@ export async function runIngestion(
     runId = options.existingRunId;
   } else {
     try {
-      runId = await createImportRun(dataSource.id);
+      runId = options.trigger ? await createImportRun(dataSource.id, { trigger: options.trigger }) : await createImportRun(dataSource.id);
     } catch (error) {
       errors.push({
         index: null,
@@ -500,6 +515,7 @@ export async function runIngestion(
   // own terminal write entirely, not merely let finishImportRun's guard
   // no-op it.
   let supersededExternally = false;
+  const persisted: PersistedIngestionItem[] = [];
 
   try {
     const [marketplaceIds, categoryIds] = await Promise.all([
@@ -509,7 +525,7 @@ export async function runIngestion(
 
     phase = "load_failed";
 
-    const rawItems = await adapter.load();
+    const rawItems = await adapter.load({ runId, trigger: options.trigger });
 
     if (!Array.isArray(rawItems)) {
       throw new Error("adapter.load() must resolve to an array");
@@ -526,6 +542,7 @@ export async function runIngestion(
       merchantIds: new Map<string, string>(),
       counters,
       errors,
+      persisted,
     };
 
     // Throttled control check — see src/ingestion/heartbeat.ts. This is a
@@ -630,6 +647,22 @@ export async function runIngestion(
       await markDataSourceSuccess(dataSource.id);
     } catch {
       // Non-fatal: the ingestion itself already completed.
+    }
+
+    // Source-specific follow-up (e.g. capped Shopee deal verification). The
+    // run is already finalized above; a failure here must never fail the import.
+    if (adapter.afterIngestion) {
+      try {
+        await adapter.afterIngestion(persisted, {
+          runId,
+          sourceId: dataSource.id,
+          sourceSlug,
+          // Only a run THIS call created has metadata we know exactly; a resumed (existingRunId) run may carry progress.
+          ...(options.existingRunId === undefined ? { runMetadata: options.trigger ? { trigger: options.trigger } : {} } : {}),
+        });
+      } catch (error) {
+        console.error(`[ingestion] ${sourceSlug} afterIngestion hook failed:`, toMessage(error));
+      }
     }
   }
 

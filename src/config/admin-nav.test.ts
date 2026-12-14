@@ -84,16 +84,16 @@ describe("adminNavGroups — Admin IA cleanup grouping (section 5A, letter P)", 
     expect(acquisition.items.map((item) => item.label)).toEqual(["Sources", "Shopee Intake", "Imports"]);
   });
 
-  it("P: Monitoring contains Operations, Watch Diagnostic, Product Freshness, Alerts", () => {
+  it("P: Monitoring contains Operations, Retailers, Watch Diagnostic, Price Intelligence, Smart Discovery, Product Freshness, Alerts", () => {
     const monitoring = adminNavGroups.find((group) => group.label === "Monitoring")!;
 
-    expect(monitoring.items.map((item) => item.label)).toEqual(["Operations", "Watch Diagnostic", "Product Freshness", "Alerts"]);
+    expect(monitoring.items.map((item) => item.label)).toEqual(["Operations", "Retailers", "Watch Diagnostic", "Price Intelligence", "Smart Discovery", "Product Freshness", "Alerts"]);
   });
 
-  it("P: Growth contains Analytics, Social (plus the still-disabled Clicks)", () => {
+  it("P: Growth contains Analytics, Marketing Desk, Performance, Social (plus the still-disabled Clicks)", () => {
     const growth = adminNavGroups.find((group) => group.label === "Growth")!;
 
-    expect(growth.items.map((item) => item.label)).toEqual(["Analytics", "Social", "Clicks"]);
+    expect(growth.items.map((item) => item.label)).toEqual(["Analytics", "Marketing Desk", "Performance", "Social", "Clicks"]);
   });
 
   it("P: Merchants is never promoted — stays disabled, exactly as before this task", () => {
@@ -116,10 +116,15 @@ describe("adminNavGroups — Admin IA cleanup grouping (section 5A, letter P)", 
         "/admin/sources/shopee",
         "/admin/imports",
         "/admin/operations",
+        "/admin/retailers",
         "/admin/watcher/diagnostic",
         "/admin/monitoring/freshness",
+        "/admin/discovery",
+        "/admin/intelligence",
         "/admin/alerts",
         "/admin/analytics",
+        "/admin/marketing",
+        "/admin/performance",
         "/admin/social",
         "/admin/clicks",
       ])

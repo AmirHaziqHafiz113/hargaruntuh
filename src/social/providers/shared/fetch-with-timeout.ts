@@ -6,6 +6,9 @@
  * one other place in this codebase already does this correctly).
  */
 
+import { meteredFetch } from "@/lib/observability/request-meter";
+
+
 export type TimedFetchResult =
   | { kind: "response"; response: Response }
   | { kind: "timeout" }
@@ -16,7 +19,7 @@ export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
+    const response = await meteredFetch(url, { ...init, signal: controller.signal });
 
     return { kind: "response", response };
   } catch (error) {

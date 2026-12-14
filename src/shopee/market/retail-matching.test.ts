@@ -187,3 +187,43 @@ describe("resolveAmbiguousRetailMatchWithAI — distinguishes AI-unavailable fro
     vi.resetModules();
   });
 });
+
+describe("explicit model code identity (production: Senheng/Kuang Huat IDENTITY_LOW on a Sharp J-Tech aircond)", () => {
+  const sharp = (overrides: Partial<RetailAcquisitionQuery> = {}): RetailAcquisitionQuery =>
+    query({ brand: "sharp", model: "J-Tech Inverter Plasmacluster Air Conditioner 2.0HP", modelNumber: "AHXP18YMD", searchName: "sharp j-tech inverter plasmacluster air conditioner 2.0hp", ...overrides });
+
+  it("an exact-model retailer page (reordered title, code present) reaches HIGH — no AI needed", () => {
+    expect(classifyRetailCandidateMatch("SHARP 2.0HP J-Tech Inverter Air Conditioner AHXP18YMD", sharp())).toEqual({ confidence: "HIGH", sizeConflict: false });
+    expect(classifyRetailCandidateMatch("Sharp Aircond AHXP-18YMD", sharp({ modelNumber: "AHXP-18YMD" })).confidence).toBe("HIGH");
+  });
+
+  it("a family-only page (same words, no code) stays rejected", () => {
+    expect(classifyRetailCandidateMatch("Sharp J-Tech Inverter Plasmacluster Air Conditioner 2.0HP", sharp()).confidence).toBe("LOW");
+  });
+
+  it("a wrong model suffix/different code stays rejected", () => {
+    expect(classifyRetailCandidateMatch("Sharp 2.0HP J-Tech Air Conditioner AHXP18YMD-W", sharp()).confidence).toBe("LOW");
+    expect(classifyRetailCandidateMatch("Sharp 2.0HP J-Tech Air Conditioner AHXP18YMDX", sharp()).confidence).toBe("LOW");
+    expect(classifyRetailCandidateMatch("Sharp 1.5HP J-Tech Air Conditioner AHXP13YMD", sharp()).confidence).toBe("LOW");
+  });
+
+  it("the right code but a conflicting capacity is still rejected (1.0HP vs 2.0HP)", () => {
+    expect(classifyRetailCandidateMatch("Sharp 1.0HP Air Conditioner AHXP18YMD", sharp())).toEqual({ confidence: "LOW", sizeConflict: true });
+  });
+
+  it("the brand is still required", () => {
+    expect(classifyRetailCandidateMatch("Daikin Aircond AHXP18YMD", sharp()).confidence).toBe("LOW");
+  });
+
+  it("no model code: behaviour unchanged (MEDIUM goes to the existing AI path)", () => {
+    expect(classifyRetailCandidateMatch("Sharp Inverter Air Conditioner", sharp({ modelNumber: null })).confidence).toBe("MEDIUM");
+  });
+
+  it("explainLowIdentity names the cause with a fixed word only", async () => {
+    const { explainLowIdentity } = await import("./retail-matching");
+
+    expect(explainLowIdentity("Aircond AHXP18YMD", sharp())).toBe("brand_missing");
+    expect(explainLowIdentity("Sharp Air Conditioner 2.0HP", sharp())).toBe("model_code_missing");
+    expect(explainLowIdentity("Sharp 1.0HP Air Conditioner AHXP18YMD", sharp())).toBe("size_conflict");
+  });
+});

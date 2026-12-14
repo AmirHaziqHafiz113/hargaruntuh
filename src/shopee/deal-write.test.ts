@@ -156,6 +156,26 @@ describe("upsertManualShopeeDeal", () => {
     });
   });
 
+  it("inserts as management_source 'automated' with reason.source 'shopee-apify' when the Apify path owns the deal", async () => {
+    const insertChain = makeChain({ data: { id: "deal-auto" }, error: null });
+
+    fromSpy.mockReturnValueOnce(insertChain);
+
+    await upsertManualShopeeDeal({ ...baseInput, managementSource: "automated" }, null);
+
+    expect(insertChain.insertPayload).toMatchObject({ status: "active", management_source: "automated", reason: expect.objectContaining({ source: "shopee-apify" }) });
+  });
+
+  it("keeps reason.source 'shopee-manual-affiliate' for the default manual path", async () => {
+    const insertChain = makeChain({ data: { id: "deal-new" }, error: null });
+
+    fromSpy.mockReturnValueOnce(insertChain);
+
+    await upsertManualShopeeDeal(baseInput, null);
+
+    expect(insertChain.insertPayload).toMatchObject({ reason: expect.objectContaining({ source: "shopee-manual-affiliate" }) });
+  });
+
   it("stores marketBenchmark in the deal's reason JSONB when the market-aware judge ran with real observations", async () => {
     const insertChain = makeChain({ data: { id: "deal-new" }, error: null });
 

@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { meteredFetch } from "@/lib/observability/request-meter";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabasePublishableKey =
@@ -14,5 +15,7 @@ if (!supabasePublishableKey) {
 
 export const supabase = createClient(
   supabaseUrl,
-  supabasePublishableKey
+  supabasePublishableKey,
+  // Counted when inside a metered invocation; a plain pass-through otherwise — see request-meter.ts.
+  { global: { fetch: meteredFetch } }
 );

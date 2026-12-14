@@ -68,7 +68,9 @@ export interface PublicProductActiveDeal {
    * `referencePrice` as "before this price" — that phrasing claims price
    * history, not a cross-retailer comparison.
    */
-  marketEvidenceType: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | null;
+  marketEvidenceType: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | "CHEAPSKIT_PRICE_HISTORY" | null;
+  /** Deterministic Price Intelligence snapshot stored with the deal (absent for deals predating it). Display only — never recomputed on the page. */
+  priceIntelligence?: import("@/intelligence/snapshot").PriceIntelligenceSnapshot | null;
   /**
    * When the MARKET BENCHMARK (not the Shopee deal/price in general) was
    * last genuinely verified — `deals.reason.marketBenchmarkVerifiedAt`, or

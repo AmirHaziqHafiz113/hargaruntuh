@@ -49,6 +49,8 @@ export interface ListingForEvaluation {
   listingId: string;
   /** Which `marketplaces` row this listing belongs to — used only to decide the source's deal evaluation policy (see source-policy.ts), never for scoring itself. */
   marketplaceId: string;
+  /** The marketplace's slug, when known — used only by source-policy.ts to route source-verified marketplaces (e.g. shopee) away from the generic sweep. */
+  marketplaceSlug?: string | null;
   currentPrice: number;
   rating: number | null;
   reviewCount: number | null;

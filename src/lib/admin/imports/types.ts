@@ -7,6 +7,7 @@
  */
 
 import type { ImportRunStatus } from "@/ingestion/types";
+import type { ApifyShopeeVerificationReport } from "@/shopee/apify-verification-report";
 import type { MetricValue } from "@/lib/admin/types";
 import type { RetailerDiscoveryMode } from "@/watcher/retailer-discovery-mode";
 
@@ -110,6 +111,14 @@ export interface AdminImportRunRow {
    * MAX_WEBSITE_PAGES_PER_CHUNK for the full mechanism.
    */
   websiteCollectionProgress: { cursor: number; total: number } | null;
+  /**
+   * The post-ingestion Apify Shopee verification outcome, parsed from
+   * `import_runs.metadata.apifyShopeeVerification` (src/shopee/apify-verification-report.ts).
+   * Null for every run that has none (other sources, older runs).
+   */
+  apifyShopeeVerification: ApifyShopeeVerificationReport | null;
+  /** `import_runs.metadata.trigger`: "scheduled" for a cron-started run, null for a manual (admin) run. */
+  trigger: "scheduled" | null;
 }
 
 export type AdminImportRunsPageResult =

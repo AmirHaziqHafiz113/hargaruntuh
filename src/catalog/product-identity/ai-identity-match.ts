@@ -21,6 +21,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 
 import { callDeepSeekChatJSON } from "@/ai/deepseek/client";
+import { getEnforcingRequestMeter } from "@/lib/observability/request-meter";
 
 const DEEPSEEK_MATCH_TIMEOUT_MS = 12_000;
 const DEEPSEEK_MATCH_MAX_OUTPUT_TOKENS = 200;
@@ -66,10 +67,25 @@ export interface CanonicalIdentityEvidence {
 }
 
 /** Never throws. A not-configured/failed/malformed DeepSeek call resolves to UNAVAILABLE, which the caller treats as AMBIGUOUS (never auto-merged). */
+/** One identity check = the DeepSeek request + its usage-ledger insert. (A retry is separately gated by the DeepSeek client.) */
+export const IDENTITY_AI_REQUEST_COST = 2;
+
+/** On a metered (Workers Free) invocation, at most this many identity checks are made — optional evidence needs the rest. */
+export const IDENTITY_AI_MAX_CALLS_PER_INVOCATION = 2;
+
 export async function resolveAmbiguousCanonicalIdentityWithAI(
   a: CanonicalIdentityEvidence,
   b: CanonicalIdentityEvidence
 ): Promise<CanonicalAiOutcome> {
+  // Optional work: on a metered invocation only run it if the capacity reserved for mandatory steps
+  // stays intact. Refusal is "UNAVAILABLE", which the resolver already treats as no match (a new
+  // product is created — fail closed, mergeable later), and which is never cached.
+  const meter = getEnforcingRequestMeter();
+
+  if (meter && !meter.tryOptionalCall("identity_ai", IDENTITY_AI_REQUEST_COST, IDENTITY_AI_MAX_CALLS_PER_INVOCATION)) {
+    return "UNAVAILABLE";
+  }
+
   const userPrompt = JSON.stringify({
     titleA: a.title,
     identityA: { brand: a.brand, modelTokens: a.modelTokens },

@@ -6,6 +6,7 @@ import { cache } from "react";
 
 import { DealsStateMessage } from "@/components/deals/DealsStateMessage";
 import { MarketComparisonSection } from "@/components/products/MarketComparisonSection";
+import { PriceIntelligenceSection } from "@/components/products/PriceIntelligenceSection";
 import { PriceHistoryChart } from "@/components/products/PriceHistoryChart";
 import { ProductListingsTable } from "@/components/products/ProductListingsTable";
 import { ProductPriceHistoryTable } from "@/components/products/ProductPriceHistoryTable";
@@ -234,6 +235,7 @@ export default async function ProductPage(props: PageProps<"/products/[slug]">) 
         />
 
         <MarketComparisonSection listing={primaryListing} dictionary={dictionary} locale={locale} />
+        <PriceIntelligenceSection snapshot={primaryListing.activeDeal?.priceIntelligence} />
 
         <div className="mt-8">
           <h2 className="mb-3 text-lg font-bold text-ink-900">{dictionary.productDetail.priceHistoryHeading}</h2>

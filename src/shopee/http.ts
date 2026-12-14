@@ -12,6 +12,9 @@
  * can be validated (https-only) and bounded.
  */
 
+import { meteredFetch } from "@/lib/observability/request-meter";
+
+
 const DEFAULT_MAX_REDIRECTS = 5;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const USER_AGENT = "CheapskitLinkResolver/1.0 (+https://cheapskit.com)";
@@ -84,7 +87,7 @@ export async function fetchWithBoundedRedirects(
       let response: Response;
 
       try {
-        response = await fetch(current.toString(), {
+        response = await meteredFetch(current.toString(), {
           method: "GET",
           redirect: "manual",
           signal: controller.signal,

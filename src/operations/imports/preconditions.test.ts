@@ -7,10 +7,12 @@ import { checkSourcePreconditions } from "./preconditions";
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
 const ORIGINAL_SHOPEE_MY_PROVIDER = process.env.SHOPEE_MY_PROVIDER;
+const ORIGINAL_APIFY_API_TOKEN = process.env.APIFY_API_TOKEN;
 
 afterEach(() => {
   vi.stubEnv("NODE_ENV", ORIGINAL_NODE_ENV ?? "test");
   vi.stubEnv("SHOPEE_MY_PROVIDER", ORIGINAL_SHOPEE_MY_PROVIDER);
+  vi.stubEnv("APIFY_API_TOKEN", ORIGINAL_APIFY_API_TOKEN);
 });
 
 describe("checkSourcePreconditions", () => {
@@ -57,7 +59,8 @@ describe("checkSourcePreconditions", () => {
 
   it("allows shopee-my once SHOPEE_MY_PROVIDER is set", () => {
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("SHOPEE_MY_PROVIDER", "official-api");
+    vi.stubEnv("SHOPEE_MY_PROVIDER", "apify");
+    vi.stubEnv("APIFY_API_TOKEN", "test-token-not-real");
 
     expect(
       checkSourcePreconditions({ isActive: true, slug: SHOPEE_MY_SOURCE_SLUG })

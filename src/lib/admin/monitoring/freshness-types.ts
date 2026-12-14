@@ -102,11 +102,22 @@ export interface AdminFreshnessUsageSection {
   dailySeries: Array<{ date: string; deepseekCalls: number; tavilyCalls: number; retailerFetches: number }>;
 }
 
+/**
+ * Apify month-to-date budget summary (UTC calendar month). `unavailable` when
+ * the ledger can't be read or the budget settings are unusable — the SAME
+ * condition under which the budget guard refuses to make a paid request.
+ * Spend is ESTIMATED (Apify's sync endpoint reports no billed cost).
+ */
+export type AdminFreshnessApifySection =
+  | { status: "ok"; callsThisMonth: number; spentUsd: number; budgetUsd: number; remainingUsd: number; blocked: boolean }
+  | { status: "unavailable" };
+
 export interface AdminProductFreshnessPageData {
   kpis: AdminFreshnessKpis;
   listings: AdminFreshnessListingsResult;
   availableMarketplaces: Array<{ slug: string; name: string }>;
   usage: AdminFreshnessUsageSection;
+  apify: AdminFreshnessApifySection;
   alerts: string[];
   scalingHealth: {
     /** discovered_pages row with the oldest first_discovered_at and last_checked_at still null — null when every discovered page has been checked at least once. */

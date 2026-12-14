@@ -351,6 +351,27 @@ async function computeAllShopeeRefreshCandidates(now: Date): Promise<ShopeeRefre
 // Enqueue step — the cron-tick DB-only work (task section 8)
 // -----------------------------------------------------------------------------
 
+/**
+ * Does `shopee_listing_refresh_state` exist? "schema_missing" only for a genuine missing-table/column error; any other
+ * outcome (including an unrelated DB error) is "ok" so a transient failure never silently disables the feature — the
+ * normal pass then surfaces it through its own existing error handling.
+ */
+async function probeRefreshStateCapability(): Promise<"ok" | "schema_missing"> {
+  try {
+    const { error } = await supabaseAdmin.from("shopee_listing_refresh_state").select("listing_id").limit(1);
+
+    if (error && schemaCircuitBreaker.observe(error)) {
+      return "schema_missing";
+    }
+  } catch (error) {
+    if (schemaCircuitBreaker.observe(error)) {
+      return "schema_missing";
+    }
+  }
+
+  return "ok";
+}
+
 export interface EnqueueShopeeRefreshesResult {
   status: "ok" | "error" | "schema_missing";
   dueCount: number;
@@ -371,6 +392,13 @@ const PRIORITY_RANK: Record<ShopeeRefreshPriority, number> = { P1: 0, P2: 1, P3:
  */
 export async function enqueueDueShopeeRefreshes(now: Date = new Date()): Promise<EnqueueShopeeRefreshesResult> {
   if (schemaCircuitBreaker.isConfirmedMissing()) {
+    return { status: "schema_missing", dueCount: 0, enqueuedCount: 0, newRowsCreated: 0, escalatedCount: 0 };
+  }
+
+  // Optional capability (migration 0029 is NOT a release blocker): ONE cheap probe BEFORE the listings/deals/clicks scan
+  // and any write. A fresh isolate has no memory of an earlier miss, so without this a missing table cost ~6 requests
+  // (the scan plus a doomed upsert) and an error log on every slot. With it: one request, no write, no error.
+  if ((await probeRefreshStateCapability()) === "schema_missing") {
     return { status: "schema_missing", dueCount: 0, enqueuedCount: 0, newRowsCreated: 0, escalatedCount: 0 };
   }
 
@@ -397,7 +425,7 @@ export async function enqueueDueShopeeRefreshes(now: Date = new Date()): Promise
 
       const { error } = await supabaseAdmin.from("shopee_listing_refresh_state").upsert(payload, { onConflict: "listing_id" });
 
-      if (error) {
+      if (error && !schemaCircuitBreaker.observe(error)) {
         console.error("[shopee-refresh] initial refresh-state upsert failed:", error.message);
       }
     }

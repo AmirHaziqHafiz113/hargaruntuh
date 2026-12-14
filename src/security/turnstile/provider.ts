@@ -47,6 +47,7 @@ import type { PublicActionCheckResult } from "@/security/public-actions/types";
 import type { HumanVerificationProvider } from "@/security/public-actions/human-verification";
 
 import { isTurnstileConfigured } from "./config";
+import { meteredFetch } from "@/lib/observability/request-meter";
 import { getTurnstileSecretKey } from "./secret";
 
 const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
@@ -90,7 +91,7 @@ export class CloudflareTurnstileProvider implements HumanVerificationProvider {
     const timeoutId = setTimeout(() => controller.abort(), TURNSTILE_TIMEOUT_MS);
 
     try {
-      const response = await fetch(TURNSTILE_VERIFY_URL, {
+      const response = await meteredFetch(TURNSTILE_VERIFY_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ secret, response: token }),

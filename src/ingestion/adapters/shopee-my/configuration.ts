@@ -11,6 +11,7 @@
  */
 
 import type { SourceConfigurationCheck } from "../../registry";
+import { missingApifyEnvVars } from "./providers/apify/configuration";
 
 /**
  * Which real Shopee MY data-acquisition method to use (see
@@ -25,8 +26,19 @@ import type { SourceConfigurationCheck } from "../../registry";
  */
 const REQUIRED_ENV_VARS = ["SHOPEE_MY_PROVIDER"] as const;
 
+/** The only SHOPEE_MY_PROVIDER value with an implementation today (providers/apify/). */
+export const SUPPORTED_SHOPEE_MY_PROVIDER = "apify";
+
 export function checkShopeeMyConfiguration(): SourceConfigurationCheck {
-  const missing = REQUIRED_ENV_VARS.filter((name) => !process.env[name]);
+  const missing: string[] = REQUIRED_ENV_VARS.filter((name) => !process.env[name]);
+
+  if (process.env.SHOPEE_MY_PROVIDER === SUPPORTED_SHOPEE_MY_PROVIDER) {
+    // The Apify provider is the one implementation: its own credential is also required.
+    missing.push(...missingApifyEnvVars());
+  } else if (process.env.SHOPEE_MY_PROVIDER) {
+    // Set, but to a value with no implementation — never echo the value itself.
+    missing.push("SHOPEE_MY_PROVIDER (unsupported value)");
+  }
 
   return missing.length === 0 ? { configured: true } : { configured: false, missing };
 }

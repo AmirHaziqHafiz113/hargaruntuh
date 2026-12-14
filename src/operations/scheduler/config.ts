@@ -172,3 +172,13 @@ export const MAX_WEBSITE_DEAL_VERIFICATIONS_PER_TICK = 2;
  * verification.
  */
 export const WEBSITE_DEAL_VERIFICATION_WORK_BUDGET_MS = 40_000;
+
+/**
+ * Sources whose single run is sized to fill (nearly) the whole Workers Free request envelope
+ * (src/lib/observability/request-meter.ts FREE_PLAN_ENVELOPE) and therefore must not share a cron
+ * invocation with the watcher/verification/social passes. When one of these is due, the tick is a
+ * DEDICATED tick: it runs only that source (the other passes run on the next minute's tick, which
+ * fires every minute anyway). Which source slug it is carries no deal/keyword logic — the scheduler
+ * simply runs whatever the source's own configuration says.
+ */
+export const DEDICATED_INVOCATION_SOURCE_SLUGS: readonly string[] = ["shopee-my"];

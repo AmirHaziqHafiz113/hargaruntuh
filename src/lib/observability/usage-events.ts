@@ -30,7 +30,7 @@
 
 import "server-only";
 
-export const USAGE_SERVICES = ["deepseek", "tavily", "retailer_fetch"] as const;
+export const USAGE_SERVICES = ["deepseek", "tavily", "retailer_fetch", "apify"] as const;
 export type UsageService = (typeof USAGE_SERVICES)[number];
 
 export interface RecordServiceUsageEventInput {
@@ -278,6 +278,84 @@ export function __resetUsageEventsCircuitBreakerForTests(): void {
   totalAccumulatedRetailerFetchEvents = 0;
 }
 
+// -----------------------------------------------------------------------------
+// Reserve -> finalize pattern (used by Apify, whose monthly budget guard must
+// be able to PROVE a paid call is on the ledger before the call is made).
+// -----------------------------------------------------------------------------
+
+/**
+ * Inserts one usage row and returns its id, or null when the row could not be
+ * durably written (table missing, insert error, or insert threw). Unlike
+ * recordServiceUsageEvent this is NOT best-effort-and-forget: a caller that
+ * needs the guarantee (the Apify budget guard) treats null as "do not spend".
+ */
+export async function reserveServiceUsageEvent(input: RecordServiceUsageEventInput): Promise<number | null> {
+  if (usageEventsTableConfirmedMissing) {
+    return null;
+  }
+
+  try {
+    const { supabaseAdmin } = await import("@/lib/supabase-admin");
+
+    const { data, error } = await supabaseAdmin
+      .from("service_usage_events")
+      .insert({
+        service: input.service,
+        operation: input.operation,
+        status: input.status,
+        input_units: input.inputUnits ?? null,
+        output_units: input.outputUnits ?? null,
+        latency_ms: input.latencyMs ?? null,
+        metadata: input.metadata ?? {},
+        event_count: 1,
+      })
+      .select("id")
+      .single();
+
+    if (error) {
+      if (isUndefinedTableError(error)) {
+        usageEventsTableConfirmedMissing = true;
+      }
+
+      return null;
+    }
+
+    const id = (data as { id: number } | null)?.id;
+
+    return typeof id === "number" ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface FinalizeServiceUsageEventPatch {
+  status: string;
+  outputUnits?: number | null;
+  latencyMs?: number | null;
+  metadata: Record<string, string | number | boolean | null>;
+}
+
+/** Updates a row created by reserveServiceUsageEvent with the call's outcome. Returns whether the update was applied; never throws. */
+export async function finalizeServiceUsageEvent(id: number, patch: FinalizeServiceUsageEventPatch): Promise<boolean> {
+  try {
+    const { supabaseAdmin } = await import("@/lib/supabase-admin");
+
+    const { error } = await supabaseAdmin
+      .from("service_usage_events")
+      .update({
+        status: patch.status,
+        output_units: patch.outputUnits ?? null,
+        latency_ms: patch.latencyMs ?? null,
+        metadata: patch.metadata,
+      })
+      .eq("id", id);
+
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 export type UsageAvailability<T> = { status: "ok"; value: T } | { status: "unavailable" } | { status: "error" };
 
 interface UsageEventRow {
@@ -327,3 +405,38 @@ export async function loadUsageEventsSince(sinceIso: string): Promise<UsageAvail
 }
 
 export type { UsageEventRow };
+
+/** One Apify usage row, as read by the monthly budget guard. `metadata` is the raw jsonb — callers must validate each field. */
+export interface ApifyUsageRow {
+  status: string;
+  event_count: number;
+  occurred_at: string;
+  metadata: Record<string, unknown> | null;
+}
+
+/** Hard ceiling on rows read for the budget: a result this large means the ledger can no longer be summed reliably, so the guard treats it as unavailable (fail closed). */
+export const MAX_APIFY_USAGE_ROWS = 5_000;
+
+/** All Apify usage rows since `sinceIso` (one query). Never mixes in other services. */
+export async function loadApifyUsageEventsSince(sinceIso: string): Promise<UsageAvailability<ApifyUsageRow[]>> {
+  try {
+    const { supabaseAdmin } = await import("@/lib/supabase-admin");
+    const { data, error } = await supabaseAdmin
+      .from("service_usage_events")
+      .select("status, event_count, occurred_at, metadata")
+      .eq("service", "apify")
+      .gte("occurred_at", sinceIso)
+      .order("occurred_at", { ascending: false })
+      .limit(MAX_APIFY_USAGE_ROWS);
+
+    if (error) {
+      return isUndefinedTableError(error) ? { status: "unavailable" } : { status: "error" };
+    }
+
+    const rows = (data ?? []) as ApifyUsageRow[];
+
+    return rows.length >= MAX_APIFY_USAGE_ROWS ? { status: "error" } : { status: "ok", value: rows };
+  } catch (error) {
+    return isUndefinedTableError(error) ? { status: "unavailable" } : { status: "error" };
+  }
+}

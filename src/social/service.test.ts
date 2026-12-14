@@ -444,3 +444,70 @@ describe("createSocialCandidatesForDeal — sale-event uniqueness (0026's (sale_
     }
   });
 });
+
+describe("createSocialCandidatesForDeal — Stage 12 marketing copy provider", () => {
+  const provider = async () => ({ caption: "ENGINE CAPTION", angle: "PRICE_DROP", score: 71.5, variant: "deterministic-v1", record: { engine: "marketing-v1" } });
+
+  it("uses the engine caption and stores its decision record, angle, score and variant", async () => {
+    const calls: Array<[string, string, string]> = [];
+
+    await createSocialCandidatesForDeal(DEAL_ID, {
+      platforms: ["x"],
+      generationSource: "automated",
+      marketingCopy: async (platform, url, campaignId) => {
+        calls.push([platform, url, campaignId]);
+
+        return provider();
+      },
+    });
+
+    expect(insertedPayload).toMatchObject({ status: "pending_review", caption: "ENGINE CAPTION", marketing: { engine: "marketing-v1" }, marketing_angle: "PRICE_DROP", marketing_score: 71.5, marketing_variant: "deterministic-v1" });
+    // The provider receives the campaign-tagged destination so the copy's link carries the attribution.
+    expect(calls[0][1]).toContain(`campaign=${calls[0][2]}`);
+    expect(calls[0][1]).toContain("src=x");
+  });
+
+  it("creates nothing for a platform whose copy is declined (failed claim validation)", async () => {
+    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"], marketingCopy: async () => null });
+
+    expect(insertedPayload).toBeNull();
+    expect(result).toMatchObject({ status: "ok", created: [], skipped: [{ platform: "x" }] });
+  });
+
+  it("falls back to inserting without the marketing columns when migration 0034 is not applied", async () => {
+    const payloads: Array<Record<string, unknown>> = [];
+
+    fromSpy.mockImplementation((table: string) => {
+      if (table === "deals") return { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: DEAL_CONTEXT_ROW, error: null }) }) }) };
+
+      let selects = 0;
+
+      return {
+        select: () => chainable(++selects === 1 ? { data: null, error: null } : { data: [], error: null }),
+        insert: (payload: Record<string, unknown>) => {
+          payloads.push(payload);
+
+          return {
+            select: () => ({
+              single: () => Promise.resolve("marketing" in payload ? { data: null, error: { code: "PGRST204", message: "Could not find the 'marketing' column of 'social_posts'" } } : { data: { id: "post-1", status: "pending_review", content_version: 1 }, error: null }),
+            }),
+          };
+        },
+      };
+    });
+
+    const result = await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"], marketingCopy: provider });
+
+    expect(payloads).toHaveLength(2);
+    expect(payloads[1]).not.toHaveProperty("marketing");
+    expect(payloads[1]).toMatchObject({ caption: "ENGINE CAPTION" });
+    expect(result).toMatchObject({ status: "ok", created: [{ id: "post-1" }] });
+  });
+
+  it("callers that pass no provider keep the original generic caption (manual workflow unchanged)", async () => {
+    await createSocialCandidatesForDeal(DEAL_ID, { platforms: ["x"] });
+
+    expect(insertedPayload).not.toHaveProperty("marketing");
+    expect(String(insertedPayload?.caption)).not.toBe("ENGINE CAPTION");
+  });
+});

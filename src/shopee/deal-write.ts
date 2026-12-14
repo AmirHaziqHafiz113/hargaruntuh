@@ -137,6 +137,8 @@ export interface UpsertManualShopeeDealInput {
   savingsAmount: number;
   discountPercent: number;
   evidenceType: "RETAILER_REFERENCE";
+  /** Default "manual". "automated" for Apify-discovered deals; never mix the two on one row (callers guard against overwriting a manual row). */
+  managementSource?: ManagementSource;
   eventType: "NEW_DEAL" | "PRICE_DROP";
   aiVerdict: string;
   aiScore: number;
@@ -144,7 +146,9 @@ export interface UpsertManualShopeeDealInput {
   /** Cost-optimization (task Part B section 11/12): the fingerprint of the facts this verdict was judged from, plus the judge/prompt version — stored alongside verdict/score/reason inside `reason.aiJudge` so a FUTURE analysis of the same listing can detect "nothing judge-relevant has changed" and skip DeepSeek entirely. Optional so a caller that bypasses the judge (tests, options.judge overrides) is never forced to fabricate one. */
   aiJudgeInputFingerprint?: string;
   /** Which evidence actually qualified this Shopee deal (task: "Malaysia retail benchmark is now PRIMARY") — `RETAILER_REFERENCE` here is the legacy fallback (Shopee's own reference price), used only when no retail benchmark could be computed at all. Not to be confused with the fixed `evidenceType` field above, which is the website-shared vocabulary `passesCheapDealFilter` itself always reports. */
-  marketEvidenceType: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE";
+  marketEvidenceType: "MALAYSIA_RETAIL_BENCHMARK" | "RETAILER_REFERENCE" | "CHEAPSKIT_PRICE_HISTORY";
+  /** Deterministic price-intelligence snapshot (reference used, confidence, history/market summary, explanation) — stored for admin and the public deal explanation. */
+  priceIntelligence?: import("@/intelligence/snapshot").PriceIntelligenceSnapshot | null;
   /**
    * Present only when a captured Price Breakdown popup validated
    * successfully — admin-facing/social-copy "Shopee-listed reference"
@@ -342,6 +346,8 @@ export async function upsertManualShopeeDeal(
     preservedMarketBenchmarkVerifiedAt = typeof value === "string" ? value : null;
   }
 
+  const managementSource: ManagementSource = input.managementSource ?? "manual";
+
   const reason = {
     algorithmVersion: DEAL_ALGORITHM_VERSION,
     previousPrice: input.referencePrice,
@@ -352,7 +358,7 @@ export async function upsertManualShopeeDeal(
     evidenceType: input.evidenceType,
     marketEvidenceType: input.marketEvidenceType,
     eventType: input.eventType,
-    source: "shopee-manual-affiliate",
+    source: managementSource === "automated" ? "shopee-apify" : "shopee-manual-affiliate",
     evidenceSource: input.evidenceSource ?? "product_page",
     ...(input.sellerProductDiscount != null ? { sellerProductDiscount: input.sellerProductDiscount } : {}),
     ...(input.voucherPrice != null ? { voucherPrice: input.voucherPrice } : {}),
@@ -374,6 +380,7 @@ export async function upsertManualShopeeDeal(
         ? { marketBenchmarkVerifiedAt: preservedMarketBenchmarkVerifiedAt }
         : {}),
     ...(input.comparison ? { comparison: input.comparison } : {}),
+    ...(input.priceIntelligence ? { priceIntelligence: input.priceIntelligence } : {}),
     aiJudge: {
       verdict: input.aiVerdict,
       score: input.aiScore,
@@ -390,7 +397,7 @@ export async function upsertManualShopeeDeal(
 
   const evaluated = {
     status: "active" as const,
-    management_source: "manual" satisfies ManagementSource,
+    management_source: managementSource,
     score: input.aiScore,
     current_price: input.currentPrice,
     reference_price: input.referencePrice,

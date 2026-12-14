@@ -87,6 +87,8 @@ export const SCHEDULED_SUBREQUEST_PLATFORM_LIMIT_ASSUMPTION = 50;
  */
 export const SCHEDULED_SUBREQUEST_BUDGET_LIMIT = 45;
 
+import { hasRequestHeadroom } from "./request-headroom";
+
 export interface ScheduledInvocationBudget {
   readonly limit: number;
   readonly used: number;
@@ -115,7 +117,9 @@ class ScheduledInvocationBudgetTracker implements ScheduledInvocationBudget {
   }
 
   canReserve(cost: number): boolean {
-    return this.spent + cost <= this.max;
+    // Reservations are estimates; the real request meter (when present) is the authority on what has actually been
+    // spent, so a booking is also refused if the REAL count plus this cost would eat into the tail reserve.
+    return this.spent + cost <= this.max && hasRequestHeadroom(cost);
   }
 
   reserve(cost: number): boolean {

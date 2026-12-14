@@ -85,19 +85,13 @@ async function evaluateListing(
   tally: Tally,
   activatedDeals: ActivatedDealForAutoSocial[]
 ): Promise<void> {
-  const existing = await findExistingDeal(listing.listingId);
-
-  // Manual takeover: an admin owns this deal. Automatic evaluation must never
-  // update, expire, or otherwise alter it, and must not create a competing
-  // automated deal for the same listing — the one-active-deal-per-listing
-  // constraint isn't scoped to management_source, so a second active row here
-  // would fail anyway. This listing is left exactly as it is.
-  if (existing?.managementSource === "manual") {
-    tally.unchanged += 1;
-
-    return;
-  }
-
+  // Source policy is checked BEFORE any database work: a listing the generic
+  // sweep never manages (web-crawl, shopee — see source-policy.ts) needs no
+  // deal lookup and no price-history read at all. Previously findExistingDeal
+  // ran for EVERY active listing first — one Supabase request per skipped
+  // listing, ~300 per run. The outcome for those listings is unchanged
+  // ("unchanged"); only the wasted requests are removed. Manual-deal
+  // protection below still applies to every listing that IS managed here.
   // Step 1: a listing whose source policy disallows automatic management
   // (web-crawl) is skipped ENTIRELY — never created, updated, OR expired
   // here. Its whole deal lifecycle now belongs exclusively to the
@@ -106,6 +100,19 @@ async function evaluateListing(
   // source-policy.ts's own doc for why this prevents a second, non-AI-
   // gated path to the same `deals` rows.
   if (!policy.manageAutomatically) {
+    tally.unchanged += 1;
+
+    return;
+  }
+
+  const existing = await findExistingDeal(listing.listingId);
+
+  // Manual takeover: an admin owns this deal. Automatic evaluation must never
+  // update, expire, or otherwise alter it, and must not create a competing
+  // automated deal for the same listing — the one-active-deal-per-listing
+  // constraint isn't scoped to management_source, so a second active row here
+  // would fail anyway. This listing is left exactly as it is.
+  if (existing?.managementSource === "manual") {
     tally.unchanged += 1;
 
     return;
@@ -235,7 +242,7 @@ export async function evaluateDeals(): Promise<DealEvaluationResult> {
 
   for (const listing of listings) {
     try {
-      const policy = getDealEvaluationPolicy(webCrawlMarketplaceIds.has(listing.marketplaceId));
+      const policy = getDealEvaluationPolicy(webCrawlMarketplaceIds.has(listing.marketplaceId), listing.marketplaceSlug);
 
       await evaluateListing(listing, policy, tally, activatedDeals);
     } catch (error) {

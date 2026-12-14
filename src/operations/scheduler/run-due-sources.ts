@@ -67,7 +67,8 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import { processWithAttemptCap } from "./attempt-cap";
 import { claimSourceSchedule } from "./claim";
-import { CANDIDATE_FETCH_LIMIT, MAX_SOURCES_PER_INVOCATION } from "./config";
+import { recoverStaleDedicatedRuns } from "./recover-stale-dedicated-run";
+import { CANDIDATE_FETCH_LIMIT, DEDICATED_INVOCATION_SOURCE_SLUGS, MAX_SOURCES_PER_INVOCATION } from "./config";
 import { isSourceDueToRun } from "./due";
 import { interpretRunResultForScheduler } from "./interpret-run-result";
 import { calculateNextRunAt } from "./next-run";
@@ -78,7 +79,7 @@ import {
 } from "./scheduled-invocation-budget";
 import type { RunDueSourcesResult, SchedulerSourceResult, SchedulerSummary } from "./types";
 
-interface CandidateSourceRow {
+export interface CandidateSourceRow {
   id: string;
   slug: string;
   name: string;
@@ -87,6 +88,9 @@ interface CandidateSourceRow {
   schedule_enabled: boolean;
   schedule_interval_minutes: number | null;
   next_run_at: string | null;
+  /** Selected with the candidate so the run need not re-read the row (a request saved on the tight Shopee envelope). */
+  configuration?: unknown;
+  marketplace_id?: string | null;
 }
 
 /**
@@ -111,11 +115,11 @@ interface CandidateSourceRow {
  * web-crawl row never even occupies a slot in the bounded
  * CANDIDATE_FETCH_LIMIT window in the first place.
  */
-async function loadCandidateSources(now: Date): Promise<CandidateSourceRow[] | null> {
+export async function loadCandidateSources(now: Date): Promise<CandidateSourceRow[] | null> {
   try {
     const { data, error } = await supabaseAdmin
       .from("data_sources")
-      .select("id, slug, name, source_type, is_active, schedule_enabled, schedule_interval_minutes, next_run_at")
+      .select("id, slug, name, source_type, is_active, schedule_enabled, schedule_interval_minutes, next_run_at, configuration, marketplace_id")
       .eq("is_active", true)
       .eq("schedule_enabled", true)
       .neq("source_type", WEB_CRAWL_SOURCE_TYPE)
@@ -137,7 +141,12 @@ async function loadCandidateSources(now: Date): Promise<CandidateSourceRow[] | n
   }
 }
 
-async function processCandidate(source: CandidateSourceRow, now: Date, scheduledBudget: ScheduledInvocationBudget): Promise<SchedulerSourceResult> {
+async function processCandidate(
+  source: CandidateSourceRow,
+  now: Date,
+  scheduledBudget: ScheduledInvocationBudget,
+  inFlightKnownIdle = false
+): Promise<SchedulerSourceResult> {
   const base = { sourceId: source.id, sourceSlug: source.slug, sourceName: source.name };
 
   const eligible = isSourceDueToRun(
@@ -201,7 +210,13 @@ async function processCandidate(source: CandidateSourceRow, now: Date, scheduled
   // Claimed — the schedule is already advanced from here on, regardless of
   // what runRegisteredSource() reports below.
   try {
-    const runResult = await runRegisteredSource(source.id);
+    const runResult = await runRegisteredSource(source.id, {
+      trigger: "scheduled",
+      ...(inFlightKnownIdle ? { skipInFlightPrecheck: true } : {}),
+      ...(source.configuration !== undefined && source.marketplace_id !== undefined
+        ? { knownSource: { id: source.id, slug: source.slug, name: source.name, is_active: source.is_active, source_type: source.source_type, configuration: source.configuration, marketplace_id: source.marketplace_id } }
+        : {}),
+    });
     const interpreted = interpretRunResultForScheduler(runResult);
 
     return { ...base, outcome: interpreted.outcome, importRunId: interpreted.importRunId };
@@ -309,9 +324,11 @@ export async function runDueSources(
    * OTHER existing caller/test (including the dev-only manual-trigger
    * route) keeps its current behavior unchanged.
    */
-  scheduledBudget: ScheduledInvocationBudget = createScheduledInvocationBudget()
+  scheduledBudget: ScheduledInvocationBudget = createScheduledInvocationBudget(),
+  /** Candidates already loaded by the caller (the handler loads them once, before choosing the tick type) — saves the second identical query. */
+  preloadedCandidates?: CandidateSourceRow[]
 ): Promise<RunDueSourcesResult> {
-  const candidates = await loadCandidateSources(now);
+  const candidates = preloadedCandidates ?? (await loadCandidateSources(now));
 
   if (candidates === null) {
     return { status: "error" };
@@ -325,4 +342,49 @@ export async function runDueSources(
   );
 
   return { status: "ok", summary: summarize(results, results.length) };
+}
+
+/**
+ * The first candidate that is actually due AND belongs to DEDICATED_INVOCATION_SOURCE_SLUGS (config.ts), or
+ * null. Uses the same isSourceDueToRun() decision as processCandidate — no second notion of "due".
+ */
+export function findDueDedicatedSource(candidates: CandidateSourceRow[], now: Date): CandidateSourceRow | null {
+  for (const source of candidates) {
+    if (!DEDICATED_INVOCATION_SOURCE_SLUGS.includes(source.slug)) {
+      continue;
+    }
+
+    const due = isSourceDueToRun(
+      {
+        isActive: source.is_active,
+        slug: source.slug,
+        sourceType: source.source_type,
+        scheduleEnabled: source.schedule_enabled,
+        scheduleIntervalMinutes: source.schedule_interval_minutes,
+        nextRunAt: source.next_run_at,
+      },
+      now
+    );
+
+    if (due) {
+      return source;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Runs exactly one dedicated source through the SAME claim -> runRegisteredSource path as every other
+ * scheduled source (claim advances next_run_at BEFORE the run, so a busy/failed/cancelled outcome is never
+ * re-attempted before the next scheduled slot). Never throws.
+ */
+export async function runDedicatedSource(source: CandidateSourceRow, now: Date): Promise<RunDueSourcesResult> {
+  // Clear a genuinely stale in-flight run BEFORE the claim/busy decision. Recovery never starts a run or
+  // touches next_run_at — the claim below still decides whether this occurrence runs.
+  const recovery = await recoverStaleDedicatedRuns(source, now);
+
+  const result = await processCandidate(source, now, createScheduledInvocationBudget(), recovery.idle);
+
+  return { status: "ok", summary: summarize([result], 1) };
 }

@@ -1,9 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   runDueSourcesMock,
+  loadCandidateSourcesMock,
+  findDueDedicatedSourceMock,
+  runDedicatedSourceMock,
   recordSchedulerTickMock,
   processDueSocialPostsMock,
+  runMarketingPlannerMock,
   runQueuedManualCollectionsMock,
   recoverStaleWebsiteRunsMock,
   runDueDealWatchPagesMock,
@@ -13,8 +17,12 @@ const {
   enqueueDueShopeeRefreshesMock,
 } = vi.hoisted(() => ({
   runDueSourcesMock: vi.fn(),
+  loadCandidateSourcesMock: vi.fn(),
+  findDueDedicatedSourceMock: vi.fn(),
+  runDedicatedSourceMock: vi.fn(),
   recordSchedulerTickMock: vi.fn(),
   processDueSocialPostsMock: vi.fn(),
+  runMarketingPlannerMock: vi.fn(),
   runQueuedManualCollectionsMock: vi.fn(),
   recoverStaleWebsiteRunsMock: vi.fn(),
   runDueDealWatchPagesMock: vi.fn(),
@@ -24,7 +32,14 @@ const {
   enqueueDueShopeeRefreshesMock: vi.fn(async () => ({ status: "ok", dueCount: 0, enqueuedCount: 0, newRowsCreated: 0, escalatedCount: 0 })),
 }));
 
-vi.mock("./run-due-sources", () => ({ runDueSources: runDueSourcesMock }));
+vi.mock("./run-due-sources", () => ({
+  runDueSources: runDueSourcesMock,
+  loadCandidateSources: loadCandidateSourcesMock,
+  findDueDedicatedSource: findDueDedicatedSourceMock,
+  runDedicatedSource: runDedicatedSourceMock,
+}));
+vi.mock("./run-market-intelligence", () => ({ runMarketIntelligence: vi.fn(async () => ({ status: "skipped", reason: "not_this_tick" })) }));
+vi.mock("./run-discovery-planning", () => ({ runDiscoveryPlanning: vi.fn(async () => ({ status: "skipped", reason: "not_this_tick" })) }));
 vi.mock("./run-queued-manual-collections", () => ({ runQueuedManualCollections: runQueuedManualCollectionsMock }));
 vi.mock("./recover-stale-website-runs", () => ({ recoverStaleWebsiteRuns: recoverStaleWebsiteRunsMock }));
 vi.mock("./run-due-deal-watch-pages", () => ({ runDueDealWatchPages: runDueDealWatchPagesMock }));
@@ -33,6 +48,7 @@ vi.mock("./run-due-product-fallback-targets", () => ({ runDueProductFallbackTarg
 vi.mock("@/operations/monitoring/scheduler-tick-recorder", () => ({ recordSchedulerTick: recordSchedulerTickMock }));
 vi.mock("@/lib/observability/usage-events", () => ({ flushRetailerFetchUsage: flushRetailerFetchUsageMock }));
 vi.mock("@/shopee/refresh-queue", () => ({ enqueueDueShopeeRefreshes: enqueueDueShopeeRefreshesMock }));
+vi.mock("@/marketing/planner-service", () => ({ runMarketingPlanner: runMarketingPlannerMock }));
 vi.mock("@/social/publishing/outbox-service", () => ({ processDueSocialPosts: processDueSocialPostsMock }));
 
 import { handleCloudflareScheduledEvent } from "./cloudflare-scheduled-handler";
@@ -45,6 +61,11 @@ import {
   WATCHER_EXPENSIVE_EVALUATION_RESERVED_COST,
   WEBSITE_DEAL_VERIFICATION_RESERVED_COST,
 } from "./scheduled-invocation-budget";
+
+/** An ordinary minute: no background slot is due (see tick-policy.ts), so the whole foreground tick runs. */
+const QUIET_MINUTE = new Date(Date.UTC(2026, 9, 20, 12, 3, 30));
+
+const REFRESH_ENQUEUE_MINUTE = new Date(Date.UTC(2026, 9, 20, 12, 11, 0));
 
 const OK_RESULT = {
   status: "ok" as const,
@@ -83,9 +104,17 @@ const OK_VERIFICATION_RESULT = {
   },
 };
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("SOCIAL_PUBLISHING_ENABLED", "true");
   runDueSourcesMock.mockResolvedValue(OK_RESULT);
+  loadCandidateSourcesMock.mockResolvedValue([]);
+  findDueDedicatedSourceMock.mockReturnValue(null);
+  runDedicatedSourceMock.mockResolvedValue(OK_RESULT);
   recordSchedulerTickMock.mockResolvedValue(undefined);
   processDueSocialPostsMock.mockResolvedValue(undefined);
   runQueuedManualCollectionsMock.mockResolvedValue(OK_QUEUED_RESULT);
@@ -101,19 +130,19 @@ beforeEach(() => {
 });
 
 describe("handleCloudflareScheduledEvent — Shopee Priority Refresh Scheduler (task Part H)", () => {
-  it("O: the enqueue pass runs on every tick, DB-only, without altering scheduler cadence/ordering of the pre-existing passes", async () => {
-    await handleCloudflareScheduledEvent();
+  it("O: the enqueue pass does NOT run on an ordinary minute (it scans listings/deals/clicks); the foreground passes still run once", async () => {
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
-    expect(enqueueDueShopeeRefreshesMock).toHaveBeenCalledTimes(1);
-    // Still runs exactly once, alongside (not instead of) every pre-existing pass.
+    expect(enqueueDueShopeeRefreshesMock).not.toHaveBeenCalled();
     expect(runDueDealWatchPagesMock).toHaveBeenCalledTimes(1);
     expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
   });
 
   it("a failure in the Shopee enqueue pass never fails the scheduled invocation", async () => {
     enqueueDueShopeeRefreshesMock.mockRejectedValue(new Error("enqueue failed"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(REFRESH_ENQUEUE_MINUTE)).resolves.toBeUndefined();
 
     expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
@@ -138,7 +167,7 @@ describe("handleCloudflareScheduledEvent — retailer-fetch usage flush (task Pa
       order.push("flush");
     });
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(flushRetailerFetchUsageMock).toHaveBeenCalledTimes(1);
     expect(order.indexOf("flush")).toBeGreaterThan(order.indexOf("watcher"));
@@ -148,7 +177,7 @@ describe("handleCloudflareScheduledEvent — retailer-fetch usage flush (task Pa
   it("a flush failure never fails the scheduled invocation — monitoring/social still run", async () => {
     flushRetailerFetchUsageMock.mockRejectedValue(new Error("flush failed"));
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
@@ -192,7 +221,7 @@ describe("handleCloudflareScheduledEvent — ordering (task: wire the watcher in
       order.push("social");
     });
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(order).toEqual([
       "stale-recovery",
@@ -208,7 +237,7 @@ describe("handleCloudflareScheduledEvent — ordering (task: wire the watcher in
   it("G: a product-fallback pass failure never blocks the rest of the tick (deal verification/ingestion/social still run)", async () => {
     runDueProductFallbackTargetsMock.mockRejectedValue(new Error("product-fallback pass exploded"));
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(runDueWebsiteDealVerificationsMock).toHaveBeenCalledTimes(1);
     expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
@@ -218,7 +247,7 @@ describe("handleCloudflareScheduledEvent — ordering (task: wire the watcher in
 
 describe("handleCloudflareScheduledEvent — website deal verification pass (Step 1 Part 31)", () => {
   it("runs the website deal verification pass on every tick", async () => {
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(runDueWebsiteDealVerificationsMock).toHaveBeenCalledTimes(1);
   });
@@ -227,7 +256,7 @@ describe("handleCloudflareScheduledEvent — website deal verification pass (Ste
     runDueWebsiteDealVerificationsMock.mockRejectedValue(new Error("verification pass exploded"));
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
@@ -238,7 +267,7 @@ describe("handleCloudflareScheduledEvent — website deal verification pass (Ste
 
 describe("handleCloudflareScheduledEvent — deal watcher pass (task: wire watcher into scheduler)", () => {
   it("runs the deal watcher pass on every tick", async () => {
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(runDueDealWatchPagesMock).toHaveBeenCalledTimes(1);
   });
@@ -247,7 +276,7 @@ describe("handleCloudflareScheduledEvent — deal watcher pass (task: wire watch
     runDueDealWatchPagesMock.mockRejectedValue(new Error("watcher pass exploded"));
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
@@ -259,7 +288,7 @@ describe("handleCloudflareScheduledEvent — deal watcher pass (task: wire watch
     runDueDealWatchPagesMock.mockResolvedValue({ status: "error" });
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
 
@@ -269,13 +298,13 @@ describe("handleCloudflareScheduledEvent — deal watcher pass (task: wire watch
   it("pre-watcher-CPU diagnosis follow-up: logs [cron-before-watcher] with elapsedMs and scheduledSubrequestBudgetUsed IMMEDIATELY before the watcher pass runs, never after", async () => {
     const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     const logLines = consoleLogSpy.mock.calls.map((call) => String(call[0]));
     const beforeWatcherIndex = logLines.findIndex((line) => line.startsWith("[cron-before-watcher]"));
 
     expect(beforeWatcherIndex).toBeGreaterThanOrEqual(0);
-    expect(logLines[beforeWatcherIndex]).toMatch(/^\[cron-before-watcher\] elapsedMs=\d+ scheduledSubrequestBudgetUsed=\d+$/);
+    expect(logLines[beforeWatcherIndex]).toMatch(/^\[cron-before-watcher\] elapsedMs=\d+ reservedBudget=\d+ actualRequests=\d+$/);
 
     // This diagnostic runs BEFORE runDueDealWatchPages is ever called —
     // confirmed by call ordering, not just log content.
@@ -290,7 +319,7 @@ describe("handleCloudflareScheduledEvent — social publishing failure does not 
     processDueSocialPostsMock.mockRejectedValue(new Error("social publishing exploded"));
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
     expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
@@ -304,7 +333,7 @@ describe("handleCloudflareScheduledEvent — social publishing failure does not 
     });
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     consoleErrorSpy.mockRestore();
   });
@@ -313,7 +342,7 @@ describe("handleCloudflareScheduledEvent — social publishing failure does not 
     runDueSourcesMock.mockResolvedValue({ status: "error" });
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
 
@@ -323,7 +352,7 @@ describe("handleCloudflareScheduledEvent — social publishing failure does not 
 
 describe("handleCloudflareScheduledEvent — queued manual collections (Website 'Collect Products' async flow)", () => {
   it("runs the queued-manual-collections pass on every tick", async () => {
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(runQueuedManualCollectionsMock).toHaveBeenCalledTimes(1);
   });
@@ -332,7 +361,7 @@ describe("handleCloudflareScheduledEvent — queued manual collections (Website 
     runQueuedManualCollectionsMock.mockRejectedValue(new Error("queued pass exploded"));
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
     expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
@@ -344,7 +373,7 @@ describe("handleCloudflareScheduledEvent — queued manual collections (Website 
     runQueuedManualCollectionsMock.mockResolvedValue({ status: "error" });
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
 
@@ -354,7 +383,7 @@ describe("handleCloudflareScheduledEvent — queued manual collections (Website 
 
 describe("handleCloudflareScheduledEvent — stale website run recovery (production incident self-healing)", () => {
   it("runs the stale-recovery pass on every tick, before claiming queued requests", async () => {
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(recoverStaleWebsiteRunsMock).toHaveBeenCalledTimes(1);
   });
@@ -363,7 +392,7 @@ describe("handleCloudflareScheduledEvent — stale website run recovery (product
     recoverStaleWebsiteRunsMock.mockRejectedValue(new Error("recovery pass exploded"));
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(runQueuedManualCollectionsMock).toHaveBeenCalledTimes(1);
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
@@ -375,7 +404,7 @@ describe("handleCloudflareScheduledEvent — stale website run recovery (product
     recoverStaleWebsiteRunsMock.mockResolvedValue({ status: "error" });
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(handleCloudflareScheduledEvent()).resolves.toBeUndefined();
+    await expect(handleCloudflareScheduledEvent(QUIET_MINUTE)).resolves.toBeUndefined();
 
     expect(runQueuedManualCollectionsMock).toHaveBeenCalledTimes(1);
 
@@ -396,7 +425,7 @@ describe("handleCloudflareScheduledEvent — Part 12: downstream passes survive 
       },
     });
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(runDueDealWatchPagesMock).toHaveBeenCalledTimes(1);
     expect(runDueWebsiteDealVerificationsMock).toHaveBeenCalledTimes(1);
@@ -431,7 +460,7 @@ describe("handleCloudflareScheduledEvent — whole-invocation subrequest budget 
       return OK_RESULT;
     });
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(capturedBudgets).toHaveLength(4);
     expect(new Set(capturedBudgets).size).toBe(1);
@@ -446,7 +475,7 @@ describe("handleCloudflareScheduledEvent — whole-invocation subrequest budget 
       return OK_QUEUED_RESULT;
     });
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     expect(usedWhenManualCollectionsRan).toBe(RECOVERY_RESERVED_FLOOR + MONITORING_AND_SOCIAL_RESERVED_FLOOR);
   });
@@ -503,7 +532,7 @@ describe("handleCloudflareScheduledEvent — Part 13/14: the worst normal shape 
       return OK_RESULT;
     });
 
-    await handleCloudflareScheduledEvent();
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
 
     // The full requested demand (3 manual chunks + 2 watcher evaluations +
     // 2 verifications + 1 source) would cost far more than the shared
@@ -526,5 +555,104 @@ describe("handleCloudflareScheduledEvent — Part 13/14: the worst normal shape 
     // how busy the earlier, gated stages made this tick.
     expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
     expect(processDueSocialPostsMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("dedicated-invocation ticks (Apify Shopee scheduled run)", () => {
+  const DEDICATED = { id: "s1", slug: "shopee-my", name: "Shopee Malaysia", source_type: "api", is_active: true, schedule_enabled: true, schedule_interval_minutes: 1440, next_run_at: "2026-10-01T00:00:00.000Z" };
+
+  it("when a dedicated source is due, runs ONLY that source — no watcher/verification/social/other-source work shares the envelope", async () => {
+    loadCandidateSourcesMock.mockResolvedValue([DEDICATED]);
+    findDueDedicatedSourceMock.mockReturnValue(DEDICATED);
+
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
+
+    expect(runDedicatedSourceMock).toHaveBeenCalledTimes(1);
+    expect(runDedicatedSourceMock.mock.calls[0][0]).toBe(DEDICATED);
+    for (const other of [runDueSourcesMock, runQueuedManualCollectionsMock, recoverStaleWebsiteRunsMock, runDueDealWatchPagesMock, runDueWebsiteDealVerificationsMock, runDueProductFallbackTargetsMock, enqueueDueShopeeRefreshesMock, recordSchedulerTickMock, processDueSocialPostsMock]) {
+      expect(other).not.toHaveBeenCalled();
+    }
+  });
+
+  it("the dedicated source runs inside ONE request-meter scope of the 42 envelope with no pre-scope overhead", async () => {
+    const { getRequestMeter } = await import("@/lib/observability/request-meter");
+    let seenLimit: number | null = null;
+
+    loadCandidateSourcesMock.mockResolvedValue([DEDICATED]);
+    findDueDedicatedSourceMock.mockReturnValue(DEDICATED);
+    runDedicatedSourceMock.mockImplementation(async () => {
+      seenLimit = getRequestMeter()?.limit ?? null;
+
+      return OK_RESULT;
+    });
+
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
+
+    expect(seenLimit).toBe(42);
+  });
+
+  it("when nothing dedicated is due, the normal tick runs unchanged and reuses the candidates already loaded (no second query)", async () => {
+    const candidates = [{ ...DEDICATED, slug: "other" }];
+
+    loadCandidateSourcesMock.mockResolvedValue(candidates);
+
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
+
+    expect(runDedicatedSourceMock).not.toHaveBeenCalled();
+    expect(runDueSourcesMock).toHaveBeenCalledTimes(1);
+    expect(runDueSourcesMock.mock.calls[0][2]).toBe(candidates);
+    expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed candidate load falls back to the normal tick (runDueSources reloads and reports its own error)", async () => {
+    loadCandidateSourcesMock.mockResolvedValue(null);
+
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
+
+    expect(runDedicatedSourceMock).not.toHaveBeenCalled();
+    expect(runDueSourcesMock.mock.calls[0][2]).toBeUndefined();
+  });
+});
+
+describe("social phase while automated publishing is disabled", () => {
+  it("skips the scheduled social pass entirely (zero DB/network access), logging why", async () => {
+    vi.stubEnv("SOCIAL_PUBLISHING_ENABLED", "false");
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await handleCloudflareScheduledEvent(new Date("2026-01-01T00:20:00Z"));
+
+    expect(processDueSocialPostsMock).not.toHaveBeenCalled();
+    expect(logSpy.mock.calls.some((call) => String(call[0]).includes("[social] skipped publishing_disabled"))).toBe(true);
+    logSpy.mockRestore();
+  });
+});
+
+describe("Stage 12 marketing planner in the scheduled tick (opt-in)", () => {
+  const PLANNER_MINUTE = new Date("2026-01-01T00:22:00Z");
+
+  it("makes ZERO marketing requests by default — even on its minute", async () => {
+    await handleCloudflareScheduledEvent(PLANNER_MINUTE);
+
+    expect(runMarketingPlannerMock).not.toHaveBeenCalled();
+  });
+
+  it("runs once, bounded to one candidate, only when explicitly enabled and on its own minute", async () => {
+    vi.stubEnv("MARKETING_PLANNER_SCHEDULED", "true");
+    runMarketingPlannerMock.mockResolvedValue({ status: "ok" });
+
+    await handleCloudflareScheduledEvent(PLANNER_MINUTE);
+    await handleCloudflareScheduledEvent(QUIET_MINUTE);
+
+    expect(runMarketingPlannerMock).toHaveBeenCalledTimes(1);
+    expect(runMarketingPlannerMock.mock.calls[0][0]).toMatchObject({ maxCreate: 1 });
+  });
+
+  it("a planner failure never fails the tick", async () => {
+    vi.stubEnv("MARKETING_PLANNER_SCHEDULED", "true");
+    runMarketingPlannerMock.mockRejectedValue(new Error("boom"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(handleCloudflareScheduledEvent(PLANNER_MINUTE)).resolves.toBeUndefined();
+    expect(recordSchedulerTickMock).toHaveBeenCalledTimes(1);
   });
 });

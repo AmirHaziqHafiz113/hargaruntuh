@@ -58,6 +58,17 @@ beforeEach(() => {
 });
 
 describe("resolveRedirectTarget — affiliate_url / product_url fallback (task item 4/5)", () => {
+  it("redirects a Cheapskit-generated Shopee an_redir affiliate_url exactly as stored (no change to /go needed)", async () => {
+    const generated =
+      "https://s.shopee.com.my/an_redir?origin_link=https%3A%2F%2Fshopee.com.my%2Fx-i.222.111&affiliate_id=1&sub_id=apify-discovery";
+
+    mockListingAndDeal({ affiliate_url: generated, product_url: "https://shopee.com.my/x-i.222.111" });
+
+    const target = await resolveRedirectTarget(LISTING_ID);
+
+    expect(target?.destinationUrl.toString()).toBe(generated);
+  });
+
   it("uses product_url when affiliate_url is null — the case for every web-crawl listing today", async () => {
     mockListingAndDeal({ affiliate_url: null, product_url: "https://www.senheng.com.my/product/widget" });
 

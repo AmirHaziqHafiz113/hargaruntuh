@@ -18,6 +18,8 @@
 
 import { revalidatePath } from "next/cache";
 
+import { runWithFreePlanEnvelope, type InvocationRequestMeter } from "@/lib/observability/request-meter";
+
 import { describeRunStatus } from "@/lib/admin/imports/status-display";
 import type { ImportControlActionState, ImportOperationActionState } from "@/lib/admin/imports/types";
 import { isValidUuid } from "@/lib/admin/imports/validation";
@@ -113,6 +115,24 @@ function revalidateAfterOperation(result: RunSourceResult): void {
 }
 
 /**
+ * revalidatePath() inside a server action makes the framework RE-RENDER the
+ * current admin page inside the SAME Worker invocation (vinext
+ * app-server-action-execution.js) — on /admin/sources that is ~18 more external
+ * Supabase requests. A run that opted in to the Workers Free envelope (the
+ * Apify Shopee source arms the request meter) cannot afford that, so it skips the
+ * in-action revalidation; the client refreshes the page in a separate request
+ * (RunSourceButton → router.refresh()) and public pages revalidate on their normal
+ * ISR window. Every other source revalidates exactly as before.
+ */
+function revalidateUnlessMetered(result: RunSourceResult, meter: InvocationRequestMeter): void {
+  if (meter.armed) {
+    return;
+  }
+
+  revalidateAfterOperation(result);
+}
+
+/**
  * Input is a single validated `sourceId` — never a source_type, adapter
  * name, configuration, or URL. The source row is reloaded server-side by
  * runRegisteredSource(), which resolves everything else itself.
@@ -122,17 +142,19 @@ export async function runSourceNowAction(
   _prevState: ImportOperationActionState,
   _formData: FormData
 ): Promise<ImportOperationActionState> {
-  await requireAdmin();
+  return runWithFreePlanEnvelope(async (meter) => {
+    await requireAdmin();
 
-  if (!isValidUuid(sourceId)) {
-    return NOT_FOUND;
-  }
+    if (!isValidUuid(sourceId)) {
+      return NOT_FOUND;
+    }
 
-  const result = await runRegisteredSource(sourceId);
+    const result = await runRegisteredSource(sourceId);
 
-  revalidateAfterOperation(result);
+    revalidateUnlessMetered(result, meter);
 
-  return toActionState(result);
+    return toActionState(result);
+  });
 }
 
 /**
@@ -148,31 +170,33 @@ export async function retryImportRunAction(
   _prevState: ImportOperationActionState,
   _formData: FormData
 ): Promise<ImportOperationActionState> {
-  await requireAdmin();
+  return runWithFreePlanEnvelope(async (meter) => {
+    await requireAdmin();
 
-  if (!isValidUuid(runId)) {
-    return RUN_NOT_FOUND;
-  }
+    if (!isValidUuid(runId)) {
+      return RUN_NOT_FOUND;
+    }
 
-  const existing = await loadImportRunForRetry(runId);
+    const existing = await loadImportRunForRetry(runId);
 
-  if (existing.status === "not_found") {
-    return RUN_NOT_FOUND;
-  }
+    if (existing.status === "not_found") {
+      return RUN_NOT_FOUND;
+    }
 
-  if (existing.status === "error") {
-    return LOOKUP_FAILED;
-  }
+    if (existing.status === "error") {
+      return LOOKUP_FAILED;
+    }
 
-  if (!isRetryableStatus(existing.run.status)) {
-    return NOT_RETRYABLE;
-  }
+    if (!isRetryableStatus(existing.run.status)) {
+      return NOT_RETRYABLE;
+    }
 
-  const result = await runRegisteredSource(existing.run.dataSourceId);
+    const result = await runRegisteredSource(existing.run.dataSourceId);
 
-  revalidateAfterOperation(result);
+    revalidateUnlessMetered(result, meter);
 
-  return toActionState(result);
+    return toActionState(result);
+  });
 }
 
 // -----------------------------------------------------------------------------

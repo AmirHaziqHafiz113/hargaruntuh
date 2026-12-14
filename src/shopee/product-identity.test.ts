@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { extractShopeeProductIdentity } from "./product-identity";
+import { extractModelCode, extractShopeeProductIdentity, normalizeModelCode } from "./product-identity";
 
 describe("extractShopeeProductIdentity", () => {
   it("extracts brand/model from the Razer example", () => {
@@ -54,6 +54,7 @@ describe("extractShopeeProductIdentity", () => {
       discoveryEligible: false,
       possibleBrand: null,
       possibleModel: null,
+      modelNumber: null,
     });
   });
 
@@ -133,5 +134,34 @@ describe("extractShopeeProductIdentity — discoveryEligible/possibleBrand (prod
 
     expect(result.discoveryEligible).toBe(false);
     expect(result.possibleBrand).toBeNull();
+  });
+});
+
+describe("extractModelCode / modelNumber", () => {
+  it("keeps a trailing model code the 6-token model phrase cuts off (production Sharp title)", () => {
+    const identity = extractShopeeProductIdentity("Sharp J-Tech Inverter Plasmacluster Air Conditioner 2.0HP AHXP18YMD");
+
+    expect(identity.modelNumber).toBe("AHXP18YMD");
+    expect(identity.model).not.toContain("AHXP18YMD");
+  });
+
+  it.each([
+    ["Sony WH-1000XM6 Wireless Headphones", "WH-1000XM6"],
+    ["Samsung 55 inch TV UA55DU8000", "UA55DU8000"],
+    ["Samsung Galaxy S25 SM-S938B 256GB", "SM-S938B"],
+  ])("finds the explicit code in %s", (title, code) => {
+    expect(extractModelCode(title)).toBe(code);
+  });
+
+  it("never manufactures one: specs, standards, plain words and ambiguous titles yield null", () => {
+    expect(extractModelCode("Cool Gadget 128GB 2.0HP 55inch")).toBeNull();
+    expect(extractModelCode("Router WiFi6 Bluetooth5 DDR5")).toBeNull();
+    expect(extractModelCode("Two codes AHXP18YMD and AHXP13YMD")).toBeNull();
+    expect(extractModelCode("Sharp J-Tech Inverter")).toBeNull();
+  });
+
+  it("normalizeModelCode ignores case and separators only", () => {
+    expect(normalizeModelCode("WH-1000XM6")).toBe(normalizeModelCode("wh 1000xm6"));
+    expect(normalizeModelCode("AHXP18YMD")).not.toBe(normalizeModelCode("AHXP18YMD-W"));
   });
 });

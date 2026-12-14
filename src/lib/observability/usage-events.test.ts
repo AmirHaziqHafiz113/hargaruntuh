@@ -7,9 +7,14 @@ vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: fromSpy } }));
 import {
   __resetUsageEventsCircuitBreakerForTests,
   flushRetailerFetchUsage,
+  finalizeServiceUsageEvent,
+  loadApifyUsageEventsSince,
   loadUsageEventsSince,
+  MAX_APIFY_USAGE_ROWS,
   recordRetailerFetchUsage,
   recordServiceUsageEvent,
+  reserveServiceUsageEvent,
+  USAGE_SERVICES,
 } from "./usage-events";
 
 const UNDEFINED_TABLE_ERROR = { code: "42P01", message: 'relation "service_usage_events" does not exist' };
@@ -295,5 +300,117 @@ describe("loadUsageEventsSince", () => {
     const result = await loadUsageEventsSince("2026-09-01T00:00:00.000Z");
 
     expect(result).toEqual({ status: "ok", value: rows });
+  });
+});
+
+describe("apify usage service", () => {
+  it("is an accepted usage service", () => {
+    expect(USAGE_SERVICES).toContain("apify");
+  });
+
+  it("recordServiceUsageEvent writes a successful apify event with its safe metadata", async () => {
+    const insertMock = vi.fn(async (_payload: Record<string, unknown>) => ({ error: null }));
+
+    fromSpy.mockReturnValue({ insert: insertMock });
+
+    await recordServiceUsageEvent({
+      service: "apify",
+      operation: "shopee_search",
+      status: "ok",
+      inputUnits: 10,
+      outputUnits: 7,
+      metadata: { actorId: "xtracto~shopee-search", estimatedCostUsd: 0.15, actualCostUsd: null, costBasis: "estimated" },
+    });
+
+    expect(insertMock.mock.calls[0][0]).toMatchObject({
+      service: "apify",
+      operation: "shopee_search",
+      status: "ok",
+      input_units: 10,
+      output_units: 7,
+      event_count: 1,
+      metadata: { actorId: "xtracto~shopee-search", estimatedCostUsd: 0.15, actualCostUsd: null, costBasis: "estimated" },
+    });
+  });
+});
+
+describe("reserveServiceUsageEvent / finalizeServiceUsageEvent", () => {
+  it("reserve inserts one row and returns its id", async () => {
+    const insertMock = vi.fn((_payload: Record<string, unknown>) => ({ select: () => ({ single: async () => ({ data: { id: 99 }, error: null }) }) }));
+
+    fromSpy.mockReturnValue({ insert: insertMock });
+
+    expect(await reserveServiceUsageEvent({ service: "apify", operation: "shopee_search", status: "reserved", metadata: { costBasis: "possibly_charged" } })).toBe(99);
+    expect(insertMock.mock.calls[0][0]).toMatchObject({ service: "apify", status: "reserved", event_count: 1 });
+  });
+
+  it("reserve returns null — never throws — on a missing table, an insert error, or a thrown error, and short-circuits once the table is known missing", async () => {
+    fromSpy.mockReturnValueOnce({ insert: () => ({ select: () => ({ single: async () => ({ data: null, error: UNDEFINED_TABLE_ERROR }) }) }) });
+    expect(await reserveServiceUsageEvent({ service: "apify", operation: "shopee_search", status: "reserved" })).toBeNull();
+
+    fromSpy.mockClear();
+    expect(await reserveServiceUsageEvent({ service: "apify", operation: "shopee_search", status: "reserved" })).toBeNull();
+    expect(fromSpy).not.toHaveBeenCalled();
+
+    __resetUsageEventsCircuitBreakerForTests();
+    fromSpy.mockReturnValueOnce({ insert: () => ({ select: () => ({ single: async () => ({ data: null, error: { code: "XX000", message: "boom" } }) }) }) });
+    expect(await reserveServiceUsageEvent({ service: "apify", operation: "shopee_search", status: "reserved" })).toBeNull();
+
+    fromSpy.mockImplementationOnce(() => {
+      throw new Error("down");
+    });
+    expect(await reserveServiceUsageEvent({ service: "apify", operation: "shopee_search", status: "reserved" })).toBeNull();
+  });
+
+  it("finalize updates the row by id with the outcome and reports success/failure without throwing", async () => {
+    const eqMock = vi.fn(async (_column: string, _value: number) => ({ error: null }));
+    const updateMock = vi.fn((_payload: Record<string, unknown>) => ({ eq: eqMock }));
+
+    fromSpy.mockReturnValue({ update: updateMock });
+
+    expect(await finalizeServiceUsageEvent(99, { status: "ok", outputUnits: 3, latencyMs: 120, metadata: { succeeded: true } })).toBe(true);
+    expect(updateMock.mock.calls[0][0]).toEqual({ status: "ok", output_units: 3, latency_ms: 120, metadata: { succeeded: true } });
+    expect(eqMock).toHaveBeenCalledWith("id", 99);
+
+    fromSpy.mockReturnValue({ update: () => ({ eq: async () => ({ error: { message: "x" } }) }) });
+    expect(await finalizeServiceUsageEvent(99, { status: "ok", metadata: {} })).toBe(false);
+  });
+});
+
+describe("loadApifyUsageEventsSince", () => {
+  function chainReturning(result: { data: unknown; error: unknown }) {
+    const eq = vi.fn();
+    const chain = { select: () => chain, eq, gte: () => chain, order: () => chain, limit: async () => result };
+
+    eq.mockReturnValue(chain);
+
+    return { chain, eq };
+  }
+
+  it("reads only service='apify' rows since the given instant, in one query", async () => {
+    const rows = [{ status: "ok", event_count: 1, occurred_at: "2026-10-02T00:00:00.000Z", metadata: { estimatedCostUsd: 0.15 } }];
+    const { chain, eq } = chainReturning({ data: rows, error: null });
+
+    fromSpy.mockReturnValue(chain);
+
+    expect(await loadApifyUsageEventsSince("2026-10-01T00:00:00.000Z")).toEqual({ status: "ok", value: rows });
+    expect(fromSpy).toHaveBeenCalledTimes(1);
+    expect(eq).toHaveBeenCalledWith("service", "apify");
+  });
+
+  it("maps a missing table to 'unavailable' and other failures (including an oversized result) to 'error'", async () => {
+    fromSpy.mockReturnValueOnce(chainReturning({ data: null, error: UNDEFINED_TABLE_ERROR }).chain);
+    expect(await loadApifyUsageEventsSince("x")).toEqual({ status: "unavailable" });
+
+    fromSpy.mockReturnValueOnce(chainReturning({ data: null, error: { code: "XX000", message: "boom" } }).chain);
+    expect(await loadApifyUsageEventsSince("x")).toEqual({ status: "error" });
+
+    fromSpy.mockReturnValueOnce(chainReturning({ data: new Array(MAX_APIFY_USAGE_ROWS).fill({ status: "ok", event_count: 1, occurred_at: "", metadata: null }), error: null }).chain);
+    expect(await loadApifyUsageEventsSince("x")).toEqual({ status: "error" });
+
+    fromSpy.mockImplementationOnce(() => {
+      throw new Error("down");
+    });
+    expect(await loadApifyUsageEventsSince("x")).toEqual({ status: "error" });
   });
 });

@@ -23,6 +23,7 @@
  */
 
 import "server-only";
+import { meteredFetch } from "@/lib/observability/request-meter";
 
 export interface GraphQlEndpointConfig {
   /** Must come from configuration (e.g. loadShopeeAffiliateOpenApiConfig) — never a literal string constant. */
@@ -161,7 +162,7 @@ export async function executeGraphQlRequest<T>(
   let response: Response;
 
   try {
-    response = await fetch(config.endpoint, {
+    response = await meteredFetch(config.endpoint, {
       method: "POST",
       headers,
       body: serializedBody,

@@ -6,10 +6,12 @@ import { SHOPEE_MY_SOURCE_SLUG } from "./adapters/shopee-my";
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
 const ORIGINAL_SHOPEE_MY_PROVIDER = process.env.SHOPEE_MY_PROVIDER;
+const ORIGINAL_APIFY_API_TOKEN = process.env.APIFY_API_TOKEN;
 
 afterEach(() => {
   vi.stubEnv("NODE_ENV", ORIGINAL_NODE_ENV ?? "test");
   vi.stubEnv("SHOPEE_MY_PROVIDER", ORIGINAL_SHOPEE_MY_PROVIDER);
+  vi.stubEnv("APIFY_API_TOKEN", ORIGINAL_APIFY_API_TOKEN);
 });
 
 describe("getRegisteredSource", () => {
@@ -135,7 +137,8 @@ describe("shopee-my — configuration-gated runnability", () => {
 
   it("becomes runnable once SHOPEE_MY_PROVIDER is set — configuration, not code, decides readiness", () => {
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("SHOPEE_MY_PROVIDER", "official-api");
+    vi.stubEnv("SHOPEE_MY_PROVIDER", "apify");
+    vi.stubEnv("APIFY_API_TOKEN", "test-token-not-real");
 
     expect(getSourceRunnability(SHOPEE_MY_SOURCE_SLUG)).toEqual({ runnable: true });
     expect(getSourceSchedulingCapability(SHOPEE_MY_SOURCE_SLUG)).toEqual({ schedulable: true });

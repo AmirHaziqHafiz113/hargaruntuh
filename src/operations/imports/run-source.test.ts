@@ -248,7 +248,7 @@ describe("runRegisteredSource — resumed run (options.existingRunId, async Coll
     const result = await runRegisteredSource("s1", { existingRunId: "queued-run-1" });
 
     expect(result.status).toBe("ok");
-    expect(runIngestionMock).toHaveBeenCalledWith(expect.anything(), { existingRunId: "queued-run-1" });
+    expect(runIngestionMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ existingRunId: "queued-run-1" }));
     // The in-flight pre-check would have found this exact row and rejected
     // with source_busy — proving it was skipped, not merely non-blocking.
     expect(result.status === "ok" ? result.importRunId : null).toBe("queued-run-1");
