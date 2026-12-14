@@ -14,7 +14,11 @@
  * feature, never the whole site (see src/lib/db/schema-capability.ts and
  * every module that already uses it — src/lib/observability/usage-events.ts,
  * src/shopee/refresh-queue.ts, src/lib/admin/social-desk/today-queries.ts):
- *   service_usage_events            (0028) — DeepSeek/Tavily/retailer-fetch usage ledger
+ *   service_usage_events            (0028/0031) — DeepSeek/Tavily/Apify/retailer-fetch usage ledger;
+ *                                    the table AND every column the code uses are verified
+ *                                    (id, service, operation, occurred_at, status, input_units,
+ *                                    output_units, latency_ms, metadata, event_count) — a table
+ *                                    created by an older 0028 can lack event_count
  *   shopee_listing_refresh_state    (0029) — Shopee Priority Refresh Scheduler / Auto Refresh worker
  *   social_posts.manual_status      (0030) — Daily Social Deal Desk (the underlying
  *                                    `social_posts` TABLE is already CORE-adjacent —
@@ -30,12 +34,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 
-const CORE_TABLES = ["products", "listings", "deals", "marketplaces"];
-const OPTIONAL_TABLES = [
-  { table: "service_usage_events", label: "service_usage_events (0028)" },
-  { table: "shopee_listing_refresh_state", label: "shopee_refresh_queue (0029)" },
-];
-const OPTIONAL_COLUMNS = [{ table: "social_posts", column: "manual_status", label: "social_desk_manual_workflow (0030)" }];
+import { CORE_TABLES, OPTIONAL_COLUMNS, OPTIONAL_TABLES, OPTIONAL_TABLE_COLUMNS, summarizeColumnProbes } from "./schema-requirements.mjs";
 
 // Same codes/pattern as src/lib/db/schema-capability.ts's isSchemaMissingError
 // — kept in sync manually since this script runs standalone via plain
@@ -104,8 +103,22 @@ async function main() {
   const coreResults = await Promise.all(CORE_TABLES.map((table) => checkTable(client, table)));
   const optionalTableResults = await Promise.all(OPTIONAL_TABLES.map(({ table }) => checkTable(client, table)));
   const optionalColumnResults = await Promise.all(OPTIONAL_COLUMNS.map(({ table, column }) => checkColumn(client, table, column)));
-  const optionalResults = [...optionalTableResults, ...optionalColumnResults];
-  const optionalLabels = [...OPTIONAL_TABLES.map((o) => o.label), ...OPTIONAL_COLUMNS.map((o) => o.label)];
+  const tableColumnResults = await Promise.all(
+    OPTIONAL_TABLE_COLUMNS.map(async ({ table, columns }) => {
+      const tableResult = await checkTable(client, table);
+
+      if (tableResult.status !== "OK") {
+        return { ...tableResult, missingColumns: columns };
+      }
+
+      const probes = await Promise.all(columns.map(async (column) => ({ column, ...(await checkColumn(client, table, column)) })));
+      const summary = summarizeColumnProbes(probes);
+
+      return { table, ...summary };
+    })
+  );
+  const optionalResults = [...optionalTableResults, ...tableColumnResults, ...optionalColumnResults];
+  const optionalLabels = [...OPTIONAL_TABLES.map((o) => o.label), ...OPTIONAL_TABLE_COLUMNS.map((o) => o.label), ...OPTIONAL_COLUMNS.map((o) => o.label)];
 
   const coreMissing = coreResults.filter((r) => r.status !== "OK");
 
@@ -127,6 +140,10 @@ async function main() {
 
       if (result.status === "MISSING") {
         console.log("                                     -> feature disabled/degraded (not a release blocker)");
+
+        if (Array.isArray(result.missingColumns) && result.missingColumns.length > 0) {
+          console.log(`                                     -> missing column(s): ${result.missingColumns.join(", ")}`);
+        }
       }
     }
   }
